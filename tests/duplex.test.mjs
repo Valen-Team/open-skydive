@@ -75,3 +75,36 @@ test('10 ms audio packets preserve every sample across audio render quanta', () 
     assert.deepEqual(packets.flat(), [...input])
   }
 })
+
+test('empty or whitespace transcripts never trigger takeover or submit empty commands', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = []
+  const turns = new SpeechTurns({
+    preview: { partial: (text) => events.push('preview ' + text), cancel: () => events.push('clear') },
+    takeover: () => events.push('takeover'),
+    transcript: (text, final) => events.push(['transcript', text, final]),
+    submit: (text) => events.push('submit ' + text),
+    stop: () => events.push('stop'),
+    timing: () => {},
+    prepare: () => ({ partial: () => {}, cancel: () => {}, seal: () => {} }),
+  })
+  for (const [text, final] of [
+    [null, false],
+    ['', false],
+    ['   ', true],
+  ]) {
+    turns.local(text, final)
+  }
+  assert.deepEqual(events, [])
+
+  // An empty final packet while waiting on an unfinished prefix must not flush a dangling verb.
+  turns.local('Click', false)
+  turns.local('Click', true)
+  turns.local('   ', true)
+  assert.equal(
+    events.some((e) => typeof e === 'string' && e.startsWith('submit')),
+    false,
+  )
+  turns.local('Save', true)
+  assert.equal(events.at(-1), 'submit Click Save')
+})

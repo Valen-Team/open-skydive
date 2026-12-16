@@ -29,6 +29,9 @@ export class SpeechTurns {
   // Keep the same draft budget across an ASR endpoint that splits an
   // unfinished sentence. Never dispatch a dangling "click" or "and then".
   local(text, final) {
+    if (typeof text !== 'string') return
+    const empty = !text.trim()
+    if (empty && (final || !this.current || this.current.committed)) return
     const turn = this.current && !this.current.committed ? this.current : this.begin()
     clearTimeout(turn.wait)
     if (turn.draft && final && cancelled(text.trim())) {
