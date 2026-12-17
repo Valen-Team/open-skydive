@@ -320,6 +320,14 @@ test('Windows does not consume unobserved hardware input when sending a shortcut
   assert.equal(driver.sample().typing, false)
 })
 
+test('Windows cancels text if manual input arrives during the final focus check', async () => {
+  const { driver, env } = fixture()
+  driver.sample()
+  await assert.rejects(driver.type('draft', new AbortController().signal, () => env.tick++), /检测到手动按键/)
+  assert.equal(env.batches.length, 0)
+  assert.equal(driver.sample().typing, true)
+})
+
 test('Windows stops before the next text batch on hardware input between samples', async () => {
   const { driver, env } = fixture()
   driver.sample()

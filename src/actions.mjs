@@ -287,7 +287,7 @@ export function sameAction(a, b) {
 
 export function action(input) {
   if (!input || typeof input !== 'object' || typeof input.name !== 'string') throw Error('动作格式无效')
-  if (input.target !== undefined) throw Error('动作包含未解析的目标标识')
+  if (input.target !== undefined || input.observationId !== undefined) throw Error('动作包含未解析的目标标识')
   if (input[axTarget] !== undefined && !axRefs.has(input[axTarget])) throw Error('动作目标绑定无效')
   const a = { name: input.name }
   if (pointerActions.has(a.name)) {

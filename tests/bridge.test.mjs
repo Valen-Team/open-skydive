@@ -262,6 +262,16 @@ test('bridge act and submit only supersede speech after Session accepts the requ
     assert.equal(guideAct.status, 400)
     assert.equal(superseded, 0)
 
+    // A stale observation must not turn into an ordinary coordinate action.
+    const stale = await fetch(`${base}/v1/act`, {
+      method: 'POST',
+      headers: AUTH,
+      body: JSON.stringify({ actions: [{ name: 'mark', observationId: 'old', x: 10, y: 20 }] }),
+    })
+    assert.equal(stale.status, 400)
+    assert.equal(superseded, 0)
+    assert.deepEqual(performed, [])
+
     // Rejected by action ordering (done not last)
     const badOrder = await fetch(`${base}/v1/act`, {
       method: 'POST',

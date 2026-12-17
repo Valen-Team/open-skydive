@@ -209,8 +209,13 @@ function scrubAxAction(a, task) {
   else if (a.review) a.review = scrubAxText(a.review, task)
   if (a.expectedEffect) a.expectedEffect = scrubAxText(a.expectedEffect, task)
   if (a.label) a.label = scrubAxText(a.label, task)
-  if (a.name === 'done' && a.text) a.text = scrubAxText(a.text, task)
   return a
+}
+
+// Keep the exact text for approval, dispatch and duplicate-input checks.
+function sharedHistory(task) {
+  if (!task.axLabels?.size) return task.history
+  return task.history.map((a) => a.name === 'type' ? { ...a, text: scrubAxText(a.text, task) } : a)
 }
 
 // One local digest per observation. Neither the digest nor a previous frame
@@ -256,7 +261,7 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
         return turn.stream(run, requestSignal, guarded, preview)
       },
       goal: modelGoal(goal, revisions),
-      history,
+      history: sharedHistory(task),
       rounds,
       activity,
       voice,
@@ -605,7 +610,7 @@ export class Session {
     if (task.external || (task.local && this.config.mode !== 'local')) return
     this.memory.push({
       goal: modelGoal(task.goal, task.revisions),
-      actions: task.history.slice(-5).map(describe),
+      actions: sharedHistory(task).slice(-5).map(describe),
       result: scrubAxText(result, task),
     })
     if (this.memory.length > 4) this.memory.shift()

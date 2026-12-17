@@ -1159,6 +1159,45 @@ function axObs(id = 'obs-1', overrides = {}) {
   }
 }
 
+test('an AX label cannot hide an unearned completion claim from the action check', async () => {
+  const { session } = harness({
+    plan(task) {
+      const obs = axObs()
+      obs.candidates[0].name = 'Done'
+      task.recordObservation(obs)
+      return [{ name: 'done', text: 'Done' }]
+    },
+  }, { desktop: true, mode: 'vision', axTree: true, quick: false })
+  await session.submit('Click Save')
+  assert.equal(session.state.phase, 'error')
+  assert.match(session.state.text, /尚未执行操作/)
+})
+
+test('typed AX labels stay visible for approval but are omitted from later planner input', async () => {
+  const text = 'SENTINEL_NAME_777'
+  let nextHistory
+  const { session, actions } = harness({
+    plan(task) {
+      task.observe({ hash: String(task.rounds) })
+      if (task.rounds === 1) {
+        task.recordObservation(axObs())
+        return [{ name: 'type', text }]
+      }
+      nextHistory = task.history
+      return [done]
+    },
+  }, { desktop: true, mode: 'vision', axTree: true, quick: false, countdown: false })
+  const run = session.submit('Copy the visible title')
+  await tick()
+  assert.ok(session.state.text.includes(text))
+  session.review(session.state.id, true)
+  await run
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions[0].text, text)
+  assert.equal(nextHistory[0].text, '[control]')
+  assert.ok(!JSON.stringify(session.memory).includes(text))
+})
+
 test('AX click forces manual approval across fastClicks/countdown/taskReview/approvedFocus/low-risk, rejects reuse, and leaks no sentinels', async () => {
   const previews = []
   const recorded = []

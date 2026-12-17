@@ -23,6 +23,7 @@ let caps = {},
 let acting,
   micOn = false,
   voiceReady = false,
+  retryHint = '',
   compactVoice = false,
   axReservedHeight = 0,
   launch,
@@ -115,7 +116,7 @@ function refresh() {
     $('voiceStage').textContent = t('正在规划…')
     $('voiceStage').hidden = !!field.value
   } else if (field.value) $('voiceStage').hidden = true
-  field.placeholder = t(
+  field.placeholder = retryHint || t(
     micOn
       ? voiceReady
         ? '正在聆听…'
@@ -575,6 +576,7 @@ function closeSettings() {
 }
 function submit(value) {
   if (!value.trim()) return
+  retryHint = ''
   field.value = ''
   closeSettings()
   refresh()
@@ -599,6 +601,7 @@ function endListening() {
   endMic()
   micOn = false
   voiceReady = false
+  retryHint = ''
   clearVoiceHints()
   $('mic').disabled = false
   refresh()
@@ -696,7 +699,11 @@ function event(op, data) {
       break
     case 'transcript':
       if (data.final) clearVoiceHints()
-      if (micOn) field.placeholder = data.final ? t(data.hint && data.text ? data.text : '正在聆听…') : data.text
+      if (micOn) {
+        retryHint = data.final && data.hint && data.text ? t(data.text) : ''
+        if (data.final) refresh()
+        else field.placeholder = data.text
+      }
       break
     case 'voiceStage': {
       if (compactVoice && !['following', 'revising', 'checking'].includes(data)) {
@@ -824,7 +831,7 @@ document.addEventListener('keydown', (e) => {
     if (phase === 'paused') {
       e.preventDefault()
       call('resume').catch(report)
-    } else if (phase === 'review' && reviewId != null) {
+    } else if (phase === 'review' && reviewId != null && document.activeElement === field) {
       e.preventDefault()
       call('review', { id: reviewId, accept: true }).catch(report)
     }

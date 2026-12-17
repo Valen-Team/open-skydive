@@ -136,15 +136,12 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
     // and top-level windows without a child focus handle; null means the call failed.
     if (!target || child == null || foreground() !== target || api.focus() !== child)
       throw Error('无法确认目标窗口，已取消输入')
-    // Only sample() consumes real activity. Do not erase a user keystroke
-    // between polls or between typed chunks.
-    const tick = api.lastInput()
-    if (tick !== last && !consumeSynthetic(tick)) throw Error('检测到手动按键，已取消输入')
   }
 
   function send(packets, kind, heldAfter = held) {
     const before = api.lastInput()
     const unobserved = before !== last && !consumeSynthetic(before)
+    if (unobserved && (kind === 'text' || kind === 'shortcut')) throw Error('检测到手动按键，已取消输入')
     const count = packets.length
     const sent = api.send(count, Buffer.concat(packets), INPUT_SIZE)
     if (sent !== count) {
