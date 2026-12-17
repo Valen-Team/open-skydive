@@ -80,6 +80,32 @@ After either setup method, run `opencode mcp list` from the same project. Look f
 | `skydive_verify` | Checks the visible outcome without taking desktop actions. Returns `verified`, `failed`, or `uncertain` with a short explanation. The required `expected` and optional `context` each accept up to 2,000 Unicode code points. Longer inputs are rejected before capture, OCR or any Valen request. |
 | `skydive_stop` | Cancels pending MCP requests. When connected, stops the active desktop task and clears overlays through the bridge. |
 
+### Try `skydive_act` in dry-run mode
+
+With the desktop bridge off, pass these arguments to `skydive_act` in your MCP client.
+
+```json
+{"command":"scroll down","live":false}
+```
+
+The server returns the planned action in `result.content[0].text` without sending desktop input.
+
+```json
+{
+  "mode": "dry-run",
+  "actions": [
+    {
+      "name": "scroll",
+      "dy": 380
+    }
+  ],
+  "descriptions": [
+    "向下滚动"
+  ],
+  "note": "Pass live: true with an active Open Skydive desktop bridge to execute with approval and pointer takeover."
+}
+```
+
 ## Live desktop bridge (annotations & approved control)
 
 To let MCP draw live annotations or execute actions through the running Open Skydive desktop app (keeping Guide-only mode, click approval, pointer takeover and double-`Esc` exit intact), start the desktop app with a loopback port and random Bearer token:
