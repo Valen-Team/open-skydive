@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -9,6 +9,11 @@ export const modelSha256 = '8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336
 export const voiceHome = join(homedir(), '.cache', 'open-skydive')
 export const defaultModel = join(voiceHome, modelName)
 
+function nonEmptyFile(path) {
+  const info = statSync(path, { throwIfNoEntry: false })
+  return Boolean(info?.isFile() && info.size > 0)
+}
+
 export function modelFiles(dir = defaultModel) {
   if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return
   const names = readdirSync(dir)
@@ -18,7 +23,7 @@ export function modelFiles(dir = defaultModel) {
     if (!match) return
     files[component] = join(dir, match)
   }
-  if (existsSync(files.tokens)) return files
+  if (Object.values(files).every(nonEmptyFile)) return files
 }
 
 export function endpointSilence(speed) {
