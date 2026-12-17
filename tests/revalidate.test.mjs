@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Session } from '../src/session.mjs'
-import { action, needsReview, ocrTarget } from '../src/actions.mjs'
+import { action, needsReview, observedLabel, ocrTarget } from '../src/actions.mjs'
 import { resolveLabel, verifyOcrClick } from '../desktop/ocr.mjs'
 import { textPlan } from '../desktop/text-model.mjs'
 
@@ -75,6 +75,32 @@ test('an OCR field edit keeps the binding and can follow a reviewed focus click 
   const focused = await textPlan(config, focusedTask, [field], controller.signal, send)
   assert.deepEqual(focused.map((step) => step.name), ['key', 'type'])
   await assert.rejects(textPlan(config, focusedTask, [field, { ...field, x: 100 }], controller.signal, send), /多个/)
+})
+
+test('text planner preserves observedLabel from history for completedActions, recentFieldEdits and focus reuse', async () => {
+  const field = { ...button, text: 'Enter name' }
+  const proposal = { name: 'edit', label: field.text, text: 'Updated title' }
+  const config = { responses: 'https://example.invalid/v1/responses', token: 'test', model: 'test' }
+  let seenInput = null
+  const send = async (_url, { body }) => {
+    seenInput = JSON.parse(JSON.parse(body).messages.at(-1).content)
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ actions: [proposal] }) } }] })
+  }
+  const history = [
+    { name: 'click', x: field.x, y: field.y, [observedLabel]: field.text },
+    { name: 'type', text: 'First title' },
+    { name: 'click', x: field.x, y: field.y, [observedLabel]: field.text },
+  ]
+  const focused = await textPlan(
+    config,
+    { goal: 'Replace the name', config: {}, memory: [], history, canVerifyGoal: () => true },
+    [field],
+    controller.signal,
+    send,
+  )
+  assert.equal(seenInput.completedActions[0].observedLabel, field.text)
+  assert.deepEqual(seenInput.recentFieldEdits, [{ label: field.text, text: 'First title' }])
+  assert.deepEqual(focused.map((step) => step.name), ['key', 'type'])
 })
 
 test('local and model clicks stop when a reviewed target is replaced, moved or duplicated', async () => {

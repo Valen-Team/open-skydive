@@ -1,4 +1,4 @@
-import { ocrTarget, parseResult } from '../src/actions.mjs'
+import { observedLabel, ocrTarget, parseResult } from '../src/actions.mjs'
 import { paletteNames } from '../src/canvas-state.mjs'
 import { bindTextClick, resolveLabel } from './ocr.mjs'
 import { comparisonRequested, compareRows } from './ocr-comparison.mjs'
@@ -129,9 +129,10 @@ export async function textPlan(config, task, labels, signal, send = fetch) {
   if (labels) {
     // Once a user types, the placeholder disappears from OCR. Keep the field
     // name tied to the reviewed click across observations of the same task.
-    input.completedActions = task.history.map(({ [ocrTarget]: label, ...event }) =>
-      label ? { ...event, observedLabel: label } : event,
-    )
+    input.completedActions = task.history.map(({ [ocrTarget]: target, [observedLabel]: observed, ...event }) => {
+      const label = target || observed
+      return label ? { ...event, observedLabel: label } : event
+    })
     input.lastAction = input.completedActions.at(-1)
     const edits = new Map()
     let field
@@ -312,7 +313,8 @@ export function resolveTextActions(raw, targets, unchangedPalette, labels, task)
       if (matches.length === 1) label = matches[0].text
       const field = resolveLabel({ label, gesture: 'click' }, labels)
       const previous = task?.history.at(-1)
-      const focused = previous?.name === 'click' && previous[ocrTarget] === field[ocrTarget] &&
+      const previousLabel = previous?.[ocrTarget] || previous?.[observedLabel]
+      const focused = previous?.name === 'click' && previousLabel === field[ocrTarget] &&
         Math.abs(previous.x - field.x) <= 2 && Math.abs(previous.y - field.y) <= 2 &&
         task.canVerifyGoal?.()
       if (!focused) actions.push({ name: 'click', x: field.x, y: field.y, review: event.review })

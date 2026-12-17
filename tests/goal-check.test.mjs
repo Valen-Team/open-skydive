@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Activity } from '../src/activity.mjs'
-import { ocrTarget } from '../src/actions.mjs'
+import { observedLabel, ocrTarget } from '../src/actions.mjs'
 import { loadConfig } from '../desktop/config.mjs'
 import { createGoalVerifier, planWithGoalCheck } from '../desktop/goal-check.mjs'
 import { canvasGoal, canvasGoalMet, defaultPoster } from '../src/canvas-state.mjs'
@@ -248,4 +248,37 @@ test('usable verification can recover a failed planner request, while an unknown
   const done = await planWithGoalCheck({ ...options, verifier: verify('complete') })
   assert.equal(done[0].name, 'done')
   await assert.rejects(planWithGoalCheck({ ...options, verifier: verify('unknown') }), failure)
+})
+
+test('observedLabel satisfies save completion checks for vision clicks', async () => {
+  const goal = 'Fill the supplier field, click Save draft, and verify the receipt.'
+  const archive = ['Earlier draft saved · Oak']
+  const save = { name: 'click', [observedLabel]: 'Save draft' }
+  const activity = new Activity()
+  let checks = 0
+  const verifier = {
+    name: 'Valen',
+    decide: async () => {
+      checks++
+      return { choice: 'complete', probability: 0.99 }
+    },
+  }
+  const observe = (history, ocrRows, { changed = true, plan } = {}) =>
+    planWithGoalCheck({
+      task: { goal, activity, history, canVerifyGoal: () => changed },
+      visibleState: { ocrRows },
+      verifier,
+      signal: new AbortController().signal,
+      plan: plan ?? (async () => [{ name: 'wait', ms: 100 }]),
+    })
+  const first = await observe([], [['Save draft'], archive], { changed: false })
+  assert.equal(first[0].name, 'wait')
+  assert.equal(checks, 0)
+  const done = await observe([{ name: 'type', text: 'Oak' }, save], [archive, ['Draft PO-142 saved · Oak']], {
+    plan: async () => {
+      throw Error('planner unavailable')
+    },
+  })
+  assert.equal(done[0].name, 'done')
+  assert.equal(checks, 1)
 })

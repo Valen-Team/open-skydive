@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { delay, ocrTarget } from '../src/actions.mjs'
+import { delay, observedLabel, ocrTarget } from '../src/actions.mjs'
 import { checkReplan, checkRisk, confirmListSelection, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, riskReview, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
@@ -569,11 +569,11 @@ const host = {
   async assessAction(a, task, signal, groupKeyboard) {
     const scene = decisionScenes.get(task.activity)
     if (!scene) throw Error('没有当前界面，已取消操作')
-    if (a.name === 'click' && scene.labels?.length) {
+    if (a.name === 'click' && !a[ocrTarget] && scene.labels?.length) {
       const matching = scene.labels.filter((b) =>
         Math.abs(a.x - b.x) <= b.width / 2 && Math.abs(a.y - b.y) <= b.height / 2,
       )
-      if (matching.length === 1) a[ocrTarget] = matching[0].text
+      if (matching.length === 1) a[observedLabel] = matching[0].text
     }
     const risk = await (task.reviewer?.preparedRisk?.(a, scene) ??
       checkRisk(fastDecider, { action: a, scene, signal, activity: task.activity }))

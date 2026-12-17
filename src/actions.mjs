@@ -32,8 +32,9 @@ export const keys = new Set([
   'primary+shift+tab',
 ])
 
-// Only local code can bind an OCR or AX observation to an action.
+// Only local code can bind an OCR, advisory observed label, or AX observation to an action.
 export const ocrTarget = Symbol('OCR target')
+export const observedLabel = Symbol('observed label')
 export const axTarget = Symbol('AX target')
 
 // Opaque AX references live in a module-private WeakMap so external JSON or
@@ -219,6 +220,7 @@ export function isAxClick(a) {
 export function sameAction(a, b) {
   if (JSON.stringify(a) !== JSON.stringify(b)) return false
   if (a?.[ocrTarget] !== b?.[ocrTarget]) return false
+  if (a?.[observedLabel] !== b?.[observedLabel]) return false
   const refA = a?.[axTarget]
   const refB = b?.[axTarget]
   if (!refA && !refB) return true
@@ -301,6 +303,7 @@ export function action(input) {
   if (input.expectedEffect && !visibleOnly.has(a.name)) a.expectedEffect = string(input.expectedEffect, 240)
   if (input.review) a.review = string(input.review, 160)
   if (input[ocrTarget]) a[ocrTarget] = input[ocrTarget]
+  if (input[observedLabel]) a[observedLabel] = input[observedLabel]
   if (input[axTarget]) attachAxRef(a, input[axTarget])
   return a
 }
