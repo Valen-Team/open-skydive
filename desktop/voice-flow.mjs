@@ -40,6 +40,14 @@ export function awaitingReplacement(text) {
   return !!amendSpeech(phrase).pending
 }
 
+// Check selection labels with the same restrictions as click labels. Keep the
+// spoken verb for the planner without adding new speculative click commands.
+function repairUnit(text) {
+  const goal = strip(text)
+  const unit = voiceUnit(goal.replace(/^(?:select |选择|选中)/i, 'click '))
+  return unit && { goal, gesture: unit.gesture }
+}
+
 // A self-repair only replaces the last explicit operation, never an already
 // applied prefix. Keep unfamiliar free-form requests with the normal planner.
 export function amendSpeech(text) {
@@ -48,16 +56,23 @@ export function amendSpeech(text) {
   if (pieces.length !== 2) return { text }
   const base = pieces[0]
     .trim()
-    .replace(/[，,。.!！]$/, '')
+    .replace(/(?:\.{3}|[，,。.!！…])$/, '')
     .trim()
   const suffix = pieces[1]
     .trim()
     .replace(/^[，,。.!！]\s*/, '')
     .replace(/\s+instead[.!]?$/i, '')
   const parts = base.split(boundary)
-  const previous = voiceUnit(parts.at(-1))
-  if (!previous || parts.length > 8 || unsafe.test(base) || parts.some((p) => !voiceUnit(p))) return { text }
-  const replacement = voiceUnit(suffix)
+  const previous = repairUnit(parts.at(-1))
+  if (!previous || parts.length > 8 || unsafe.test(base) || parts.slice(0, -1).some((p) => !voiceUnit(p)))
+    return { text }
+  let replacement = repairUnit(suffix)
+  // A short label can inherit the last verb, but a new instruction cannot.
+  if (!replacement && /^[a-z\p{Script=Han}]+$/iu.test(strip(suffix)) &&
+      !nextVerb.test(suffix) && !consequential.test(suffix)) {
+    const verb = previous.goal.match(/^(?:click (?:on )?|select |点击|单击|点一下|选择|选中)/i)?.[0]
+    if (verb) replacement = repairUnit(verb + suffix)
+  }
   if (!replacement || replacement.gesture !== previous.gesture) return { text, pending: true, base }
   parts[parts.length - 1] = replacement.goal
   return { text: parts.join(/[\p{Script=Han}]/u.test(text) ? '，然后' : ' then '), revised: true }

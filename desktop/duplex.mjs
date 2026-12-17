@@ -158,23 +158,22 @@ export class SpeechTurns {
       return this.partial(raw, turn)
     }
     if (turn.prefix) {
-      const gap = /[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text) ? ' ' : ''
+      const gap = /不对$/.test(turn.prefix) || (/[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text)) ? ' ' : ''
       text = turn.prefix + gap + text
     }
+    if (!final) return this.partial(text, turn)
+    const declinedRepair = /^no[。.!！?？]*$/i.test(raw.trim()) && awaitingReplacement(turn.prefix)
     if (
-      turn.draft &&
-      final &&
-      (cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim()))) &&
-      (!turn.assess || turn.prefix)
+      (turn.prefix || (turn.draft && !turn.assess)) &&
+      (declinedRepair || cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim())))
     ) {
       const started = !!turn.flow?.started
       this.reset()
       if (!turn.assess || started) return this.stop()
       return
     }
-    if (!final) return this.partial(text, turn)
     const waitingRepair = turn.flow ? turn.flow.awaitingReplacement(text) : awaitingReplacement(text)
-    if (turn.draft && (unfinished(text) || waitingRepair)) {
+    if (waitingRepair || (turn.draft && unfinished(text))) {
       turn.prefix = text.replace(/[。.!！]$/, '')
       // The endpoint can revise the last partial. Retire its verdict and
       // debounce before waiting for the rest of the same utterance.

@@ -839,6 +839,9 @@ test('bilingual correction cues await a replacement target and preserve only the
     revised: true,
   })
   assert.equal(amendSpeech('点击日落，然后点击森林，不对。').pending, true)
+  for (const suffix of ['open Settings', 'type hello', 'Delete', 'Save', 'if available'])
+    assert.equal(amendSpeech('Click Sunset, actually ' + suffix).pending, true, suffix)
+  assert.equal(voiceUnit('Select Completed'), null)
 })
 
 test('pauses after English and Chinese correction cues wait for the replacement, keep only the revised target, and cancel on stop or timeout', (t) => {
@@ -846,6 +849,13 @@ test('pauses after English and Chinese correction cues wait for the replacement,
   for (const [pauseText, followUp, expected] of [
     [two + ', actually', 'click Favorite', 'Click Sunset then click Favorite'],
     [two + ', actually click', 'Favorite', 'Click Sunset then click Favorite'],
+    [two + ', actually', 'Active', 'Click Sunset then click Active'],
+    ['Select Completed, actually', 'Active', 'Select Active'],
+    ['Select Completed … actually,', 'Active.', 'Select Active'],
+    ['Click Completed, actually', 'Active', 'Click Active'],
+    ['选择已完成，不对', '进行中', '选择进行中'],
+    ['点击已完成，改成', '进行中', '点击进行中'],
+    ['点击已完成，不对。', '进行中', '点击进行中'],
     ['Click Sunset, actually', 'click Favorite', 'click Favorite'],
     ['点击日落，然后点击森林，不对', '点击收藏', '点击日落，然后点击收藏'],
     ['点击日落，不对', '换成点击收藏', '点击收藏'],
@@ -883,8 +893,8 @@ test('pauses after English and Chinese correction cues wait for the replacement,
   // Complete free-form replacements do not stall for 1.2s: without VoiceFlow they submit
   // to the normal planner, and with VoiceFlow an incompatible repair fails closed immediately.
   for (const [pauseText, followUp, expected] of [
-    ['Click Sunset, actually', 'Active', 'Click Sunset, actually Active'],
-    ['点击日落，不对', '打开设置', '点击日落，不对打开设置'],
+    ['Click Sunset, actually', 'open Settings', 'Click Sunset, actually open Settings'],
+    ['点击日落，不对', '打开设置', '点击日落，不对 打开设置'],
   ]) {
     const submissions = []
     let incomplete = 0
