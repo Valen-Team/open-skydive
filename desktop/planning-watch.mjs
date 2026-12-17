@@ -50,7 +50,9 @@ export function watchPlanning({
     if (current.sourceWidth !== baseline.sourceWidth || current.sourceHeight !== baseline.sourceHeight)
       return stale('display')
     const candidate = action()
-    const change = compareEvidence(baseline, current, candidate, { bodyFraction: 0.03 })
+    // While still awaiting the model, tolerate minor background activity such as
+    // an incoming chat message or search hint; stay strict once an action exists.
+    const change = compareEvidence(baseline, current, candidate, { bodyFraction: candidate ? 0.03 : 0.08 })
     if (change.body) return stale('body')
     if (change.target) return stale('target')
     // Compare fine details of a click only when it was originally legible.

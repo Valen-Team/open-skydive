@@ -63,7 +63,9 @@ test('task approval is available alongside continuous speech settings in both mo
     const cfg = executionSettings({ ...desktop, brain, taskReview: true }, config, false, true)
     assert(cfg.taskReview && cfg.continuous)
     const grouped = executionSettings({ ...desktop, brain, taskReview: true, continuous: false, fastClicks: true }, config)
-    assert(grouped.taskReview && needsReview(click, grouped) && !canCountdown(click, grouped))
+    assert(grouped.taskReview && !canCountdown(click, grouped))
+    assert.equal(grouped.fastClicks, brain === 'single')
+    assert.equal(needsReview(click, grouped), brain === 'dual')
     for (const change of [{ desktop: false }, { guide: true }, { taskReview: false }, { mode: 'local' }])
       assert(!executionSettings({ ...desktop, brain, taskReview: true, ...change }, config).taskReview)
   }
@@ -410,5 +412,42 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree and
   ]) {
     const out = executionSettings(opts, cfg, false, false, rt)
     assert.equal(out.axTree, false, label)
+  }
+})
+
+test('Responses slots receive screenshot dimensions and high-detail input images on desktop', async (t) => {
+  for (const slot of ['primary', 'alternate']) {
+    let payload
+    t.mock.method(globalThis, 'fetch', async (_url, request) => {
+      payload = JSON.parse(request.body)
+      return Response.json({
+        status: 'completed',
+        output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ actions: [click] }) }] }],
+      })
+    })
+    const planner = nativePlanner(slot, selectModel(config, slot), () => ({ width: 1440, height: 900 }))
+    assert.deepEqual(await planner(task, image, signal), [click])
+    assert.match(payload.instructions, /1440 pixels wide and 900 pixels tall/)
+    assert.equal(payload.input[0].content[1].detail, 'high')
+  }
+})
+
+test('executionSettings enables autoOrdinary only as single-brain desktop vision opt-in and disables countdown', () => {
+  const visionCfg = loadConfig('/missing', { OPENAI_API_KEY: 'key-openai', SKYDIVE_MODEL: 'gpt-6.1-terra' })
+  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg).autoOrdinary, false)
+  const enabled = executionSettings(
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', autoOrdinary: true, continuous: true, countdown: true },
+    visionCfg,
+  )
+  assert.equal(enabled.autoOrdinary, true)
+  assert.equal(enabled.continuous, true)
+  assert.equal(enabled.countdown, false)
+  for (const opts of [
+    { desktop: false, mode: 'vision', modelSlot: 'primary', autoOrdinary: true },
+    { desktop: true, mode: 'local', autoOrdinary: true },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', autoOrdinary: true },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', guide: true, autoOrdinary: true },
+  ]) {
+    assert.equal(executionSettings(opts, visionCfg).autoOrdinary, false, JSON.stringify(opts))
   }
 })

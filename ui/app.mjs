@@ -7,7 +7,7 @@ import { showReport } from './activity.mjs'
 import { icons } from './icons.mjs'
 import { ink } from './ink.mjs'
 import { anchors, bounds, canvasControls, perform, setupLab, cancelLab } from './lab.mjs'
-import { createLaunch, preferredBrain, preferredTaskReview, dualDisclosure, axDisclosure, axSlotSupported } from './launch.mjs'
+import { createLaunch, preferredAutoOrdinary, preferredBrain, preferredTaskReview, dualDisclosure, axDisclosure, axSlotSupported } from './launch.mjs'
 import { openMic, endMic } from './media.mjs'
 
 const $ = (id) => document.getElementById(id)
@@ -403,17 +403,27 @@ function notice() {
   $('axNote').textContent = canAx
     ? axDisclosure(caps, { modelName: model?.model, endpoint: axEndpoint, area })
     : ''
+  $('autoOrdinaryBox').hidden = !desktop || !model || dual || $('guide').checked
+  const autoOrdinary = !$('autoOrdinaryBox').hidden && $('autoOrdinary').checked
   $('taskReviewBox').hidden = !desktop || !model || $('guide').checked
   const groupReview = !$('taskReviewBox').hidden && $('taskReview').checked
   const fastDual = dual && mode !== 'valen' && !!caps.fastDecider
-  $('fastClicks').disabled = (dual && !fastDual) || $('continuous').checked || (groupReview && !fastDual)
+  $('fastClicks').disabled = (dual && !fastDual) || $('continuous').checked
   if ($('fastClicks').disabled) $('fastClicks').checked = false
   $('fastBox').hidden = !desktop || $('guide').checked || $('fastClicks').disabled
   const parts = []
   if (dual && !$('guide').checked) parts.push(dualDisclosure(mode !== 'valen' && caps.fastDecider))
   if (desktop && $('continuous').checked && !$('guide').checked) parts.push(t('边说边执行，点击需确认。'))
-  if (groupReview && !($('fastClicks').checked && fastDual))
-    parts.push(t('文字指令可合并确认连续输入。每次点击都需确认。'))
+  if (autoOrdinary) {
+    parts.push(t('文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。'))
+  } else if (groupReview && !($('fastClicks').checked && fastDual))
+    parts.push(
+      $('fastClicks').checked && !dual
+        ? en
+          ? 'Typed tasks share typing approval in the same app and run ordinary clicks without prompting. Send, Enter and flagged actions still require review.'
+          : '文字指令可在当前应用合并确认连续输入，普通单击免确认。发送、Enter 和高风险操作仍需确认。'
+        : t('文字指令可合并确认连续输入。每次点击都需确认。'),
+    )
   if (desktop && $('guide').checked) parts.push(t('只在屏幕上标注，不点击或输入。1 秒内双按 Esc 退出。'))
   else if (desktop)
     parts.push(
@@ -565,6 +575,7 @@ function showSettings(desktop = cfg.desktop) {
   $('settings').scrollTop = 0
   $('fastClicks').checked = cfg.fastClicks
   $('taskReview').checked = preferredTaskReview()
+  $('autoOrdinary').checked = preferredAutoOrdinary()
   $('verifyGoal').checked = cfg.verifyGoal === true
   $('incremental').checked = cfg.incremental === true && (vision || desktop === cfg.desktop)
   $('continuous').checked = cfg.continuous === true && vision
@@ -1248,6 +1259,7 @@ $('apply').onclick = async () => {
       guide: $('guide').checked,
       fastClicks: !$('fastBox').hidden && $('fastClicks').checked,
       taskReview: !$('taskReviewBox').hidden && $('taskReview').checked,
+      autoOrdinary: !$('autoOrdinaryBox').hidden && $('autoOrdinary').checked,
       axTree,
       continuous,
       prelocate: !axTree && continuous && canPrelocate() && $('prelocate').checked,
@@ -1257,6 +1269,8 @@ $('apply').onclick = async () => {
     })
     if (!$('taskReviewBox').hidden)
       localStorage.setItem('groupKeyboardApproval', $('taskReview').checked ? 'on' : 'off')
+    if (!$('autoOrdinaryBox').hidden)
+      localStorage.setItem('autoOrdinary', $('autoOrdinary').checked ? 'on' : 'off')
     if (!$('launch').hidden && !cfg.desktop) launch.show(false)
   } catch (e) {
     closeSettings()
@@ -1314,7 +1328,7 @@ $('brain').onchange = () => {
   $('axTree').checked = false
   notice()
 }
-for (const id of ['fastClicks', 'taskReview', 'verifyGoal', 'quick']) $(id).onchange = notice
+for (const id of ['fastClicks', 'taskReview', 'autoOrdinary', 'verifyGoal', 'quick']) $(id).onchange = notice
 $('instructions').oninput = notice
 $('guide').onchange = () => {
   $('continuous').checked = false

@@ -1,3 +1,4 @@
+import { isAxClick } from '../src/actions.mjs'
 import { frameLayout, maskScreenRect, viewport } from '../src/viewport.mjs'
 
 // Evidence belongs to one local comparison. Keep its quantized thumbnail out
@@ -110,6 +111,31 @@ export function inspectTarget(before, after, click) {
   return horizontal >= 4 && vertical >= 4
 }
 
+// A reviewed click can land inside an empty search bar or chat composer whose
+// center has no texture. Keep inspectTarget strict for textured controls, and
+// allow an originally uniform, unmasked region only while it stays unchanged
+// (tolerating a tiny blinking caret).
+export function isTargetStable(before, after, click, { allowUniform = true } = {}) {
+  if (!comparable(before, after)) return false
+  if (inspectTarget(before, before, click)) return inspectTarget(before, after, click)
+  if (!allowUniform) return false
+  const area = targetArea(before, click)
+  if (!area) return false
+  const a = features.get(before),
+    b = features.get(after)
+  let changed = 0
+  const localSize = (area.right - area.left + 1) * (area.bottom - area.top + 1)
+  const budget = Math.max(4, Math.floor(localSize * 0.015))
+  for (let y = area.top; y <= area.bottom; y++) {
+    for (let x = area.left; x <= area.right; x++) {
+      const i = y * before.width + x
+      if (a[i] === masked || b[i] === masked) return false
+      if (distance(a[i], b[i]) >= 24 && ++changed > budget) return false
+    }
+  }
+  return true
+}
+
 // A repaint at a target or a distributed content change can justify a new
 // model observation. Neither alone proves that the requested goal succeeded.
 export function compareEvidence(
@@ -194,12 +220,15 @@ export async function revalidateAction({ planned, action, capture, review, signa
   if (!planned?.evidence) return false
   // A cleared approval marker can survive for one compositor frame.
   // Re-sample a covered target only, and never retry after a model vote.
+  const strictTarget = !!(action?.messageReview || action?.review || isAxClick(action))
+  const targetMatches = (before, after) =>
+    strictTarget ? inspectTarget(before, after, action) : isTargetStable(before, after, action)
   let current
   for (const ms of settle) {
     const sample = await capture(ms)
     signal.throwIfAborted()
     if (!comparable(planned.evidence, sample?.evidence)) return false
-    if (!verifyTarget || inspectTarget(planned.evidence, sample.evidence, action)) {
+    if (!verifyTarget || targetMatches(planned.evidence, sample.evidence)) {
       current = sample
       break
     }
@@ -217,7 +246,7 @@ export async function revalidateAction({ planned, action, capture, review, signa
   signal.throwIfAborted()
   return comparable(current.evidence, latest?.evidence) &&
     !compareEvidence(current.evidence, latest.evidence, action, options).relevant &&
-    (!verifyTarget || inspectTarget(current.evidence, latest.evidence, action))
+    (!verifyTarget || targetMatches(current.evidence, latest.evidence))
 }
 
 // Cap physical capture edge so 5K/8K displays stay bounded in memory while

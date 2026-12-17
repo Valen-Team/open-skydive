@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { visualEvidence, compareEvidence, inspectTarget, selectionPanels, revalidateAction } from '../desktop/capture.mjs'
+import { visualEvidence, compareEvidence, inspectTarget, isTargetStable, selectionPanels, revalidateAction } from '../desktop/capture.mjs'
 
 const click = { name: 'click', x: 500, y: 500 }
 const unchanged = { changed: false, target: false, body: false, relevant: false }
@@ -256,4 +256,24 @@ test('a transient approval overlay can settle but cannot earn a retry after revi
   const changed = [modal, covered, clean]
   assert.equal(await reviewAction({ frames: changed, settle: [40, 115, 160], review: async () => 'keep' }), false)
   assert.equal(changed.length, 1)
+})
+
+test('isTargetStable allows unchanged uniform input regions while rejecting masks, popups and shifted text', () => {
+  const blank = evidence(() => 248)
+  const sameBlank = evidence(() => 248)
+  const caret = evidence((x, y) => (x === 80 && y >= 49 && y <= 51 ? 30 : 248))
+  const popup = evidence((x, y) => (x >= 77 && x <= 83 && y >= 48 && y <= 52 ? 40 : 248))
+  const panelMask = evidence(() => [239, 233, 228])
+  assert.equal(inspectTarget(blank, sameBlank, click), false)
+  assert.equal(isTargetStable(blank, sameBlank, click), true)
+  assert.equal(isTargetStable(blank, caret, click), true)
+  assert.equal(isTargetStable(blank, popup, click), false)
+  assert.equal(isTargetStable(blank, panelMask, click), false)
+  assert.equal(isTargetStable(panelMask, blank, click), false)
+  assert.equal(isTargetStable(blank, sameBlank, click, { allowUniform: false }), false)
+  // Textured targets still require strict inspectTarget stability.
+  const textured = evidence()
+  const shifted = evidence((x, y) => label(x + 1, y))
+  assert.equal(isTargetStable(textured, textured, click), true)
+  assert.equal(isTargetStable(textured, shifted, click), false)
 })

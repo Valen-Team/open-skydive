@@ -3,6 +3,7 @@ import { requestPlan } from './action-stream.mjs'
 
 export const messagingInstructions = [
   'For a user-requested messaging task, use the current screen to search, open the conversation, read visible context, and enter the requested draft. Search fields and chat navigation are ordinary controls.',
+  'If the requested person or group is already visible in the sidebar, click it directly; otherwise click the search bar or press primary+k or primary+f. To focus a search box or composer, prefer clicking near its placeholder text or left-center inside the field. If search results or a chat are still loading, use wait before clicking. To reply to a specific message, scroll to find it if needed, then move/hover over or right-click that message to reveal its Reply control.',
   'For a draft-only request, leave the text in the composer and verify it there. Enter in a composer may send. Only propose sending when the latest user request explicitly asks to send.',
   'Propose sending as a separate final interaction after seeing the recipient and complete draft. Prefer clicking the visible Send button. On the send click or Enter action include "messageReview":{"recipient":"exact visible conversation name","text":"complete draft"} so the user can confirm. If either cannot be verified, stop before sending.',
 ].join('\n')
@@ -110,14 +111,14 @@ export async function infer(config, task, image, signal, send = fetch) {
     model: config.model,
     ...(config.effort ? { reasoning: { effort: config.effort } } : {}),
     store: false,
-    instructions: plannerInstructions(task),
+    instructions: withScreenshotCoordinates(plannerInstructions(task), task.screenshotSize),
     text: { format: { type: 'json_object' } },
     input: [
       {
         role: 'user',
         content: [
           { type: 'input_text', text: requestText(task) },
-          { type: 'input_image', image_url: image },
+          { type: 'input_image', image_url: image, detail: 'high' },
         ],
       },
     ],
@@ -137,7 +138,10 @@ export async function infer(config, task, image, signal, send = fetch) {
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
-    throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
+    if (e.name === 'TimeoutError') throw Error('模型 45 秒内没有响应')
+    if (/^(?:模型流式响应无效|模型没有|流式动作|动作|每次必须|未知的动作|文字为空|不支持这个|结束动作|线条需要|滚动距离)/.test(e.message || ''))
+      throw e
+    throw Error('模型连接失败，请检查网络和基础地址')
   }
   if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')
   signal.throwIfAborted()

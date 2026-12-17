@@ -1,6 +1,7 @@
 import {
   action,
   axTarget,
+  canAutoRunOrdinary,
   canShareTaskApproval,
   createAxContext,
   delay,
@@ -45,6 +46,7 @@ export const defaults = Object.freeze({
   guide: false,
   fastClicks: false,
   taskReview: false,
+  autoOrdinary: false,
   countdown: true,
   verifyGoal: false,
   reviseGoal: false,
@@ -802,15 +804,38 @@ export class Session {
       // app unless manual review is forced.
       const startApproval = !forceManual && groupKeyboard &&
         (shareApproval || (a.name === 'click' && !a.review && !a.messageReview))
-      if (!shareApproval || task.approvedFocus !== focus) task.approvedFocus = undefined
-      const autoClick = !forceManual && cfg.desktop && cfg.fastClicks && cfg.fastDecision && crossCheck &&
-        a.name === 'click' && a[lowRiskClick] && !a.review && !a.messageReview && !a[ocrTarget] &&
-        !task.voice && !task.flow
+      const sameApprovedFocus = task.approvedFocus === focus && focus != null
+      const isOrdinaryClick = (act) => !forceManual && !isAxClick(act) && !hitsProtected(act) &&
+        cfg.desktop && cfg.fastClicks && act.name === 'click' &&
+        !act.review && !act.messageReview && !act[ocrTarget] && !task.voice && !task.flow
+      if (task.turn?.streaming && groupKeyboard && !sameApprovedFocus && !cfg.autoOrdinary && cfg.brain === 'single' && !crossCheck && isOrdinaryClick(a)) {
+        const suffix = await task.turn.finish()
+        signal.throwIfAborted()
+        if (suffix) {
+          task.pending = modelBatch(suffix, task.adaptive && !cfg.guide, task.before, task.frame)
+          signature = batchSignature(task)
+          a = task.pending[0]
+        }
+      }
+      const autoRun = !forceManual && !task.local && !task.voice && !task.flow &&
+        cfg.desktop && cfg.autoOrdinary && cfg.brain === 'single' && !crossCheck &&
+        canAutoRunOrdinary(a)
+      const ordinaryClick = isOrdinaryClick(a)
+      // In Single mode with fastClicks + taskReview, ordinary clicks run without
+      // a prompt once typing isn't waiting on initial approval, keeping in-app
+      // search popovers and hover menus open. Always prompt on a batch's leading
+      // click before unapproved typing so consent happens before a modal opens.
+      const needsBatchKeyboardConsent =
+        groupKeyboard && !sameApprovedFocus && task.pending.some((p) => p !== a && canShareTaskApproval(p))
+      const autoClick = ordinaryClick && (
+        (cfg.fastDecision && crossCheck && a[lowRiskClick]) ||
+        (cfg.brain === 'single' && !crossCheck && !needsBatchKeyboardConsent)
+      )
+      if (forceManual || (!shareApproval && !autoClick && !autoRun) || !sameApprovedFocus) task.approvedFocus = undefined
       const review = forceManual
         ? true
-        : !autoClick && (shareApproval
-          ? task.approvedFocus !== focus
-          : startApproval || needsReview(a, cfg) || (crossCheck && cfg.desktop))
+        : !autoRun && !autoClick && (shareApproval ? !sameApprovedFocus :
+          startApproval || needsReview(a, cfg) || (crossCheck && cfg.desktop))
       const recheckTarget = axClick || (review && task.evidence && clicks.has(a.name) && this.host.recheck)
       if (task.turn && a.name !== 'wait') {
         if (!cfg.fastDecision || !isInput(a)) await task.turn.check(a)
@@ -826,7 +851,9 @@ export class Session {
         signal.throwIfAborted()
         const start = performance.now()
         const approval = this.ask(a, signal, {
-          grouped: startApproval, required: groupReview || forceManual || !!a.messageReview, messageReview: a.messageReview,
+          grouped: startApproval,
+          required: groupReview || cfg.autoOrdinary || forceManual || !!a.messageReview,
+          messageReview: a.messageReview,
         }).then(() => {
           signal.throwIfAborted()
           this.host.timing?.('approval', start)

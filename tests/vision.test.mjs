@@ -194,3 +194,20 @@ test('Responses primary and alternate project only safe uiControls, keep private
     assert.equal(req.uiControls, undefined)
   }
 })
+
+test('infer preserves internal stream validation errors instead of masking them as network errors', async () => {
+  const sse = new Response('data: {"type":"response.output_text.delta","delta":"not-json"}\n\n', {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  })
+  await assert.rejects(
+    infer(
+      config,
+      { ...task, config: { ...defaults, speed: 'fast' }, onStreamAction() {} },
+      'data:image/jpeg;base64,AAAA',
+      new AbortController().signal,
+      async () => sse,
+    ),
+    /模型流式响应无效/,
+  )
+})

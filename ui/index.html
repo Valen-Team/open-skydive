@@ -76,6 +76,7 @@
       </div>
       <label id="launchPrelocateRow" class="launchCheck"><input type="checkbox" id="launchPrelocate" autocomplete="off">开麦时先发一张主屏截图给 DeepSeek，提前定位控件</label>
       <label id="launchAxRow" class="launchCheck" hidden><input type="checkbox" id="launchAx" autocomplete="off">同时共享当前窗口可见控件信息（辅助功能）</label>
+      <label id="launchAutoOrdinaryRow" class="launchCheck" hidden><input type="checkbox" id="launchAutoOrdinary" autocomplete="off">自动执行常规操作（仅发送与高风险前确认）</label>
       <p id="launchDisclosure"></p>
       <p id="launchError" role="alert" hidden></p>
       <button id="launchStart" class="solid" aria-describedby="launchDisclosure"><i data-icon="display"></i>允许截图并开启桌面控制</button>
@@ -215,6 +216,7 @@
         <label class="setting" id="quickBox" for="quick" hidden>本地快捷指令<input type="checkbox" id="quick" checked></label>
         <label class="setting" id="ocrBox" for="localOcr" hidden>本地文字定位<input type="checkbox" id="localOcr"></label>
         <label class="setting" for="guide">只标注，不操作<input type="checkbox" id="guide"></label>
+        <label class="setting" id="autoOrdinaryBox" hidden for="autoOrdinary">自动执行常规操作（仅发送与高风险前确认）<input type="checkbox" id="autoOrdinary"></label>
         <label class="setting" id="taskReviewBox" hidden for="taskReview">合并确认连续键盘输入<input type="checkbox" id="taskReview"></label>
         <label class="setting" id="fastBox" hidden for="fastClicks">允许普通单击免确认<input type="checkbox" id="fastClicks"></label>
         <label class="setting" id="verifyGoalBox" hidden for="verifyGoal">用决策模型核对任务结果<input type="checkbox" id="verifyGoal"></label>

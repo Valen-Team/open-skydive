@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import {
   action,
   axTarget,
+  canAutoRunOrdinary,
   canShareTaskApproval,
   createAxContext,
   describe,
   isAxClick,
   modelAction,
   needsReview,
+  ocrTarget,
   parseResult,
   resolveAxBinding,
   sameAction,
@@ -67,6 +69,9 @@ test('only a send click or Enter can carry a message review', () => {
     assert.deepEqual(send, { ...a, messageReview })
     assert.equal(needsReview(send, { desktop: true, fastClicks: true }), true)
     assert.equal(canShareTaskApproval(send), false)
+  for (const key of ['primary+k', 'primary+f', 'backspace'])
+    assert.equal(canShareTaskApproval({ name: 'key', key }), true)
+  assert.equal(canShareTaskApproval({ name: 'key', key: 'enter' }), false)
     assert.equal(canCountdown(send, { desktop: true, countdown: true }), false)
   }
   assert.throws(() => action({ name: 'type', text: 'test', messageReview }), /无效的消息发送动作/)
@@ -260,4 +265,41 @@ test('AX resolution rejects duplicate IDs, undisplayed/disabled/forged targets, 
   const canvasClick = modelAction({ name: 'click', target: 'title', x: 1, y: 2 }, { title: { x: 420, y: 180 } })
   assert.deepEqual(canvasClick, { name: 'click', x: 420, y: 180 })
   assert.equal(isAxClick(canvasClick), false)
+})
+
+test('canAutoRunOrdinary permits routine desktop steps and excludes sends, submit keys, drags, AX, OCR, and flagged actions', () => {
+  for (const ok of [
+    action({ name: 'click', x: 100, y: 200 }),
+    action({ name: 'doubleClick', x: 100, y: 200 }),
+    action({ name: 'rightClick', x: 100, y: 200 }),
+    action({ name: 'move', x: 100, y: 200 }),
+    action({ name: 'scroll', dy: 240, x: 500, y: 500 }),
+    action({ name: 'type', text: 'Hello' }),
+    action({ name: 'key', key: 'primary+k' }),
+    action({ name: 'key', key: 'primary+f' }),
+    action({ name: 'key', key: 'primary+a' }),
+    action({ name: 'key', key: 'primary+c' }),
+    action({ name: 'key', key: 'primary+z' }),
+    action({ name: 'key', key: 'primary+shift+z' }),
+    action({ name: 'key', key: 'escape' }),
+    action({ name: 'key', key: 'backspace' }),
+  ]) {
+    assert.equal(canAutoRunOrdinary(ok), true, JSON.stringify(ok))
+  }
+  const ctx = createAxContext(makeObservation())
+  const axClick = modelAction({ name: 'click', target: 'c1' }, null, ctx)
+  const ocrClick = action({ name: 'click', x: 10, y: 20, [ocrTarget]: 'Save' })
+  for (const blocked of [
+    action({ name: 'click', x: 10, y: 20, messageReview: { recipient: 'Alex', text: 'Hi' } }),
+    action({ name: 'click', x: 10, y: 20, review: 'Delete item' }),
+    action({ name: 'key', key: 'enter' }),
+    action({ name: 'key', key: 'space' }),
+    action({ name: 'key', key: 'delete' }),
+    action({ name: 'key', key: 'primary+s' }),
+    action({ name: 'drag', x: 10, y: 20, x2: 30, y2: 40 }),
+    axClick,
+    ocrClick,
+  ]) {
+    assert.equal(canAutoRunOrdinary(blocked), false, JSON.stringify(blocked))
+  }
 })

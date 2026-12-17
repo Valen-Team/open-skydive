@@ -20,6 +20,9 @@ const translations = {
   语音分步执行: 'Act as you speak',
   '边说边执行，点击需确认。': 'Steps can run as you speak. Clicks need approval.',
   合并确认连续键盘输入: 'Group keyboard approvals',
+  '自动执行常规操作（仅发送与高风险前确认）': 'Auto-run routine steps (confirm send & risky actions only)',
+  '文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。':
+    'Typed tasks run clicks, typing and routine shortcuts automatically. Send, Enter, drag, accessibility and flagged actions still require review.',
   允许连续输入: 'Allow typing',
   确认点击并允许输入: 'Confirm click and allow typing',
   确认发送消息: 'Review message',

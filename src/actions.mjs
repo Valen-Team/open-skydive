@@ -478,13 +478,21 @@ export function needsReview(a, config) {
 
 const navigationKeys = new Set([
   'tab', 'shift+tab', 'left', 'right', 'up', 'down', 'home', 'end', 'pageup', 'pagedown',
-  'primary+a',
+  'backspace', 'primary+a', 'primary+f', 'primary+k',
 ])
+const ordinaryActions = new Set(['click', 'doubleClick', 'rightClick', 'move', 'scroll'])
+const safeAutoKeys = new Set([...navigationKeys, 'escape', 'primary+c', 'primary+z', 'primary+shift+z'])
 
 export function canShareTaskApproval(a) {
   // A foreground token cannot prove which window or button is under a click.
   if (a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
   return a.name === 'type' || (a.name === 'key' && navigationKeys.has(a.key))
+}
+
+export function canAutoRunOrdinary(a) {
+  if (!a || a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
+  if (ordinaryActions.has(a.name) || a.name === 'type') return true
+  return a.name === 'key' && safeAutoKeys.has(a.key)
 }
 
 export function delay(ms, signal) {

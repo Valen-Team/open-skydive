@@ -56,13 +56,14 @@ export class Control {
       const id = this.driver.foreground()
       if (id) this.target = id
     }
+    const moved = distance(current, prior)
     const unexpected =
-      distance(current, prior) > 1 &&
+      moved > 1 &&
       !this.synthetic?.some((p) => performance.now() - p.time < 100 && distance(p, current) <= 2)
     const down = current.buttons && !prior.buttons && !this.held
     const typing = current.typing && !this.panel.isFocused()
     if (unexpected || (down && !onPanel) || typing) {
-      this.events.user({ onPanel, changedFocus: (down && !onPanel) || typing })
+      this.events.user({ onPanel, changedFocus: (down && !onPanel) || typing, moved })
     }
   }
 

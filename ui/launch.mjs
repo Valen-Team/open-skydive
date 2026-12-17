@@ -11,6 +11,10 @@ export function preferredTaskReview() {
   return localStorage.getItem('groupKeyboardApproval') === 'on'
 }
 
+export function preferredAutoOrdinary() {
+  return localStorage.getItem('autoOrdinary') === 'on'
+}
+
 export function dualDisclosure(fast) {
   if (!fast) return t('同一模型独立核对点击位置，共用密钥，可能额外计费。')
   const name = [fast.name, fast.model].filter(Boolean).join(' · ')
@@ -93,6 +97,10 @@ export function createLaunch({ call, connected, settings, practice }) {
     $('launchAxRow').hidden = !canAx
     if (!canAx) $('launchAx').checked = false
     const axEnabled = canAx && $('launchAx').checked
+    const canAutoOrdinary = brain === 'single' && (needsKey || ready)
+    $('launchAutoOrdinaryRow').hidden = !canAutoOrdinary
+    if (!canAutoOrdinary) $('launchAutoOrdinary').checked = false
+    const autoOrdinaryEnabled = canAutoOrdinary && $('launchAutoOrdinary').checked
     $('launchDisclosure').hidden = !ready && !needsKey
     const modelLabel = ready ? (slot === 'deepseek' ? 'DeepSeek' : model?.model || recipient) : 'DeepSeek'
     if (axEnabled) {
@@ -109,10 +117,16 @@ export function createLaunch({ call, connected, settings, practice }) {
       $('launchDisclosure').textContent = en
         ? `Audio stays local. ${recipient} receives partial transcripts, commands, recent actions and main screen images. API fees may apply. Steps can run as you speak. Press Esc twice to exit.`
         : `语音在本机识别。${recipient} 接收转写片段、指令、近期操作和主屏截图，可能计费。边说边执行。双按 Esc 退出。`
-      const reviewNote = preferredTaskReview()
-        ? '文字指令可合并确认连续输入。每次点击都需确认。'
-        : '核对后确认点击。'
+      const reviewNote = autoOrdinaryEnabled
+        ? '文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。'
+        : preferredTaskReview()
+          ? '文字指令可合并确认连续输入。每次点击都需确认。'
+          : '核对后确认点击。'
       $('launchDisclosure').textContent += ' ' + t(reviewNote)
+    }
+    if (axEnabled && autoOrdinaryEnabled) {
+      $('launchDisclosure').textContent +=
+        ' ' + t('文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。')
     }
     if (endpoint?.startsWith('http:')) $('launchDisclosure').textContent += ' ' + t('当前连接使用明文 HTTP。')
     $('launchPrelocateRow').hidden = axEnabled || (!needsKey && !(ready && slot === 'deepseek'))
@@ -130,6 +144,7 @@ export function createLaunch({ call, connected, settings, practice }) {
       'brainDual',
       'launchPrelocate',
       'launchAx',
+      'launchAutoOrdinary',
       'launchSettings',
       'launchPractice',
       'language',
@@ -159,6 +174,7 @@ export function createLaunch({ call, connected, settings, practice }) {
     $('home').hidden = visible
     $('launchKey').value = ''
     $('launchPersist').checked = $('launchPrelocate').checked = $('launchAx').checked = false
+    $('launchAutoOrdinary').checked = preferredAutoOrdinary()
     $('launchError').hidden = true
     resetTest()
     if (visible) setBrain(preferredBrain())
@@ -169,6 +185,7 @@ export function createLaunch({ call, connected, settings, practice }) {
     busy = true
     const prelocate = $('launchPrelocate').checked
     const axTree = !$('launchAxRow').hidden && $('launchAx').checked
+    const autoOrdinary = !$('launchAutoOrdinaryRow').hidden && $('launchAutoOrdinary').checked
     $('launchError').hidden = true
     update()
     try {
@@ -182,6 +199,7 @@ export function createLaunch({ call, connected, settings, practice }) {
             })
         $('launchKey').value = ''
         $('launchAx').checked = false
+        $('launchAutoOrdinary').checked = false
         connected(next)
         // Unlocking can reveal a different endpoint. Get fresh consent.
         if (unlock || next.defaultVisionSlot !== 'deepseek') return
@@ -202,8 +220,11 @@ export function createLaunch({ call, connected, settings, practice }) {
         quick: true,
         fastClicks: false,
         taskReview: preferredTaskReview(),
+        autoOrdinary,
         countdown: false,
       })
+      if (!$('launchAutoOrdinaryRow').hidden)
+        localStorage.setItem('autoOrdinary', autoOrdinary ? 'on' : 'off')
     } catch (e) {
       $('launchError').textContent = connectionMessage(e.message)
       $('launchError').hidden = false
@@ -213,6 +234,7 @@ export function createLaunch({ call, connected, settings, practice }) {
     }
   }
   $('launchAx').onchange = () => update()
+  $('launchAutoOrdinary').onchange = () => update()
   $('launchKey').oninput = () => {
     $('launchError').hidden = true
     resetTest()

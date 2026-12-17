@@ -95,7 +95,10 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   } catch (e) {
     signal?.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
-    throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
+    if (e.name === 'TimeoutError') throw Error('模型 45 秒内没有响应')
+    if (/^(?:模型流式响应无效|模型没有|流式动作|动作|每次必须|未知的动作|文字为空|不支持这个|结束动作|线条需要|滚动距离)/.test(e.message || ''))
+      throw e
+    throw Error('模型连接失败，请检查网络和基础地址')
   }
   signal?.throwIfAborted()
   if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')

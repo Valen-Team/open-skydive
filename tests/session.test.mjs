@@ -588,6 +588,7 @@ for (const brain of ['single', 'dual']) test(brain + ' groups typing with its pr
   }
 })
 
+
 test('chat navigation and drafting can proceed before a separate, cancellable send confirmation', async () => {
   for (const brain of ['single', 'dual']) {
     const messageReview = { recipient: 'Design team', text: 'Test draft.' }
@@ -1562,4 +1563,183 @@ test('protectedRects click does not start grouped keyboard approval or relax ris
     { name: 'click', groupKeyboard: false },
     { name: 'type', groupKeyboard: true },
   ])
+})
+
+test('single mode fastClicks with taskReview prompts once before batch typing, skips ordinary clicks, and still guards send', async () => {
+  const messageReview = { recipient: 'Alex', text: 'Hello' }
+  const openSearch = { name: 'click', x: 145, y: 33 }
+  const typeQuery = { name: 'type', text: 'Alex' }
+  const pickHit = { name: 'click', x: 560, y: 210 }
+  const focusComposer = { name: 'click', x: 600, y: 800 }
+  const typeBody = { name: 'type', text: 'Hello' }
+  const send = { name: 'click', x: 970, y: 960, messageReview }
+  const plans = [
+    [openSearch, typeQuery],
+    [pickHit],
+    [focusComposer, typeBody],
+    [send],
+    [done],
+  ]
+  const { session, actions, states } = harness({
+    focusToken: () => 'feishu',
+    async plan(task) {
+      await task.observeAfterInput(async () => String(task.rounds), String)
+      return plans[task.rounds - 1]
+    },
+  }, { ...taskReviewConfig, brain: 'single', continuous: false, fastClicks: true, countdown: false })
+  const work = session.submit('Message Alex Hello')
+  try {
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.taskReview, true)
+    assert.deepEqual(actions, [])
+    session.review(session.state.id, true)
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    assert.deepEqual(session.state.messageReview, messageReview)
+    assert.equal(session.state.countdownMs, 0)
+    assert.deepEqual(actions, [openSearch, typeQuery, pickHit, focusComposer, typeBody])
+    assert.equal(states.filter((s) => s.phase === 'review').length, 2)
+    session.review(session.state.id, true)
+    await work
+    assert.deepEqual(actions, [openSearch, typeQuery, pickHit, focusComposer, typeBody, send])
+    assert.equal(session.state.phase, 'done')
+  } finally {
+    session.stop()
+    await work
+  }
+})
+
+
+test('streamed leading click waits for its batched type before deciding initial task approval', async () => {
+  const openSearch = { name: 'click', x: 145, y: 33 }
+  const typeQuery = { name: 'type', text: 'Alex' }
+  const { session, actions } = harness({
+    focusToken: () => 'feishu',
+    async plan(task, signal) {
+      await task.observeAfterInput(async () => String(task.rounds), String)
+      if (task.rounds === 1) {
+        return task.streamActions(async (notify) => {
+          notify(openSearch, 0)
+          await new Promise((r) => setTimeout(r, 15))
+          notify(typeQuery, 1)
+          return [openSearch, typeQuery]
+        }, signal)
+      }
+      return [done]
+    },
+  }, { ...taskReviewConfig, brain: 'single', continuous: false, fastClicks: true, countdown: false })
+  const work = session.submit('Find Alex')
+  try {
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.taskReview, true)
+    assert.deepEqual(actions, [])
+    session.review(session.state.id, true)
+    await work
+    assert.deepEqual(actions, [openSearch, typeQuery])
+    assert.equal(session.state.phase, 'done')
+  } finally {
+    session.stop()
+    await work
+  }
+})
+
+test('autoOrdinary runs routine typed desktop actions without prompts while keeping send, enter, AX, and protected clicks manual', async () => {
+  const messageReview = { recipient: 'OpenSkydive-Test', text: 'Hi' }
+  const openSearch = { name: 'click', x: 145, y: 33 }
+  const typeQuery = { name: 'type', text: 'Hi' }
+  const closeSearch = { name: 'key', key: 'escape' }
+  const hoverMsg = { name: 'move', x: 400, y: 300 }
+  const rightClickMsg = { name: 'rightClick', x: 400, y: 300 }
+  const enterKey = { name: 'key', key: 'enter' }
+  const send = { name: 'click', x: 970, y: 960, messageReview }
+  const { session, actions, states } = harness(
+    {
+      focusToken: () => 'feishu',
+      recheck() {},
+      hitTest: () => ({ ok: true, matched: true }),
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        task.recordEvidence({ frame: task.rounds })
+        if (task.rounds === 1) return [openSearch, typeQuery]
+        if (task.rounds === 2) return [closeSearch]
+        if (task.rounds === 3) return [hoverMsg]
+        if (task.rounds === 4) return [rightClickMsg]
+        if (task.rounds === 5) return [enterKey]
+        if (task.rounds === 6) {
+          const ctx = task.recordObservation(axObs('obs-auto-1'))
+          return [modelAction({ name: 'click', target: 'c1' }, null, ctx)]
+        }
+        if (task.rounds === 7) {
+          task.recordObservation(
+            axObs('obs-auto-prot', {
+              candidates: [],
+              bindings: {},
+              protectedRects: [{ rawRect: { x: 580, y: 280, width: 40, height: 40 } }],
+            }),
+          )
+          return [{ name: 'click', x: 500, y: 500 }]
+        }
+        if (task.rounds === 8) return [send]
+        return [done]
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', autoOrdinary: true, countdown: false, quick: false },
+  )
+  const waitReview = async (prevId = 0) => {
+    for (let i = 0; i < 40 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    return session.state
+  }
+  const work = session.submit('Message OpenSkydive-Test Hi')
+  try {
+    // Rounds 1-4 all ran with 0 reviews; paused on round 5 enter key with no countdown.
+    const r1 = await waitReview()
+    assert.equal(r1.phase, 'review')
+    assert.equal(r1.countdownMs, 0)
+    assert.deepEqual(actions, [openSearch, typeQuery, closeSearch, hoverMsg, rightClickMsg])
+    session.review(r1.id, true)
+    // Round 6 AX click still pauses with no countdown.
+    const r2 = await waitReview(r1.id)
+    assert.equal(r2.phase, 'review')
+    assert.equal(r2.countdownMs, 0)
+    assert.equal(actions.length, 6)
+    session.review(r2.id, true)
+    // Round 7 protectedRects click still pauses with no countdown.
+    const r3 = await waitReview(r2.id)
+    assert.equal(r3.phase, 'review')
+    assert.equal(r3.countdownMs, 0)
+    assert.equal(actions.length, 7)
+    session.review(r3.id, true)
+    // Round 8 messageReview send still pauses with recipient/text and no countdown.
+    const r4 = await waitReview(r3.id)
+    assert.equal(r4.phase, 'review')
+    assert.deepEqual(r4.messageReview, messageReview)
+    assert.equal(r4.countdownMs, 0)
+    assert.equal(actions.length, 8)
+    session.review(r4.id, true)
+    await work
+    assert.equal(session.state.phase, 'done')
+    assert.equal(actions.length, 9)
+    assert.equal(states.filter((s) => s.phase === 'review').length, 4)
+  } finally {
+    session.stop()
+    await work
+  }
+  // Voice tasks do not bypass review even when autoOrdinary is enabled.
+  const voiceHarness = harness(
+    { plan: (task) => (task.rounds === 1 ? [openSearch] : [done]) },
+    { desktop: true, mode: 'vision', brain: 'single', autoOrdinary: true, countdown: false, quick: false },
+  )
+  const spoken = voiceHarness.session.submit('Click search', { voice: true })
+  try {
+    await tick()
+    assert.equal(voiceHarness.session.state.phase, 'review')
+    assert.equal(voiceHarness.actions.length, 0)
+  } finally {
+    voiceHarness.session.stop()
+    await spoken
+  }
 })

@@ -78,3 +78,37 @@ export function maskScreenRect({ display, region, panel }, videoWidth, videoHeig
     height: Math.max(0, dipBottom - dipTop),
   }
 }
+
+// Find an unobstructed corner inside workArea when a target point lies beneath
+// the floating panel. Returns null if the panel is already clear or no corner fits.
+export function clearPanelPosition(panel, points, workArea, padding = 10, margin = 16) {
+  const hits = (rect) =>
+    points.some(
+      (p) =>
+        p.x >= rect.x - padding &&
+        p.x < rect.x + rect.width + padding &&
+        p.y >= rect.y - padding &&
+        p.y < rect.y + rect.height + padding,
+    )
+  if (!points.length || !hits(panel)) return null
+  const { width, height } = panel
+  const left = workArea.x + margin
+  const right = workArea.x + Math.max(0, workArea.width - width - margin)
+  const top = workArea.y + 14
+  const bottom = workArea.y + Math.max(0, workArea.height - height - margin)
+  return (
+    [
+      { x: right, y: top },
+      { x: left, y: bottom },
+      { x: left, y: top },
+      { x: right, y: bottom },
+    ].find(
+      (pos) =>
+        pos.x >= workArea.x &&
+        pos.y >= workArea.y &&
+        pos.x + width <= workArea.x + workArea.width &&
+        pos.y + height <= workArea.y + workArea.height &&
+        !hits({ ...pos, width, height }),
+    ) ?? null
+  )
+}

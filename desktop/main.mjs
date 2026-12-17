@@ -14,11 +14,11 @@ import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
-import { viewport } from '../src/viewport.mjs'
+import { clearPanelPosition, viewport } from '../src/viewport.mjs'
 import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs'
 import { Session, defaults } from '../src/session.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
-import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTarget, selectionPanels, revalidateAction } from './capture.mjs'
+import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTarget, isTargetStable, selectionPanels, revalidateAction } from './capture.mjs'
 import { captureDesktopSample, createAxCollector, observeDesktopFrame } from './ax.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
@@ -536,6 +536,7 @@ const host = {
     const baseline = options.baseline ?? targets.describeFrame(frame)
     return watchPlanning({
       ...options,
+      intervalMs: stream.active ? 100 : 350,
       initialFocus: initialFocus === undefined ? focusToken() : initialFocus,
       focus: focusToken,
       baseline,
@@ -570,18 +571,20 @@ const host = {
   },
   async recheck(before, a, signal, compact) {
     mark({ name: 'clearPreview' })
+    await dodgePanelFor(a, signal)
     // Approval may have been open for minutes. Clear the overlay, acquire
     // a fresh frame after approval, and fail closed if the target moved.
     // Do not start a new video stream underneath the approval marker.
     // A cached compositor frame may still contain our own overlay.
     session.update('thinking', '正在核对目标…', { checkingTarget: true })
+    const strict = !!(a.messageReview || a.review || isAxClick(a))
     for (const ms of [36, 115, 160]) {
       await new Promise((resolve) => setTimeout(resolve, ms))
       signal.throwIfAborted()
       const frame = await image(signal, compact)
       signal.throwIfAborted()
       const current = visualEvidence(electron.nativeImage, frame)
-      if (inspectTarget(before, current, a)) return
+      if (strict ? inspectTarget(before, current, a) : isTargetStable(before, current, a)) return
       if (process.env.SKYDIVE_TIMINGS === '1') {
         const beforeOk = inspectTarget(before, before, a),
           afterOk = inspectTarget(current, current, a)
@@ -830,7 +833,21 @@ const host = {
     if (cfg.desktop) {
       if (!control) throw Error('桌面控制已退出')
       mark({ name: 'clearPreview' })
+      await dodgePanelFor(a, signal)
+      if (process.platform === 'darwin' && a.messageReview && win.isFocused() && control.target) {
+        await control.restore(signal)
+      }
       await control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx)
+      if (cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow) {
+        const settleMs =
+          a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))
+            ? 260
+            : a.name === 'click' || a.name === 'move' || a.name === 'rightClick'
+              ? 220
+              : 0
+        // Give desktop UI transitions, search popovers and dropdown results a brief window to paint.
+        if (settleMs) await delay(settleMs, signal)
+      }
       if (stream.active) stream.invalidate()
       timing(a.name, started)
       return
@@ -1133,15 +1150,25 @@ async function chooseRegion(language) {
   }
 }
 
+async function dodgePanelFor(a, signal) {
+  if (!control || !win || win.isDestroyed() || a.x == null || isAxClick(a)) return
+  const points = [toPoint(a, control.area)]
+  if (a.x2 != null) points.push(toPoint({ x: a.x2, y: a.y2 }, control.area))
+  const next = clearPanelPosition(win.getBounds(), points, control.display.workArea)
+  if (!next) return
+  win.setPosition(next.x, next.y)
+  await delay(70, signal)
+}
+
 function makePanel() {
-  const { bounds, workArea } = screen.getPrimaryDisplay()
+  const { workArea } = screen.getPrimaryDisplay()
   const width = Math.min(510, workArea.width)
   win.setMinimumSize(300, 60)
   win.setResizable(false)
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   win.setBounds({
-    x: workArea.x + Math.round((workArea.width - width) / 2),
+    x: workArea.x + Math.max(0, workArea.width - width - 16),
     y: workArea.y + 14,
     width,
     height: 144,
@@ -1208,10 +1235,13 @@ async function configure(options, notify = true) {
             session.escape()
           }
         },
-        user: ({ onPanel, changedFocus }) => {
+        user: ({ onPanel, changedFocus, moved }) => {
           // The OS is opening an explicit URL. There is no pending pointer or
           // keyboard input for physical mouse movement to take over.
           if (session.task?.navigation) return
+          // Ignore trackpad micro-jitter and in-panel cursor movement while only
+          // waiting for the model (no cursor or keyboard input is executing yet).
+          if (session.state.phase === 'thinking' && !changedFocus && (onPanel || (moved ?? Infinity) <= 4)) return
           if (
             session.state.phase !== 'review' ||
             changedFocus ||
