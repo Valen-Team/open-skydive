@@ -33,7 +33,7 @@ const padding = new Float32Array(rate * 1.2)
 // five 160 ms strides. A real pause, stop or cancellation always wins.
 export function pendingRepair(text, quietSamples, deferred) {
   return quietSamples < rate * endpointSilence('fast') && deferred < 5 &&
-    /(?:\bactually|\bcorrection|改成|改为|换成|换为)[,，。.!！]?$/iu.test(text)
+    /(?:\bactually|\bcorrection|改成|改为|换成|换为|不对)[,，。.!！]?$/iu.test(text)
 }
 
 // Keep one encoder stride of very quiet lead-in, independent of the delay

@@ -7,7 +7,7 @@ const boundary = /\s*[,，。.]?\s*(?:然后再?|接着|随后|(?:\band\s+)?\bth
 // different addressee ("click Help, John"). Wait for the complete utterance.
 const uncertainContext = (parts) => parts.some((part) => /[,，:：]/u.test(part))
 const unsafe =
-  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|改为|改成|换成|换为|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
+  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|改成|改为|换成|换为|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
 const nextVerb =
   /^(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再|(?:please|click|circle|mark|scroll|select|switch|open|type|find|show|choose)\b)/i
 const strip = (s) =>
@@ -18,12 +18,26 @@ const strip = (s) =>
 const normalized = (s) => strip(s).replace(/\s+/g, ' ').toLowerCase()
 const changed = () => Error('指令已更改，请核对已执行的步骤')
 const uncertain = () => Error('无法确认后续步骤，请重新下令')
-const correctionMarker = /(?:\bactually\b|\bcorrection\b|改成|改为|换成|换为)/iu
+const correctionMarker =
+  /(?:\bactually\b|\bcorrection\b|不对\s*[，,]?\s*(?:改成|改为|换成|换为)|不对(?=[，,\s]|$|(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再))|改成|改为|换成|换为)/iu
 const reservation =
   /(?:没说|不要|不要了|不是|等我|先等|先不|还没|除非|假如|只要|等到|先停|再说|别|撤销|等会|不对|不想|当我|以后再)|\b(?:no|nope|only|when|once|after|provided|otherwise|but|pause|undo|hold on|never mind|nevermind|(?:did|do|does|should|could|would|ca|wo)n['’]?t)\b/iu
 
 export function vetoSpeech(text) {
   return unsafe.test(text) || reservation.test(text) || cancelled(text)
+}
+
+export function awaitingReplacement(text) {
+  if (typeof text !== 'string') return false
+  const phrase = strip(text)
+  const pieces = phrase.split(correctionMarker)
+  if (pieces.length !== 2) return false
+  const tail = pieces[1]
+    .trim()
+    .replace(/^[,，]\s*/, '')
+    .replace(/\s+instead[.!]?$/i, '')
+  if (cancelled(phrase) || vetoSpeech(tail) || voiceUnit(tail)) return false
+  return !!amendSpeech(phrase).pending
 }
 
 // A self-repair only replaces the last explicit operation, never an already
@@ -146,8 +160,7 @@ export class VoiceFlow {
 
   // Only extend a recognized repair, never an arbitrary dictated suffix.
   awaitingReplacement(text) {
-    const phrase = strip(text)
-    return /(?:改成|改为|换成|换为)$/.test(phrase) && !!amendSpeech(phrase).pending
+    return !this.closed && !this.ended && awaitingReplacement(text)
   }
 
   canStart(unit) {

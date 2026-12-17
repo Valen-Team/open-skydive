@@ -406,3 +406,36 @@ test('only the running clause can own its final speech hold', async () => {
   await run
   assert.deepEqual(clicks, ['click'])
 })
+
+test('dual speech classifier pauses on an English or Chinese correction cue and cancels on stop or timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = []
+  let incomplete = 0
+  const turns = new SpeechTurns({
+    preview: { partial() {}, cancel() {} },
+    timing() {},
+    transcript() {},
+    prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+    classify: () => () => 'start',
+    incomplete: () => incomplete++,
+    submit: (text, route) => events.push([route ?? 'start', text]),
+    stop: () => events.push(['stop']),
+  })
+  turns.local('Click Sunset, actually', true)
+  assert.equal(events.length, 0)
+  turns.local('click Favorite', true)
+  await flush()
+  assert.deepEqual(events, [['start', 'click Favorite']])
+
+  events.length = 0
+  turns.local('Click Sunset, actually', true)
+  turns.local('nevermind', true)
+  await flush()
+  assert.deepEqual(events, [['stop']])
+  t.mock.timers.tick(1200)
+  assert.equal(incomplete, 0)
+
+  turns.local('点击日落，不对', true)
+  t.mock.timers.tick(1200)
+  assert.equal(incomplete, 1)
+})

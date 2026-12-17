@@ -21,7 +21,7 @@ import { StalePlan } from '../src/planning-turn.mjs'
 import { snapshot, visualEvidence, compareEvidence, inspectTarget, selectionPanels, revalidateAction } from './capture.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
-import { VoiceFlow, literalClicks } from './voice-flow.mjs'
+import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control } from './control.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
@@ -865,7 +865,7 @@ const turns = new SpeechTurns({
       if (!final) {
         // Debounce unstable ASR, keeping local previews and stopping signals
         // independent of the remote service.
-        if (unfinished(text) || cancelled(text)) return 'unknown'
+        if (unfinished(text) || cancelled(text) || awaitingReplacement(text)) return 'unknown'
         await delay(120, signal)
       }
       const input = speechEvidence({
