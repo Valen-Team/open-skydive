@@ -36,6 +36,7 @@ import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
+import { sameWindowUrl, shortcutCandidates, shouldMinimizeOnClose } from './window-policy.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -1029,7 +1030,8 @@ function closeSession() {
     dispose()
     session.config = { ...defaults }
     send('configured', session.config)
-    win.hide()
+    if (shouldMinimizeOnClose(process.platform, shortcut, voiceShortcut)) win.minimize()
+    else win.hide()
   }
 }
 
@@ -1280,7 +1282,7 @@ function register() {
     !win.isDestroyed() &&
     e.sender === win.webContents &&
     e.senderFrame === win.webContents.mainFrame &&
-    e.senderFrame.url === winURL
+    sameWindowUrl(e.senderFrame.url, winURL)
   ipcMain.on('reply', (e, id, value) => {
     if (valid(e)) requests.get(id)?.(value)
   })
@@ -1473,15 +1475,16 @@ else app.whenReady().then(async () => {
   makeStudio()
   permissionHandlers()
   register()
-  for (const key of ['Control+Space', 'Control+Shift+Space']) {
+  const shortcuts = shortcutCandidates(process.platform)
+  for (const key of shortcuts.toggle) {
     if (
       globalShortcut.register(key, () => {
+        if (!win || win.isDestroyed() || selecting) return
         if (win.isVisible()) {
           closeSession()
-          win.hide()
+          if (win.isVisible()) win.hide()
         } else {
-          win.show()
-          win.focus()
+          revealWindow(win)
         }
       })
     ) {
@@ -1489,12 +1492,11 @@ else app.whenReady().then(async () => {
       break
     }
   }
-  for (const key of ['Alt+Space', 'Alt+Shift+Space']) {
+  for (const key of shortcuts.voice) {
     if (
       globalShortcut.register(key, () => {
         if (!win || win.isDestroyed() || selecting) return
-        if (!win.isVisible()) win.show()
-        win.focus()
+        revealWindow(win)
         send('voiceToggle')
       })
     ) {
