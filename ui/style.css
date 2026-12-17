@@ -836,6 +836,31 @@ input[type='checkbox'] {
   user-select: text;
   overflow-wrap: anywhere;
 }
+.doctorItem {
+  padding: 4px 0;
+  font-size: 12px;
+}
+.doctorRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.doctorRow > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.doctorRow button {
+  flex: none;
+}
+.doctorFix {
+  margin-top: 2px;
+  padding-left: 14px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 #model,
 #scope {
   overflow: hidden;

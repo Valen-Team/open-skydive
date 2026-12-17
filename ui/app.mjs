@@ -1041,9 +1041,11 @@ if (native) {
       const data = await call('doctor')
       list.replaceChildren()
       for (const item of data.checks) {
+        const entry = document.createElement('div')
+        entry.className = 'doctorItem'
+        if (item.id) entry.dataset.check = item.id
         const row = document.createElement('div')
-        row.style.cssText =
-          'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;font-size:12px'
+        row.className = 'doctorRow'
         const left = document.createElement('span')
         const dot = item.status === 'ok' ? '● ' : item.status === 'warn' ? '◐ ' : '○ '
         left.textContent = dot + item.label + ': ' + item.detail
@@ -1056,7 +1058,15 @@ if (native) {
           btn.onclick = () => call('openSettings', item.settingsUrl).catch(report)
           row.append(btn)
         }
-        list.append(row)
+        entry.append(row)
+        const fix = typeof item.fix === 'string' ? item.fix.trim() : ''
+        if (item.status !== 'ok' && fix) {
+          const hint = document.createElement('div')
+          hint.className = 'doctorFix'
+          hint.textContent = fix
+          entry.append(hint)
+        }
+        list.append(entry)
       }
     } catch (e) {
       list.textContent = e.message || String(e)
