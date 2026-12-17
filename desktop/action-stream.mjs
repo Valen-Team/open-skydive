@@ -1,4 +1,4 @@
-import { axTarget, modelAction, visibleOnly } from '../src/actions.mjs'
+import { axTarget, delay, modelAction, visibleOnly } from '../src/actions.mjs'
 
 export class StreamError extends Error {
   constructor(message = '模型流式响应无效', options = {}) {
@@ -388,6 +388,7 @@ export async function requestPlan(
     (!!resolveTag || (!task.unit && !task.landmarks))
   let emitted = 0
   let optionalRetries = 0
+  let retriedTransient = false
   const omitted = new Set()
   const notify = (candidate, index) => {
     if (task.config.guide && !visibleOnly.has(candidate.name)) invalid()
@@ -431,6 +432,19 @@ export async function requestPlan(
           }
           return await request(nextStream)
         }
+      }
+      if (
+        task.reviewing &&
+        !stream &&
+        !emitted &&
+        !retriedTransient &&
+        [502, 503, 504].includes(res.status)
+      ) {
+        retriedTransient = true
+        void discardErrorBody(res)
+        finish()
+        await delay(300, signal)
+        return await request(false)
       }
       if (!res.ok) {
         void discardErrorBody(res)

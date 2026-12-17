@@ -304,6 +304,16 @@ test('failed parallel reads never retry or disclose errors, and timeout vetoes e
   )
   await assert.rejects(late(click, signal), /核验未完成/)
   assert.equal(deadline.mock.calls[0].arguments[0], 4500)
+  deadline.mock.restore()
+
+  const multiDeadline = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal)
+  const multiStep = visualReviewer(
+    async () => [mark],
+    { ...task, goal: 'Filter Pending, navigate to page 3, then approve PO-110' },
+    image,
+  )
+  await multiStep(click, signal)
+  assert.equal(multiDeadline.mock.calls[0].arguments[0], 14000)
 })
 
 test('an aborted consumer cannot use an early or deferred response, even if the provider ignores abort', async () => {

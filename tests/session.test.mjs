@@ -1743,3 +1743,224 @@ test('autoOrdinary runs routine typed desktop actions without prompts while keep
     await spoken
   }
 })
+
+test('desktop vision self-corrects a repeated field click once via validationFeedback and stops if repeated again', async () => {
+  const feedbacks = []
+  const { session, actions } = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'f-' + task.history.length, String)
+        if (task.validationFeedback) feedbacks.push(task.validationFeedback)
+        if (task.history.length === 0) return [click]
+        if (task.history.length === 1) {
+          return task.validationFeedback
+            ? [{ name: 'key', key: 'primary+a' }, { name: 'type', text: 'Q4 Planning' }]
+            : [click, { name: 'type', text: 'Q4 Planning' }]
+        }
+        return [done]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  const run = session.submit('Fill Event Name')
+  // Auto-approve the keyboard/type reviews once recovery proposes them.
+  for (let i = 0; i < 60 && session.state.phase !== 'done' && session.state.phase !== 'error'; i++) {
+    if (session.state.phase === 'review') session.review(session.state.id, true)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await run
+  assert.equal(session.state.phase, 'done')
+  assert.equal(feedbacks.length, 1)
+  assert.match(feedbacks[0].reason, /primary\+a/)
+  assert.deepEqual(actions, [click, { name: 'key', key: 'primary+a' }, { name: 'type', text: 'Q4 Planning' }])
+
+  // If the planner ignores validationFeedback and repeats the same unreviewed click, fail cleanly without looping.
+  let stuckCalls = 0
+  const stuck = harness(
+    {
+      async plan(task) {
+        stuckCalls++
+        await task.observeAfterInput(async () => 'f-' + task.history.length, String)
+        return [click]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await stuck.session.submit('Click once')
+  assert.equal(stuck.session.state.phase, 'error')
+  assert.match(stuck.session.state.text, /重复/)
+  assert.equal(stuckCalls, 3)
+  assert.deepEqual(stuck.actions, [click])
+})
+
+test('explicitly reviewed consecutive clicks on a visibly changing screen allow pagination while blocking A-B-A loops', async () => {
+  const nextBtn = { name: 'click', x: 944, y: 388 }
+  const nextBtnReviewed = { ...nextBtn, review: 'Click Next Page to reach Page 3' }
+  const reviewStates = []
+  const { session, actions } = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'page-' + task.history.length, String)
+        if (task.history.length === 0) return [nextBtn]
+        if (task.history.length < 3) return task.validationFeedback ? [nextBtnReviewed] : [nextBtn]
+        return [done]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: true, quick: false },
+  )
+  const origPublish = session.publish
+  session.publish = (s) => {
+    if (s.phase === 'review') reviewStates.push(s)
+    origPublish(s)
+  }
+  const run = session.submit('Go to Page 4')
+  for (let i = 0; i < 80 && session.state.phase !== 'done' && session.state.phase !== 'error'; i++) {
+    if (session.state.phase === 'review') session.review(session.state.id, true)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await run
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 3)
+  assert.equal(reviewStates.length, 2)
+  assert.ok(reviewStates.every((s) => s.countdownMs === 0 && s.review === nextBtnReviewed.review))
+
+  // A-B-A toggle loop is still blocked even with an explicit review reason.
+  const other = { name: 'click', x: 200, y: 388 }
+  const aba = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'f-' + task.history.length, String)
+        if (task.history.length === 0) return [nextBtn]
+        if (task.history.length === 1) return [other]
+        return [{ ...nextBtn, review: 'Toggle back' }]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await aba.session.submit('Toggle')
+  assert.equal(aba.session.state.phase, 'error')
+  assert.match(aba.session.state.text, /重复/)
+  assert.deepEqual(aba.actions, [nextBtn, other])
+})
+
+test('visibly advancing scroll and arrow keys can repeat up to 6 times and stop if the screen stalls', async () => {
+  const { session, actions } = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'scroll-' + task.history.length, String)
+        return task.history.length < 4 ? [{ name: 'scroll', dy: 400 }] : [done]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await session.submit('Scroll down to bottom')
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 4)
+})
+
+test('an unchanged desktop frame allows one corrective input with validationFeedback, still rejects done and double stall', async () => {
+  // 1. First action causes no visible change; corrective action changes the screen -> succeeds.
+  let screen = 's0'
+  const seenFeedback = []
+  const ok = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => screen, String)
+        if (task.validationFeedback) seenFeedback.push(task.validationFeedback)
+        if (task.history.length === 0) return [{ name: 'key', key: 'down' }]
+        if (task.history.length === 1) return [{ name: 'key', key: 'up' }]
+        return [done]
+      },
+      perform(a) {
+        ok.actions.push(a)
+        if (a.key === 'up') screen = 's1'
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  const runOk = ok.session.submit('Pick P0')
+  for (let i = 0; i < 60 && ok.session.state.phase !== 'done' && ok.session.state.phase !== 'error'; i++) {
+    if (ok.session.state.phase === 'review') ok.session.review(ok.session.state.id, true)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await runOk
+  assert.equal(ok.session.state.phase, 'done')
+  assert.equal(seenFeedback.length, 1)
+  assert.match(seenFeedback[0].reason, /no visible change/)
+  assert.deepEqual(ok.actions, [{ name: 'key', key: 'down' }, { name: 'key', key: 'up' }])
+
+  // 2. If the corrective action ALSO fails to change the screen, the next turn immediately errors.
+  const stalled = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'frozen', String)
+        if (task.history.length === 0) return [{ name: 'key', key: 'down' }]
+        if (task.history.length === 1) return [{ name: 'key', key: 'up' }]
+        return [{ name: 'key', key: 'space' }]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  const runStalled = stalled.session.submit('Pick P0')
+  for (let i = 0; i < 60 && stalled.session.state.phase !== 'done' && stalled.session.state.phase !== 'error'; i++) {
+    if (stalled.session.state.phase === 'review') stalled.session.review(stalled.session.state.id, true)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await runStalled
+  assert.equal(stalled.session.state.phase, 'error')
+  assert.match(stalled.session.state.text, /未观察到界面变化/)
+  assert.equal(stalled.actions.length, 2)
+
+  // 3. Returning done on an unchanged screen is still rejected.
+  const falseDone = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => 'frozen', String)
+        return task.history.length === 0 ? [click] : [done]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await falseDone.session.submit('Click Save')
+  assert.equal(falseDone.session.state.phase, 'error')
+  assert.match(falseDone.session.state.text, /未观察到界面变化/)
+})
+
+test('local model-output validation errors self-correct once while HTTP/network errors never retry', async () => {
+  let calls = 0
+  const recovered = harness(
+    {
+      async plan(task) {
+        calls++
+        await task.observeAfterInput(async () => 'f-' + task.history.length, String)
+        if (calls === 1) throw Error('动作坐标或数值超出范围')
+        if (task.history.length === 0) {
+          assert.match(task.validationFeedback?.reason ?? '', /超出范围/)
+          return [click]
+        }
+        return [done]
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await recovered.session.submit('Click Save')
+  assert.equal(recovered.session.state.phase, 'done')
+  assert.equal(calls, 3)
+  assert.deepEqual(recovered.actions, [click])
+
+  // Network/HTTP errors must NEVER retry.
+  let httpCalls = 0
+  const failed = harness(
+    {
+      async plan(task) {
+        httpCalls++
+        await task.observeAfterInput(async () => 'f-0', String)
+        throw Error('模型请求失败 (HTTP 503)，请检查模型名称、权限和额度')
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  await failed.session.submit('Click Save')
+  assert.equal(failed.session.state.phase, 'error')
+  assert.equal(httpCalls, 1)
+})

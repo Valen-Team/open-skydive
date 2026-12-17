@@ -3,9 +3,10 @@ import { action, sameAction, visibleOnly } from './actions.mjs'
 // Each observation owns its planner, candidates and read-only checks. The
 // task outlives a cancelled observation. Never share a channel across retries.
 export class StalePlan extends Error {
-  constructor(reason) {
+  constructor(reason, feedback = null) {
     super('界面已变化，正在重新规划')
     this.reason = reason
+    this.feedback = feedback
   }
 }
 

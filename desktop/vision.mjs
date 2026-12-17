@@ -21,7 +21,7 @@ export const instructions = [
     [...keys].join(',') +
     '; wait {ms} 50..3000.',
   'For tutorial or location requests mark the answer without acting. mark {x,y,width,height,shape:"circle"|"box"|"label",label,color} uses CENTER and normalized size. A practice canvas target can replace x and y in a mark. arrow {x,y,x2,y2,label,color}; draw {points:[[x,y],...],color}; clear. Colors blue,red,green,amber,white,black. Finish markings with done in the same array.',
-  'When stepVerification is enabled, include expectedEffect for a visible input effect that the next observation can verify. When stepFeedback is present, reevaluate the latest state before proposing another action.',
+  'When stepVerification is enabled, include expectedEffect for a visible input effect that the next observation can verify. When stepFeedback or validationFeedback is present, reevaluate the latest state before proposing a different valid action.',
   'For a sensitive change, stop for user review by including a short "review" reason in that action. If unsure, blocked, finished or answering a question, use {"name":"done","text":"short answer"} with no newline. Never claim success based solely on an attempted action.',
 ].join('\n')
 
@@ -100,6 +100,7 @@ export function requestText(task) {
     currentRequest: task.goal,
     ...(task.config.fastDecision && { stepVerification: true }),
     ...(task.stepFeedback && { stepFeedback: task.stepFeedback }),
+    ...(task.validationFeedback && { validationFeedback: task.validationFeedback }),
     completedActions: task.history,
     step: task.rounds,
   })

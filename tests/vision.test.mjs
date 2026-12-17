@@ -211,3 +211,15 @@ test('infer preserves internal stream validation errors instead of masking them 
     /模型流式响应无效/,
   )
 })
+
+test('requestText forwards validationFeedback to the primary planner only, never to reviewers or goal checks', () => {
+  const feedback = { rejectedAction: '点击 (100, 200)', reason: 'Avoid repeating the same click.' }
+  const primary = JSON.parse(requestText({ ...task, validationFeedback: feedback }))
+  assert.deepEqual(primary.validationFeedback, feedback)
+
+  const reviewer = JSON.parse(requestText({ ...task, reviewing: true, validationFeedback: feedback }))
+  assert.equal(reviewer.validationFeedback, undefined)
+
+  const goalCheck = JSON.parse(requestText({ ...task, verifyingGoal: true, validationFeedback: feedback }))
+  assert.equal(goalCheck.validationFeedback, undefined)
+})

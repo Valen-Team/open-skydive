@@ -661,3 +661,31 @@ test('streaming accepts matching markdown json fences across chunk splits and re
     )
   }
 })
+
+test('buffered read-only reviewer retries once on transient 502/503/504 while normal planning never retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let calls = 0
+  const pending = run(
+    () => {
+      calls++
+      if (calls === 1) return new Response('gateway busy', { status: 503 })
+      return json(JSON.stringify({ actions: [{ name: 'mark', x: 420, y: 700 }] }))
+    },
+    { reviewing: true },
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(300)
+  const plan = await pending
+  assert.equal(calls, 2)
+  assert.equal(plan[0].name, 'mark')
+
+  let normalCalls = 0
+  await assert.rejects(
+    run(() => {
+      normalCalls++
+      return new Response('gateway busy', { status: 503 })
+    }),
+    /HTTP 503/,
+  )
+  assert.equal(normalCalls, 1)
+})

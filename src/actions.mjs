@@ -47,6 +47,23 @@ const axRefs = new WeakMap()
 const axContexts = new WeakSet()
 
 export const visibleOnly = new Set(['mark', 'arrow', 'draw', 'clear', 'wait', 'done'])
+const modelOutputErrors = new Set([
+  '模型没有返回有效的 JSON 动作，已停止',
+  '每次必须返回 1 到 8 个动作',
+  '结束动作必须排在最后',
+  '动作格式无效',
+  '动作坐标或数值超出范围',
+  '文字为空、过长或含有控制字符',
+  '不支持这个按键组合',
+  '未知的动作类型',
+  '滚动距离不能为零',
+  '线条需要 2 到 100 个点',
+  '模型流式响应无效',
+])
+
+export function isModelOutputError(error) {
+  return Boolean(error && modelOutputErrors.has(error.message))
+}
 const pointerActions = new Set(['move', 'click', 'doubleClick', 'rightClick', 'drag', 'mark', 'arrow'])
 const axSupportedGestures = new Set(['click', 'mark'])
 const colors = new Set(['blue', 'red', 'green', 'amber', 'white', 'black'])
