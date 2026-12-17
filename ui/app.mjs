@@ -19,6 +19,7 @@ let caps = {},
   phase = 'idle',
   reviewId,
   region = null,
+  displayScope = null,
   settingsOpen = false
 let acting,
   micOn = false,
@@ -269,10 +270,23 @@ function incrementalOptions(model, desktop) {
     ($('continuous').checked ? '' : t('提前拟定的操作须与最终指令一致，并按原有规则通过审批后才能执行。'))
 }
 
+function renderScope() {
+  const screenName =
+    displayScope && !displayScope.isPrimary
+      ? (en ? 'Display ' : '屏幕 ') + displayScope.index
+      : t('主屏幕')
+  $('scope').textContent =
+    (cfg.region ? t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height : screenName) +
+    '  ·  ' +
+    $('model').textContent +
+    (cfg.guide ? (en ? '  ·  Guide only' : '  ·  仅标注') : '')
+}
+
 function configure(settings) {
   if (!cfg.desktop && settings.desktop) desktopFromLaunch = !$('launch').hidden
   const leaving = cfg.desktop && !settings.desktop
   cfg = settings
+  if (!cfg.desktop) displayScope = null
   clearVoiceHints()
   document.body.classList.toggle('desktop', cfg.desktop)
   const choice = modeChoice(cfg)
@@ -282,11 +296,7 @@ function configure(settings) {
   $('panelBrain').textContent = t(cfg.brain === 'dual' ? '双脑' : '单脑')
   if (native && model && !model.textOnly) localStorage.setItem('brain', cfg.brain || 'single')
   $('model').title = $('model').textContent
-  $('scope').textContent =
-    (cfg.region ? t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height : t('主屏幕')) +
-    '  ·  ' +
-    $('model').textContent +
-    (cfg.guide ? (en ? '  ·  Guide only' : '  ·  仅标注') : '')
+  renderScope()
   $('prompt').value = ''
   $('ink').replaceChildren()
   closeSettings()
@@ -573,6 +583,10 @@ function event(op, data) {
       break
     case 'configured':
       configure(data)
+      break
+    case 'displayChanged':
+      displayScope = data || null
+      renderScope()
       break
     case 'error':
       if (studio.active) studio.status(t(data))

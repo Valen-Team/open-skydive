@@ -15,8 +15,8 @@ export class Control {
     this.panel = panel
     this.events = callbacks
     this.os = os
-    this.display = platform.screen.getPrimaryDisplay()
     this.screen = platform.screen
+    this.display = callbacks.display ?? this.screen.getPrimaryDisplay()
     this.area = viewport(this.display.bounds, callbacks.region)
     const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
     if (!open) throw Error('此系统暂不支持控制桌面')
@@ -62,10 +62,19 @@ export class Control {
     }
   }
 
+  setDisplay(display, region = this.events.region ?? null) {
+    if (!display?.bounds) throw Error('显示器已变化，请重新打开电脑控制')
+    this.display = display
+    this.events.region = region
+    this.area = viewport(display.bounds, region)
+  }
+
   assertDisplay() {
-    const d = this.screen.getPrimaryDisplay()
+    const all = this.screen.getAllDisplays?.()
+    const d = (Array.isArray(all) && all.find((item) => item?.id === this.display.id)) || this.screen.getPrimaryDisplay()
     if (
       this.closed ||
+      !d ||
       d.id !== this.display.id ||
       d.scaleFactor !== this.display.scaleFactor ||
       ['width', 'height', 'x', 'y'].some((k) => d.bounds[k] !== this.display.bounds[k])

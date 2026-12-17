@@ -24,6 +24,15 @@ import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control } from './control.mjs'
+import {
+  clampPanelLayout,
+  createCursorDisplayTracker,
+  displayAtCursor,
+  displayById,
+  displayForPanel,
+  displayScopeInfo,
+  panelBoundsForDisplay,
+} from './display.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
@@ -73,6 +82,8 @@ const prefs = (file) => ({
   spellcheck: false,
 })
 let selecting = null
+let cursorTracker = null
+let cursorTimer = null
 let win,
   overlay,
   control,
@@ -1003,6 +1014,9 @@ function supersedeSpeech() {
 }
 
 function dispose() {
+  clearInterval(cursorTimer)
+  cursorTimer = null
+  cursorTracker = null
   stopMic()
   speech.close()
   session.forget()
@@ -1033,7 +1047,7 @@ async function chooseRegion(language) {
   if (selecting) return
   stopMic()
   session.takeOver()
-  const display = screen.getPrimaryDisplay()
+  const display = displayAtCursor(screen)
   const picker = (selecting = new BrowserWindow({
     ...display.bounds,
     frame: false,
@@ -1051,7 +1065,7 @@ async function chooseRegion(language) {
   const result = Promise.withResolvers()
   function onSelect(event, region) {
     if (event.sender !== picker.webContents || event.senderFrame !== picker.webContents.mainFrame) return
-    if (region && screen.getPrimaryDisplay().id === display.id) {
+    if (region && displayById(screen, display.id)) {
       try {
         viewport(display.bounds, region)
         result.resolve({
@@ -1089,18 +1103,13 @@ async function chooseRegion(language) {
 }
 
 function makePanel() {
-  const { bounds, workArea } = screen.getPrimaryDisplay()
-  const width = Math.min(510, workArea.width)
+  const display = control.display
+  const panelBounds = panelBoundsForDisplay(display.workArea)
   win.setMinimumSize(300, 60)
   win.setResizable(false)
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  win.setBounds({
-    x: workArea.x + Math.round((workArea.width - width) / 2),
-    y: workArea.y + 14,
-    width,
-    height: 144,
-  })
+  win.setBounds(panelBounds)
   overlay = new BrowserWindow({
     ...control.area,
     frame: false,
@@ -1117,6 +1126,34 @@ function makePanel() {
   overlay.setAlwaysOnTop(true, 'pop-up-menu')
   overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   overlay.loadFile(join(root, 'ui/overlay.html')).then(() => overlay?.showInactive())
+
+  clearInterval(cursorTimer)
+  cursorTracker = createCursorDisplayTracker({
+    screen,
+    initialDisplay: display,
+    getPhase: () => session.state.phase,
+    isSelecting: () => !!selecting,
+    getPanelBounds: () => (win && !win.isDestroyed() ? win.getBounds() : null),
+    hasRegion: () => !!session.config.region,
+    onSwitch: (next, { movePanel, syncControl }) => {
+      if (!win || win.isDestroyed() || !control || control.closed) return
+      if (movePanel) {
+        win.setBounds(panelBoundsForDisplay(next.workArea, win.getBounds()))
+      }
+      if (syncControl) {
+        control.setDisplay(next, null)
+        if (overlay && !overlay.isDestroyed()) overlay.setBounds(control.area)
+        targets.clear()
+        session.forget()
+        send('displayChanged', displayScopeInfo(screen, next))
+      }
+    },
+  })
+  cursorTimer = setInterval(() => {
+    if (!control || control.closed) return
+    cursorTracker?.tick()
+  }, 120)
+  cursorTimer.unref?.()
 }
 
 function makeStudio() {
@@ -1138,8 +1175,9 @@ function makeStudio() {
 async function configure(options, notify = true) {
   const settings = configureExecution(options, config, deciders, app.isPackaged)
   const { region } = settings
+  let targetDisplay = displayAtCursor(screen)
   if (region) {
-    const d = screen.getPrimaryDisplay()
+    const d = (region.displayId != null && displayById(screen, region.displayId)) || screen.getPrimaryDisplay()
     if (
       d.id !== region.displayId ||
       d.scaleFactor !== region.scale ||
@@ -1148,12 +1186,14 @@ async function configure(options, notify = true) {
     )
       throw Error('请重新框选屏幕区域')
     viewport(d.bounds, region)
+    targetDisplay = d
   }
   const wasDesktop = !!control
   dispose()
   try {
     if (settings.desktop) {
       control = new Control(electron, win, {
+        display: targetDisplay,
         region,
         overlay: mark,
         locate: host.locate,
@@ -1192,6 +1232,7 @@ async function configure(options, notify = true) {
     throw e
   }
   if (notify) send('configured', settings)
+  if (control) send('displayChanged', displayScopeInfo(screen, control.display))
   session.update('idle', '')
 }
 
@@ -1357,15 +1398,10 @@ function register() {
           return await chooseRegion(data)
         case 'layout':
           if (control && Number.isFinite(data)) {
-            const area = screen.getPrimaryDisplay().workArea
             const bounds = win.getBounds()
-            const height = Math.min(area.height, Math.max(82, Math.ceil(data)))
-            if (height !== bounds.height)
-              win.setBounds({
-                ...bounds,
-                height,
-                y: Math.min(bounds.y, area.y + area.height - height),
-              })
+            const area = displayForPanel(screen, bounds, control.display).workArea
+            const next = clampPanelLayout(area, bounds, data)
+            if (next.height !== bounds.height) win.setBounds(next)
           }
           break
         case 'anchors':
@@ -1497,6 +1533,7 @@ else app.whenReady().then(async () => {
       app.quit()
   })
   win.webContents.on('render-process-gone', () => app.quit())
+  win.on('move', () => cursorTracker?.onPanelMoved())
   win.on('close', () => {
     selecting?.destroy()
     dispose()

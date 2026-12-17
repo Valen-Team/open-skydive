@@ -34,6 +34,7 @@ const sources = {
     'decision-answer.mjs',
     'decision-provider.mjs',
     'doctor.mjs',
+    'display.mjs',
     'dual-brain.mjs',
     'duplex.mjs',
     'duplex-preview.mjs',
