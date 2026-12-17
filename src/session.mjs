@@ -428,9 +428,13 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
           planTask.validationFeedback = {
             ...(prev ? { rejectedAction: describe(prev) } : {}),
             reason:
-              'The previous action (' +
-              (prev ? describe(prev) : 'input') +
-              ') produced no visible change on the screen. Adjust your coordinates, use a different key (e.g. up/down/space/enter for a dropdown), try another control, or explain why you are blocked.',
+              prev?.name === 'click'
+                ? 'The previous click (' +
+                  describe(prev) +
+                  ') produced no visible change on the screen. If you clicked a text input to focus it, emit primary+a (if replacing) and type directly without clicking it again; otherwise adjust your coordinates or try another control.'
+                : 'The previous action (' +
+                  (prev ? describe(prev) : 'input') +
+                  ') produced no visible change on the screen. Try a different control, adjusted coordinates, or another key, or explain why you are blocked.',
           }
         }
       }

@@ -1911,7 +1911,36 @@ test('an unchanged desktop frame allows one corrective input with validationFeed
   assert.match(stalled.session.state.text, /未观察到界面变化/)
   assert.equal(stalled.actions.length, 2)
 
-  // 3. Returning done on an unchanged screen is still rejected.
+  // 3. Clicking a text input with a subtle focus ring gives click-specific typing guidance; returning done is still rejected.
+  const clickFeedback = []
+  let typedFrame = 'same'
+  const focusClick = harness(
+    {
+      async plan(task) {
+        await task.observeAfterInput(async () => typedFrame, String)
+        if (task.validationFeedback) clickFeedback.push(task.validationFeedback)
+        if (task.history.length === 0) return [click]
+        if (task.history.length === 1) return [{ name: 'type', text: 'Chris' }]
+        return [done]
+      },
+      perform(a) {
+        focusClick.actions.push(a)
+        if (a.name === 'type') typedFrame = 'typed'
+      },
+    },
+    { desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false },
+  )
+  const runFocusClick = focusClick.session.submit('Enter owner')
+  for (let i = 0; i < 60 && focusClick.session.state.phase !== 'done' && focusClick.session.state.phase !== 'error'; i++) {
+    if (focusClick.session.state.phase === 'review') focusClick.session.review(focusClick.session.state.id, true)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await runFocusClick
+  assert.equal(focusClick.session.state.phase, 'done')
+  assert.equal(clickFeedback.length, 1)
+  assert.match(clickFeedback[0].reason, /emit primary\+a.*type directly/)
+
+  // 4. Returning done on an unchanged screen is still rejected.
   const falseDone = harness(
     {
       async plan(task) {
