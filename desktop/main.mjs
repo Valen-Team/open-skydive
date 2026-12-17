@@ -32,14 +32,18 @@ import { landmarks } from './landmarks.mjs'
 import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
 import { planWithGoalCheck, requiresSave } from './goal-check.mjs'
+import { createRetryFetch, retryTransient } from './retry.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
+const retrySend = createRetryFetch()
+const fastRetrySend = createRetryFetch(undefined, { retries: 1, baseDelayMs: 120, maxDelayMs: 300 })
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
-const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize)
+const nativePlanner = (slot, provider, transport = retrySend) =>
+  createNativePlanner(slot, provider, screenshotSize, transport)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const base = loadConfig(join(root, '.env'))
 const development = await developmentDecisions(base, app.isPackaged)
@@ -54,7 +58,7 @@ let config = base,
 
 function syncDeciders(next = config) {
   config = next
-  deciders = buildDeciders(config, { base, development, timing })
+  deciders = buildDeciders(config, { base, development, send: fastRetrySend, timing })
   goalVerifier = deciders.goalVerifier
   fastProvider = deciders.fastProvider
   fastDecider = deciders.fastDecider
@@ -218,7 +222,7 @@ const targets = new ControlIndex({
       selectModel(config, 'deepseek'),
       frame,
       signal,
-      fetch,
+      fastRetrySend,
       landmarks(electron.nativeImage, frame),
     ),
   trace(name, value) {
@@ -312,7 +316,7 @@ function prepareSpeech(turn) {
         controls: scene.controls,
       }
       return route === 'text'
-        ? textPlan(provider, draft, scene.labels, signal)
+        ? textPlan(provider, draft, scene.labels, signal, retrySend)
         : nativePlanner(settings.modelSlot, provider)(draft, scene.frame, signal)
     },
   })
@@ -320,7 +324,7 @@ function prepareSpeech(turn) {
 
 function bindReview(task, frame, earlySignal, plannerFrame = frame) {
   if (task.config.brain !== 'dual' || task.config.guide) return
-  const run = nativePlanner(task.config.modelSlot, selectModel(config, task.config.modelSlot))
+  const run = nativePlanner(task.config.modelSlot, selectModel(config, task.config.modelSlot), fastRetrySend)
   const view = { ...task, controls: control ? undefined : (task.controls ?? geometry) }
   const fallback = visualReviewer(run, view, plannerFrame, task.config.fastDecision ? undefined : earlySignal, timing)
   const scene = decisionScenes.get(task.activity)
@@ -420,7 +424,7 @@ async function unitPlan(task, frame, signal) {
   }
   if (indexed) return flow.issueWhenReady(unit, [indexed], signal)
   const run = nativePlanner(task.config.modelSlot, selectModel(config, task.config.modelSlot))
-  const actions = await run(step, frame, signal)
+  const actions = await retryTransient(() => run(step, frame, signal), { signal })
   signal.throwIfAborted()
   return flow.issueWhenReady(unit, actions, signal)
 }
@@ -475,7 +479,7 @@ async function planNativeDual(task, scene, run, signal, retried = false) {
     return planNativeDual(next, updated, run, requestSignal, true)
   }
   return planWithGoalCheck({
-    verifier: fastGoalVerifier, task, visibleState, image: scene.frame, plan, signal,
+    verifier: fastGoalVerifier, task, visibleState, image: scene.frame, plan, signal, send: fastRetrySend,
     outcome: previous && { observation, effect, retry, retried },
   })
 }
@@ -645,7 +649,10 @@ const host = {
       }
       timing(control ? 'screenAndOcr' : 'controls', started)
       const start = performance.now()
-      const plan = (requestSignal) => textPlan(provider, { ...task, controls, completion }, labels, requestSignal)
+      const plan = (requestSignal) =>
+        retryTransient(() => textPlan(provider, { ...task, controls, completion }, labels, requestSignal, retrySend), {
+          signal: requestSignal,
+        })
       let actions
       if (task.config.verifyGoal && goalVerifier) {
         const visibleState = controls
@@ -660,7 +667,9 @@ const host = {
             ? { ocrRows: screenRows(labels).map((row) => row.map(([, text]) => text)) }
             : null
         const localCompletion = completion ? canvasGoalMet(completion, controls) : undefined
-        actions = await planWithGoalCheck({ verifier: goalVerifier, task, visibleState, localCompletion, plan, signal })
+        actions = await planWithGoalCheck({
+          verifier: goalVerifier, task, visibleState, localCompletion, plan, signal, send: fastRetrySend,
+        })
       } else actions = await plan(signal)
       timing('inference', start)
       return actions
@@ -715,8 +724,17 @@ const host = {
       bindReview(step, frame, signal, annotated)
       const run = nativePlanner(task.config.modelSlot, provider)
       timing('numberedStep', started)
-      return task.streamActions((onStreamAction, generation) =>
-        run({ ...step, onStreamAction }, annotated, generation), signal)
+      return task.streamActions((onStreamAction, generation) => {
+        let emitted = false
+        const track = (candidate, index) => {
+          emitted = true
+          onStreamAction(candidate, index)
+        }
+        return retryTransient(() => run({ ...step, onStreamAction: track }, annotated, generation), {
+          signal: generation,
+          canRetry: () => !emitted,
+        })
+      }, signal)
     }
     // A literal click can be acknowledged locally after actual driver
     // dispatch and a persistent change at that location. Do not infer a
@@ -774,7 +792,17 @@ const host = {
     const native = nativePlanner(task.config.modelSlot, provider)
     const plan = (request, snapshot, requestSignal) =>
       request.streamActions(
-        (onStreamAction, generation) => native({ ...request, onStreamAction }, snapshot, generation),
+        (onStreamAction, generation) => {
+          let emitted = false
+          const track = (candidate, index) => {
+            emitted = true
+            onStreamAction(candidate, index)
+          }
+          return retryTransient(() => native({ ...request, onStreamAction: track }, snapshot, generation), {
+            signal: generation,
+            canRetry: () => !emitted,
+          })
+        },
         requestSignal,
         !!scene && executedActions.has(task.activity),
       )
@@ -927,7 +955,7 @@ const turns = new SpeechTurns({
           timing('rollingStart', turn.start)
           turn.flow.stage('preparing')
         }
-        const plan = nativePlanner(settings.modelSlot, selectModel(config, settings.modelSlot))
+        const plan = nativePlanner(settings.modelSlot, selectModel(config, settings.modelSlot), fastRetrySend)
         const verify = settings.brain === 'dual' &&
           visualReviewer(plan, draft, frame, settings.fastDecision ? undefined : signal, timing)
         const reviewer = settings.brain === 'dual' && (settings.fastDecision
@@ -1320,7 +1348,7 @@ function register() {
           if (probing) return 'busy'
           probing = true
           try {
-            return await probeConnection(data)
+            return await probeConnection(data, { send: fastRetrySend })
           } finally {
             probing = false
           }

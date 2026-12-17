@@ -14,6 +14,9 @@ import { planLocal } from '../src/local.mjs'
 import { overlayActions } from './bridge.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } from './valen-decision.mjs'
+import { createRetryFetch } from './retry.mjs'
+
+const retryValenFetch = createRetryFetch(undefined, { retries: 1, baseDelayMs: 120, maxDelayMs: 300 })
 
 const exec = promisify(execFile)
 const PROTOCOL = '2024-11-05'
@@ -318,7 +321,10 @@ export function createMcpServer({
   ocr = createOcrReader(),
   env = process.env,
   bridge = createBridgeClient({ env }),
-  valen = { ask: askValen, locate: locateWithValen },
+  valen = {
+    ask: (opts) => askValen({ fetcher: retryValenFetch, ...opts }),
+    locate: (opts) => locateWithValen({ fetcher: retryValenFetch, ...opts }),
+  },
 } = {}) {
   let pending = new AbortController()
 

@@ -48,6 +48,7 @@ const sources = {
     'preload.cjs',
     'planning-watch.mjs',
     'probe.mjs',
+    'retry.mjs',
     'native-route.mjs',
     'jev-decision.mjs',
     'landmarks.mjs',
