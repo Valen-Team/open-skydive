@@ -193,6 +193,7 @@ export function bindTextClick(a, labels) {
   if (match.length !== 1) throw Error('未找到匹配的文字')
   const click = resolveLabel({ label: match[0].text, gesture: a.name }, labels)
   if (a.review) click.review = a.review
+  if (a.messageReview) click.messageReview = a.messageReview
   return click
 }
 

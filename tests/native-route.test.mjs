@@ -69,6 +69,13 @@ test('task approval is available alongside continuous speech settings in both mo
   }
 })
 
+test('dual fast clicks can be enabled with a decision service and grouped typing', () => {
+  const options = { ...desktop, brain: 'dual', taskReview: true, continuous: false, fastClicks: true }
+  assert(executionSettings(options, config, false, true).fastClicks)
+  assert.equal(executionSettings(options, config, false, false).fastClicks, false)
+  assert.equal(executionSettings({ ...options, continuous: true }, config, false, true).fastClicks, false)
+})
+
 test('a second screenshot read accepts only an exact completion response and sees no action history', async () => {
   for (const actions of [[{ name: 'done', text: 'complete' }], [done], [click, { name: 'done', text: 'complete' }]]) {
     const confirmed = await verifyScreenGoal((request, frame) => {

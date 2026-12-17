@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { delay, isAxClick, observedLabel, ocrTarget } from '../src/actions.mjs'
+import { delay, isAxClick, lowRiskClick, observedLabel, ocrTarget, toPoint } from '../src/actions.mjs'
 import { checkReplan, checkRisk, confirmListSelection, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, riskReview, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
@@ -604,6 +604,7 @@ const host = {
     signal.throwIfAborted()
     const reason = riskReview(a, risk, fastProvider.name, groupKeyboard)
     if (reason) a.review = reason
+    if (a.name === 'click' && risk === 'low') a[lowRiskClick] = true
     return a
   },
   async revalidatePlan(a, task, signal) {

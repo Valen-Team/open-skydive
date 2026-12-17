@@ -45,7 +45,7 @@ function candidates(signal, notify, controls, ax) {
         if (!visibleOnly.has(candidate.name)) {
           // Without transport sequence numbers a repeated input is ambiguous.
           // Never merge arbitrary equal text deltas (e.g. digits in a label).
-          const { review, expectedEffect, ...input } = candidate
+          const { review, expectedEffect, messageReview, ...input } = candidate
           const axRef = candidate[axTarget]
           const key = JSON.stringify(axRef ? { ...input, axId: axRef.id } : input)
           if (inputs.has(key)) invalid()

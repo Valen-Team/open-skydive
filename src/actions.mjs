@@ -24,6 +24,7 @@ export const keys = new Set([
   'primary+i',
   'primary+u',
   'primary+s',
+  'primary+k',
   'primary+l',
   'primary+t',
   'primary+shift+t',
@@ -36,6 +37,8 @@ export const keys = new Set([
 export const ocrTarget = Symbol('OCR target')
 export const observedLabel = Symbol('observed label')
 export const axTarget = Symbol('AX target')
+// Only the local decision provider binding can grant this to a proposal.
+export const lowRiskClick = Symbol('Low-risk click')
 
 // Opaque AX references live in a module-private WeakMap so external JSON or
 // forged objects can never claim a trusted local binding, and non-enumerable
@@ -350,6 +353,11 @@ export function action(input) {
   }
   if (input.expectedEffect && !visibleOnly.has(a.name)) a.expectedEffect = string(input.expectedEffect, 240)
   if (input.review) a.review = string(input.review, 160)
+  if (input.messageReview !== undefined) {
+    if (a.name !== 'click' && !(a.name === 'key' && a.key === 'enter')) throw Error('无效的消息发送动作')
+    const { recipient, text } = input.messageReview ?? {}
+    a.messageReview = { recipient: string(recipient, 160), text: string(text, 2500) }
+  }
   if (input[ocrTarget]) a[ocrTarget] = input[ocrTarget]
   if (input[observedLabel]) a[observedLabel] = input[observedLabel]
   if (input[axTarget]) attachAxRef(a, input[axTarget])
@@ -460,8 +468,8 @@ export function describe(a) {
 
 export function needsReview(a, config) {
   if (!config.desktop || visibleOnly.has(a.name)) return false
-  if (a.review || isAxClick(a)) return true
-  // The fast-click setting never authorizes keyboard input or AX clicks.
+  if (a.review || a.messageReview || isAxClick(a)) return true
+  // The fast-click setting never authorizes keyboard input, message sends, or AX clicks.
   return (
     ['key', 'type', 'drag', 'rightClick', 'doubleClick'].includes(a.name) ||
     (a.name === 'click' && !config.fastClicks)
@@ -475,7 +483,7 @@ const navigationKeys = new Set([
 
 export function canShareTaskApproval(a) {
   // A foreground token cannot prove which window or button is under a click.
-  if (a.review || a[ocrTarget] || isAxClick(a)) return false
+  if (a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
   return a.name === 'type' || (a.name === 'key' && navigationKeys.has(a.key))
 }
 

@@ -14,6 +14,7 @@ import {
   sameAction,
   toPoint,
 } from '../src/actions.mjs'
+import { canCountdown } from '../src/session.mjs'
 
 test('draw action validates point tuple structure before indexing', () => {
   assert.deepEqual(
@@ -57,6 +58,19 @@ test('draw action validates point tuple structure before indexing', () => {
   ]) {
     assert.throws(() => parseResult(raw), /动作格式无效/)
   }
+})
+
+test('only a send click or Enter can carry a message review', () => {
+  const messageReview = { recipient: 'Design team', text: 'Ready for review.' }
+  for (const a of [{ name: 'click', x: 200, y: 820 }, { name: 'key', key: 'enter' }]) {
+    const send = action({ ...a, messageReview })
+    assert.deepEqual(send, { ...a, messageReview })
+    assert.equal(needsReview(send, { desktop: true, fastClicks: true }), true)
+    assert.equal(canShareTaskApproval(send), false)
+    assert.equal(canCountdown(send, { desktop: true, countdown: true }), false)
+  }
+  assert.throws(() => action({ name: 'type', text: 'test', messageReview }), /无效的消息发送动作/)
+  assert.throws(() => action({ name: 'key', key: 'enter', messageReview: { text: 'Draft' } }), /文字为空/)
 })
 
 test('scroll, mark, needsReview, describe and toPoint handle boundary values', () => {

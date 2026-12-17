@@ -5,6 +5,7 @@ import { SpeechTurns } from '../desktop/duplex.mjs'
 import { actionEvidence, checkRisk, confirmListSelection, createDecider, decisionQuestion, decisionReviewer, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
 import { action, observedLabel, sameAction } from '../src/actions.mjs'
 import { Session, defaults } from '../src/session.mjs'
+import { lowRiskClick } from '../src/actions.mjs'
 
 const { signal } = new AbortController()
 const click = { name: 'click', x: 250, y: 400, expectedEffect: 'The draft opens.' }
@@ -58,6 +59,62 @@ test('Dual disagreement vetoes a click approved together with subsequent typing'
   await work
   assert.equal(session.state.phase, 'error')
   assert.deepEqual(performed, [])
+})
+
+test('dual fast clicks still need a low risk vote, target agreement and a fresh scene', async () => {
+  for (const result of ['low', 'unknown', 'flagged', 'send', 'disagreement', 'stale']) {
+    const actions = []
+    const states = []
+    const messageReview = { recipient: 'Design team', text: 'Test draft.' }
+    const proposal = result === 'send' ? { ...click, messageReview } : click
+    let checked = false
+    let current = false
+    const session = new Session({
+      focusToken: () => 'app',
+      plan(task) {
+        task.observe({ hash: task.rounds })
+        if (task.rounds > 1) return [{ name: 'done', text: 'Finished.' }]
+        task.setReviewer(() => {
+          if (result === 'disagreement') throw Error('两次定位不一致')
+          checked = true
+        })
+        return [proposal]
+      },
+      assessAction: (a) => ({
+        ...a,
+        ...(result !== 'unknown' && { [lowRiskClick]: true }),
+        ...(result === 'flagged' && { review: 'Review this.' }),
+      }),
+      revalidatePlan: () => current = result !== 'stale',
+      recordAction() {},
+      perform(a) {
+        assert(checked && current)
+        actions.push(a)
+      },
+    }, (state) => states.push(state))
+    session.config = {
+      ...defaults, mode: 'vision', desktop: true, quick: false, brain: 'dual',
+      fastDecision: true, fastClicks: true, taskReview: true,
+    }
+    const work = session.submit('Open the search field')
+    try {
+      await flush()
+      if (['unknown', 'flagged', 'send'].includes(result)) {
+        assert.equal(session.state.phase, 'review', result)
+        assert.equal(session.state.countdownMs, 0, result)
+        assert.deepEqual(actions, [], result)
+        session.review(session.state.id, false)
+      }
+      await work
+      if (['low', 'disagreement', 'stale'].includes(result)) {
+        assert.equal(states.some((s) => s.phase === 'review'), false, result)
+        assert.equal(actions.length, result === 'low' ? 1 : 0, result)
+      }
+    } finally {
+      session.stop()
+      await work
+    }
+  }
 })
 
 test('an unqualified Save cannot pick between duplicate labels, even beyond the model candidates', async () => {

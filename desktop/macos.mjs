@@ -12,6 +12,7 @@ const codes = {
   i: 34,
   u: 32,
   l: 37,
+  k: 40,
   n: 45,
   enter: 36,
   tab: 48,

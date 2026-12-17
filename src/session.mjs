@@ -6,6 +6,7 @@ import {
   delay,
   describe,
   isAxClick,
+  lowRiskClick,
   needsReview,
   ocrTarget,
   resolveAxBinding,
@@ -28,6 +29,7 @@ export function canCountdown(a, config) {
     a.name === 'click' &&
     !a[ocrTarget] &&
     !isAxClick(a) &&
+    !a.messageReview &&
     !a.review
   )
 }
@@ -151,6 +153,7 @@ function oneInteraction(batch) {
   if (!batch.some(isInput)) return batch
   const first = batch.findIndex((a) => isInput(a) || a.name === 'wait')
   let end = first
+  if (batch[end].messageReview) return batch.slice(0, end + 1)
   if (batch[end].name === 'click') end++
   if (batch[end]?.key === 'primary+a' && batch[end + 1]?.name === 'type') end++
   if (batch[end]?.name === 'type') end++
@@ -462,7 +465,7 @@ export class Session {
     resolve()
   }
 
-  ask(a, signal, { grouped, required } = {}) {
+  ask(a, signal, { grouped, required, messageReview } = {}) {
     return new Promise((resolve, reject) => {
       const id = ++this.seq
       const countdownMs = !required && canCountdown(a, this.config) ? this.countdownMs : 0
@@ -491,8 +494,9 @@ export class Session {
       if (countdownMs > 0) {
         timer = setTimeout(() => this.review(id, true), countdownMs)
       }
-      this.update('review', describe(a), {
+      this.update('review', messageReview ? '确认发送消息' : describe(a), {
         id, review: a.review || '', countdownMs, ...(grouped && { taskReview: true, kind: a.name }),
+        ...(messageReview && { messageReview }),
       })
     })
   }
@@ -794,15 +798,19 @@ export class Session {
       // A closed stream object can already be reviewed. The actuator is
       // still gated by final validation and the pre-dispatch scene check.
       const shareApproval = !forceManual && groupKeyboard && canShareTaskApproval(a)
-      // Every click is still shown for review. Its confirmation can also
-      // cover the typing that follows it in the same app unless manual review is forced.
-      const startApproval = !forceManual && groupKeyboard && (shareApproval || (a.name === 'click' && !a.review))
+      // A confirmed click can also cover the typing that follows it in the same
+      // app unless manual review is forced.
+      const startApproval = !forceManual && groupKeyboard &&
+        (shareApproval || (a.name === 'click' && !a.review && !a.messageReview))
       if (!shareApproval || task.approvedFocus !== focus) task.approvedFocus = undefined
+      const autoClick = !forceManual && cfg.desktop && cfg.fastClicks && cfg.fastDecision && crossCheck &&
+        a.name === 'click' && a[lowRiskClick] && !a.review && !a.messageReview && !a[ocrTarget] &&
+        !task.voice && !task.flow
       const review = forceManual
         ? true
-        : shareApproval
+        : !autoClick && (shareApproval
           ? task.approvedFocus !== focus
-          : startApproval || needsReview(a, cfg) || (crossCheck && cfg.desktop)
+          : startApproval || needsReview(a, cfg) || (crossCheck && cfg.desktop))
       const recheckTarget = axClick || (review && task.evidence && clicks.has(a.name) && this.host.recheck)
       if (task.turn && a.name !== 'wait') {
         if (!cfg.fastDecision || !isInput(a)) await task.turn.check(a)
@@ -817,7 +825,9 @@ export class Session {
         this.host.preview?.(a)
         signal.throwIfAborted()
         const start = performance.now()
-        const approval = this.ask(a, signal, { grouped: startApproval, required: groupReview || forceManual }).then(() => {
+        const approval = this.ask(a, signal, {
+          grouped: startApproval, required: groupReview || forceManual || !!a.messageReview, messageReview: a.messageReview,
+        }).then(() => {
           signal.throwIfAborted()
           this.host.timing?.('approval', start)
           if (crossCheck) this.update('thinking', '正在核对点击位置…', { checkingTarget: true })

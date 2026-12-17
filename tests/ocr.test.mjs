@@ -16,22 +16,27 @@ test('resolved references stay bound to the observed controls', () => {
   assert.deepEqual(resolveTextActions(raw, targets), [{ name: 'click', x: 259, y: 658 }])
   assert.throws(() => resolveTextActions(raw, {}))
 })
-test('text planner sends labels only and never attaches a screen', async () => {
+test('text planner binds a reviewed send to the observed control using labels only', async () => {
+  const [box] = readBoxes(sample)
+  const messageReview = { recipient: 'Design team', text: 'Ready.' }
   const actions = await textPlan(
     { responses: 'https://example.invalid/v1/responses', token: 'test', model: 'deepseek-v4.1-flash' },
-    { goal: 'Save note', config: {}, memory: [], history: [] },
-    readBoxes(sample),
+    { goal: 'Send the draft to Design team', config: {}, memory: [], history: [] },
+    [{ ...box, text: 'Send' }],
     new AbortController().signal,
     async (url, options) => {
       assert.equal(url.pathname, '/v1/chat/completions')
       assert.equal(options.body.includes('image_url'), false)
-      assert.equal(JSON.parse(options.body).thinking.type, 'disabled')
+      const request = JSON.parse(options.body)
+      assert.equal(request.thinking.type, 'disabled')
+      assert.match(request.messages[0].content, /chat navigation are ordinary controls/)
       return Response.json({
-        choices: [{ message: { content: '{"actions":[{"name":"click","target":"t0"}]}' } }],
+        choices: [{ message: { content: JSON.stringify({ actions: [{ name: 'click', target: 't0', messageReview }] }) } }],
       })
     },
   )
-  assert.equal(actions[0].x, 259)
+  assert.equal(actions[0].x, box.x)
+  assert.deepEqual(actions[0].messageReview, messageReview)
 })
 
 test('DeepSeek reasons over an OCR revision and stays in fast mode on the practice canvas', async () => {

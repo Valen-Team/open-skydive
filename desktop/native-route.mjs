@@ -81,7 +81,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     axTree,
     verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide),
     reviseGoal: !!(vision && !options.guide && (provider.textOnly || fastDecision)),
-    fastClicks: desktop && !dual && options.fastClicks === true,
+    fastClicks: desktop && (!dual || fastDecision) && options.fastClicks === true,
     taskReview: desktop && vision && !options.guide && options.taskReview === true,
     countdown: !dual && options.countdown !== false,
   }
@@ -94,7 +94,8 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     desktop &&
     !settings.guide &&
     options.prelocate === true
-  if (settings.continuous || settings.taskReview) settings.fastClicks = settings.countdown = false
+  if (settings.continuous || (settings.taskReview && !fastDecision)) settings.fastClicks = false
+  if (settings.continuous || settings.taskReview) settings.countdown = false
   return settings
 }
 

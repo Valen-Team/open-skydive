@@ -22,8 +22,13 @@ const translations = {
   合并确认连续键盘输入: 'Group keyboard approvals',
   允许连续输入: 'Allow typing',
   确认点击并允许输入: 'Confirm click and allow typing',
-  '允许本条指令在当前应用连续输入文字和使用导航键。点击、提交和提示复核的动作需另行确认。':
-    'Allow consecutive typing and navigation keys in this app for this request. Approve clicks, submissions and flagged actions separately.',
+  确认发送消息: 'Review message',
+  确认发送: 'Send message',
+  收件人: 'Recipient',
+  '允许本条指令在当前应用连续输入文字和使用导航键。需复核的点击和提交将另行确认。':
+    'Allow consecutive typing and navigation keys in this app for this request. Clicks and submissions that need review are confirmed separately.',
+  '双脑判定低风险并核对位置后可直接单击。':
+    'Dual mode can click directly after checking the risk and target.',
   '文字指令可合并确认连续输入。每次点击都需确认。':
     'Typed requests can group keyboard approvals. Each click needs approval.',
   '核对后确认点击。': 'Review clicks before approving them.',

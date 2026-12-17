@@ -180,9 +180,12 @@ function render(state) {
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
     const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
-    $('allow').textContent = t(state.taskReview ? groupedLabel : ms ? '立即执行' : '确认执行')
-    if (state.taskReview) {
-      $('why').textContent = t('允许本条指令在当前应用连续输入文字和使用导航键。点击、提交和提示复核的动作需另行确认。')
+    $('allow').textContent = t(state.messageReview ? '确认发送' : state.taskReview ? groupedLabel : ms ? '立即执行' : '确认执行')
+    if (state.messageReview) {
+      const { recipient, text } = state.messageReview
+      $('why').textContent = t('收件人') + ' · ' + recipient + '\n' + text
+    } else if (state.taskReview) {
+      $('why').textContent = t('允许本条指令在当前应用连续输入文字和使用导航键。需复核的点击和提交将另行确认。')
     } else if (ms) {
       const deadline = performance.now() + ms
       const tick = () => {
@@ -402,13 +405,15 @@ function notice() {
     : ''
   $('taskReviewBox').hidden = !desktop || !model || $('guide').checked
   const groupReview = !$('taskReviewBox').hidden && $('taskReview').checked
-  $('fastClicks').disabled = dual || $('continuous').checked || groupReview
+  const fastDual = dual && mode !== 'valen' && !!caps.fastDecider
+  $('fastClicks').disabled = (dual && !fastDual) || $('continuous').checked || (groupReview && !fastDual)
   if ($('fastClicks').disabled) $('fastClicks').checked = false
   $('fastBox').hidden = !desktop || $('guide').checked || $('fastClicks').disabled
   const parts = []
   if (dual && !$('guide').checked) parts.push(dualDisclosure(mode !== 'valen' && caps.fastDecider))
   if (desktop && $('continuous').checked && !$('guide').checked) parts.push(t('边说边执行，点击需确认。'))
-  if (groupReview) parts.push(t('文字指令可合并确认连续输入。每次点击都需确认。'))
+  if (groupReview && !($('fastClicks').checked && fastDual))
+    parts.push(t('文字指令可合并确认连续输入。每次点击都需确认。'))
   if (desktop && $('guide').checked) parts.push(t('只在屏幕上标注，不点击或输入。1 秒内双按 Esc 退出。'))
   else if (desktop)
     parts.push(
@@ -495,7 +500,9 @@ function notice() {
         ? 'Runs against your local server with no API key required.'
         : '连接本机本地模型服务，无需 API 密钥。',
     )
-  if (!$('fastBox').hidden && $('fastClicks').checked)
+  if (!$('fastBox').hidden && $('fastClicks').checked && fastDual)
+    parts.push(t('双脑判定低风险并核对位置后可直接单击。'))
+  if (!$('fastBox').hidden && $('fastClicks').checked && !fastDual)
     parts.push(
       en
         ? 'Unreviewed clicks may submit or delete data. OCR clicks still require approval.'

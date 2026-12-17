@@ -588,6 +588,50 @@ for (const brain of ['single', 'dual']) test(brain + ' groups typing with its pr
   }
 })
 
+test('chat navigation and drafting can proceed before a separate, cancellable send confirmation', async () => {
+  for (const brain of ['single', 'dual']) {
+    const messageReview = { recipient: 'Design team', text: 'Test draft.' }
+    const compose = { ...click, y: 770 }
+    const type = { name: 'type', text: messageReview.text }
+    const send = brain === 'single'
+      ? { name: 'click', x: 910, y: 840, messageReview }
+      : { name: 'key', key: 'enter', messageReview }
+    const actionsByRound = [[compose, type], [send], [done]]
+    const { session, actions, states } = harness({
+      focusToken: () => 'chat',
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        task.setReviewer(() => {})
+        return actionsByRound[task.rounds - 1]
+      },
+    }, { ...taskReviewConfig, brain, continuous: false, fastClicks: true, countdown: true })
+    const work = session.submit('Send “Test draft.” to Design team')
+    try {
+      await tick()
+      assert.equal(session.state.taskReview, true)
+      const composeId = session.state.id
+      session.review(composeId, true)
+      await tick()
+      assert.deepEqual(actions, [compose, type])
+      assert.equal(session.state.phase, 'review')
+      assert.deepEqual(session.state.messageReview, messageReview)
+      assert.equal(session.state.taskReview, undefined)
+      assert.equal(session.state.countdownMs, 0)
+      assert.equal(states.filter((s) => s.phase === 'review').length, 2)
+      session.review(composeId, true)
+      await tick()
+      assert.deepEqual(actions, [compose, type])
+      session.review(session.state.id, brain === 'dual')
+      await work
+      assert.deepEqual(actions, brain === 'dual' ? [compose, type, send] : [compose, type])
+      assert.equal(session.state.phase, brain === 'dual' ? 'done' : 'idle')
+    } finally {
+      session.stop()
+      await work
+    }
+  }
+})
+
 test('a different focus owner or takeover requires fresh task approval', async () => {
   let focus = 'first-window'
   const tab = { name: 'key', key: 'tab' }
