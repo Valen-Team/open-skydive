@@ -6,6 +6,7 @@ const codes = {
   s: 1,
   f: 3,
   z: 6,
+  x: 7,
   c: 8,
   b: 11,
   t: 17,
@@ -110,8 +111,8 @@ function macApi({ systemPreferences }) {
     button(type, pos, btn, count) {
       emit(mouse(source, type, pos, btn), (e) => setValue(e, 1, count))
     },
-    wheel(dy) {
-      emit(wheel(source, 0, 1, -dy, 0, 0))
+    wheel(dy, dx = 0) {
+      emit(wheel(source, 0, dx ? 2 : 1, -dy, -dx, 0))
     },
     key(code, down, flags) {
       emit(keyboard(source, code, down), (e) => setFlags(e, flags))
@@ -195,9 +196,10 @@ export function openMac(platform, _display, api = macApi(platform)) {
       if (held) held = { ...held, pos }
     },
     button,
-    wheel(dy) {
+    wheel(dy, dx = 0) {
       available()
-      api.wheel(dy)
+      if (dx) api.wheel(dy, dx)
+      else api.wheel(dy)
     },
     key(name) {
       if (!keys.has(name)) throw Error('不支持这个按键组合')

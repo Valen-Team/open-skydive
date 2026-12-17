@@ -904,8 +904,15 @@ export class Session {
         task.axContext?.invalidate()
         task.axContext = null
         task.turn?.abort()
-        if (task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll')
-          this.scroll = { direction: Math.sign(task.history[0].dy), time: performance.now() }
+        if (task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll') {
+          const first = task.history[0]
+          const horizontal = Boolean(first.dx && !first.dy)
+          this.scroll = {
+            axis: horizontal ? 'x' : 'y',
+            direction: Math.sign(horizontal ? first.dx : first.dy),
+            time: performance.now(),
+          }
+        }
         const cleanDone = scrubAxText(a.text, task)
         this.remember(task, cleanDone)
         this.update('done', cleanDone)

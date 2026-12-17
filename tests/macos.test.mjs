@@ -40,8 +40,8 @@ function fixture() {
     button(type, pos, btn, count) {
       env.events.push(['button', type, pos.x, pos.y, btn, count])
     },
-    wheel(dy) {
-      env.events.push(['wheel', -dy])
+    wheel(dy, dx = 0) {
+      env.events.push(dx ? ['wheel', -dy, -dx] : ['wheel', -dy])
     },
     key(code, down, flags) {
       env.events.push(['key', code, down, flags])
@@ -66,6 +66,7 @@ test('macOS pointer actions track button state, support right-drag and release o
   driver.move({ x: 80, y: 90 }, true)
   driver.button('right', false, { x: 80, y: 90 }, 1)
   driver.wheel(180)
+  driver.wheel(0, 240)
   assert.deepEqual(env.events, [
     ['button', 1, 10, 15, 0, 1],
     ['move', 6, 50, 120, 0],
@@ -74,6 +75,7 @@ test('macOS pointer actions track button state, support right-drag and release o
     ['move', 7, 80, 90, 1],
     ['button', 4, 80, 90, 1, 1],
     ['wheel', -180],
+    ['wheel', -0, -240],
   ])
   driver.button('left', true, { x: 30, y: 40 }, 1)
   driver.close()
@@ -117,6 +119,14 @@ test('macOS shortcuts enforce the allowlist and refuse delivery while modifiers 
   assert.equal(env.events.length, 2)
   env.pressed.clear()
   for (const key of keys) driver.key(key)
+  driver.key('shift+enter')
+  driver.key('primary+x')
+  assert.deepEqual(env.events.slice(-4), [
+    ['key', 36, true, 1 << 17],
+    ['key', 36, false, 1 << 17],
+    ['key', 7, true, 1 << 20],
+    ['key', 7, false, 1 << 20],
+  ])
 })
 
 test('macOS encodes UTF-16 without splitting a surrogate pair across batches', async () => {

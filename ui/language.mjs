@@ -441,9 +441,15 @@ export function t(text) {
     滚动: 'Scroll',
     向上滚动: 'Scroll up',
     向下滚动: 'Scroll down',
+    向左滚动: 'Scroll left',
+    向右滚动: 'Scroll right',
+    向上向左滚动: 'Scroll up-left',
+    向上向右滚动: 'Scroll up-right',
+    向下向左滚动: 'Scroll down-left',
+    向下向右滚动: 'Scroll down-right',
   }
   return text.replace(
-    /^(点击|双击|右击|移动|标注|绘制|拖动|按下|输入|画箭头|等待|滚动|向上滚动|向下滚动)(?= |$)/,
+    /^(点击|双击|右击|移动|标注|绘制|拖动|按下|输入|画箭头|等待|滚动|向上向左滚动|向上向右滚动|向下向左滚动|向下向右滚动|向上滚动|向下滚动|向左滚动|向右滚动)(?= |$)/,
     (v) => verbs[v],
   )
 }

@@ -165,13 +165,23 @@ export function openX11({ clipboard }, display, api = x11Api()) {
       api.move(Math.round(pos.x * scale), Math.round(pos.y * scale))
     },
     button,
-    wheel(dy) {
+    wheel(dy, dx = 0) {
       available()
-      for (let i = 0; i < Math.max(1, Math.round(Math.abs(dy) / 90)); i++) {
-        api.button(dy > 0 ? 5 : 4, true)
-        api.button(dy > 0 ? 5 : 4, false)
+      if (dy) {
+        const btn = dy > 0 ? 5 : 4
+        for (let i = 0; i < Math.max(1, Math.round(Math.abs(dy) / 90)); i++) {
+          api.button(btn, true)
+          api.button(btn, false)
+        }
       }
-      api.flush()
+      if (dx) {
+        const btn = dx > 0 ? 7 : 6
+        for (let i = 0; i < Math.max(1, Math.round(Math.abs(dx) / 90)); i++) {
+          api.button(btn, true)
+          api.button(btn, false)
+        }
+      }
+      if (dy || dx) api.flush()
     },
     key(name) {
       if (!keys.has(name)) throw Error('不支持这个按键组合')

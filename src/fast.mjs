@@ -51,7 +51,11 @@ export function quickPlan(text, cfg, previous, now = performance.now()) {
   const one = (a) => [action(a), done]
   if (more.test(s)) {
     if (cfg.quick !== false && previous && now >= previous.time && now - previous.time < 15000)
-      return one({ name: 'scroll', dy: previous.direction * 200 })
+      return one(
+        previous.axis === 'x'
+          ? { name: 'scroll', dx: previous.direction * 200 }
+          : { name: 'scroll', dy: previous.direction * 200 },
+      )
     // The offline grammar would otherwise interpret "scroll a little more" as down.
     if (cfg.mode === 'local') throw Error('请指定向上或向下滚动')
     return null

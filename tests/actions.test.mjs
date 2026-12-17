@@ -103,6 +103,23 @@ test('scroll, mark, needsReview, describe and toPoint handle boundary values', (
   )
   assert.equal(needsReview({ name: 'type', text: 'hi' }, { desktop: true, fastClicks: true }), true)
   assert.equal(describe({ name: 'scroll', dy: -100 }), '向上滚动')
+  assert.deepEqual(action({ name: 'scroll', dx: 300 }), { name: 'scroll', dx: 300 })
+  assert.deepEqual(action({ name: 'scroll', dy: 120, dx: -240, x: 400, y: 300 }), {
+    name: 'scroll',
+    dy: 120,
+    dx: -240,
+    x: 400,
+    y: 300,
+  })
+  assert.throws(() => action({ name: 'scroll', dy: 0, dx: 0 }), /为零/)
+  assert.throws(() => action({ name: 'scroll', dx: 1500 }), /超出范围/)
+  assert.equal(describe({ name: 'scroll', dx: 200 }), '向右滚动')
+  assert.equal(describe({ name: 'scroll', dx: -200 }), '向左滚动')
+  assert.equal(describe({ name: 'scroll', dy: 100, dx: 200 }), '向下向右滚动')
+  assert.deepEqual(action({ name: 'key', key: 'shift+enter' }), { name: 'key', key: 'shift+enter' })
+  assert.deepEqual(action({ name: 'key', key: 'primary+x' }), { name: 'key', key: 'primary+x' })
+  assert.equal(canShareTaskApproval(action({ name: 'key', key: 'shift+enter' })), false)
+  assert.equal(canShareTaskApproval(action({ name: 'key', key: 'primary+x' })), false)
   assert.deepEqual(toPoint({ x: 500, y: 500 }, { x: 100, y: 200, width: 1001, height: 501 }), {
     x: 600,
     y: 450,

@@ -212,7 +212,7 @@ export class Control {
       this.assertDisplay()
       guard(this.sample)
       assertFocus?.()
-      return this.driver.wheel(a.dy)
+      return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
     }
     const button = a.name === 'rightClick' ? 'right' : 'left'
     for (let count = 1; count <= (a.name === 'doubleClick' ? 2 : 1); count++) {

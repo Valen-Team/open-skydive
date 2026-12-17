@@ -70,6 +70,8 @@ test('Win64 mouse coordinates use the Electron display conversion, including dur
   driver.button('right', false)
   driver.wheel(180)
   driver.wheel(-1)
+  driver.wheel(0, 180)
+  driver.wheel(0, -90)
   assert.deepEqual(env.moves, [[75, 180]])
   assert.deepEqual(env.batches.flat(), [
     [2, 0],
@@ -78,6 +80,8 @@ test('Win64 mouse coordinates use the Electron display conversion, including dur
     [16, 0],
     [2048, -240],
     [2048, 120],
+    [4096, 240],
+    [4096, -120],
   ])
   driver.button('left', true)
   driver.close()

@@ -14,9 +14,11 @@ export const keys = new Set([
   'end',
   'pageup',
   'pagedown',
+  'shift+enter',
   'shift+tab',
   'primary+a',
   'primary+c',
+  'primary+x',
   'primary+z',
   'primary+shift+z',
   'primary+f',
@@ -341,14 +343,18 @@ export function action(input) {
       a.height = number(input.height ?? 100, 4)
       a.shape = ['box', 'label'].includes(input.shape) ? input.shape : 'circle'
       break
-    case 'scroll':
-      a.dy = number(input.dy, -1200, 1200)
-      if (!a.dy) throw Error('滚动距离不能为零')
+    case 'scroll': {
+      const dy = input.dy == null ? 0 : number(input.dy, -1200, 1200)
+      const dx = input.dx == null ? 0 : number(input.dx, -1200, 1200)
+      if (!dy && !dx) throw Error('滚动距离不能为零')
+      if (dy || input.dy != null) a.dy = dy
+      if (dx) a.dx = dx
       if (input.x != null || input.y != null) {
         a.x = number(input.x)
         a.y = number(input.y)
       }
       break
+    }
     case 'type':
       a.text = string(input.text, 500)
       break
@@ -474,7 +480,11 @@ export function describe(a) {
   }
   if (a.name === 'type') return '输入 “' + a.text + '”'
   if (a.name === 'key') return '按下 ' + a.key
-  if (a.name === 'scroll') return a.dy > 0 ? '向下滚动' : '向上滚动'
+  if (a.name === 'scroll') {
+    if (a.dx && !a.dy) return a.dx > 0 ? '向右滚动' : '向左滚动'
+    if (a.dx && a.dy) return (a.dy > 0 ? '向下' : '向上') + (a.dx > 0 ? '向右' : '向左') + '滚动'
+    return a.dy > 0 ? '向下滚动' : '向上滚动'
+  }
   if (a.name === 'done') return a.text
   return (
     names[a.name] +

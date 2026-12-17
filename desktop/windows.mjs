@@ -68,7 +68,8 @@ const LEFT_DOWN = 2,
   LEFT_UP = 4,
   RIGHT_DOWN = 8,
   RIGHT_UP = 16,
-  WHEEL = 0x800
+  WHEEL = 0x800,
+  HWHEEL = 0x1000
 const inputError = 'Windows 未接受输入，请检查窗口和权限'
 const SYNTHETIC_GRACE_MS = 50
 
@@ -216,10 +217,19 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
       }
     },
     button,
-    wheel(dy) {
+    wheel(dy, dx = 0) {
       available()
-      const detents = -Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 90))
-      send([mouse(WHEEL, 120 * detents)])
+      const packets = []
+      if (dy) {
+        const detents = -Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 90))
+        packets.push(mouse(WHEEL, 120 * detents))
+      }
+      if (dx) {
+        // Win32 MOUSEEVENTF_HWHEEL uses positive mouseData for right and negative for left.
+        const detents = Math.sign(dx) * Math.max(1, Math.round(Math.abs(dx) / 90))
+        packets.push(mouse(HWHEEL, 120 * detents))
+      }
+      if (packets.length) send(packets)
     },
     key(name) {
       if (!keys.has(name)) throw Error('不支持这个按键组合')

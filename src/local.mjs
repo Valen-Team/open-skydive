@@ -48,13 +48,17 @@ export function shortcut(text) {
   if (key) return { name: 'key', key: key[1] }
   if (/^(?:清除标注|清空标注|clear marks)$/i.test(s)) return { name: 'clear' }
   const dir =
-    /^(?:scroll (?:the page )?(up|down)|(?:把页面)?[向往]([上下])滚动?)(?:\s*(?:(-?\d+)(?:\s*(?:px|pixels?|像素))?|(一点点?|一小段|a (?:little|bit))))?$/i.exec(
+    /^(?:scroll (?:the page )?(up|down|left|right)|(?:把页面)?[向往]([上下左右])滚动?)(?:\s*(?:(-?\d+)(?:\s*(?:px|pixels?|像素))?|(一点点?|一小段|a (?:little|bit))))?$/i.exec(
       s,
     )
   if (!dir) return null
   const distance = Number(dir[3] ?? (dir[4] ? 200 : 380))
   if (distance < 0) throw Error('滚动距离不能为负数')
-  return { name: 'scroll', dy: /^(up|上)$/i.test(dir[1] ?? dir[2]) ? -distance : distance }
+  const axis = dir[1] ?? dir[2]
+  if (/^(left|right|左|右)$/i.test(axis)) {
+    return { name: 'scroll', dx: /^(left|左)$/i.test(axis) ? -distance : distance }
+  }
+  return { name: 'scroll', dy: /^(up|上)$/i.test(axis) ? -distance : distance }
 }
 
 function unquoted(text) {

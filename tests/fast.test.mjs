@@ -422,3 +422,16 @@ test('a direct browser command accepts one HTTP(S) address and an optional Edge 
     assert.equal(browserAddress(text), null, text)
   }
 })
+
+test('local horizontal scroll commands work and preserve axis on follow-up scroll', async () => {
+  const { session, actions, plans } = harness()
+  await session.submit('向右滚动 300')
+  await session.submit('再滚一点')
+  await session.submit('scroll left 250')
+  assert.deepEqual(actions, [
+    { name: 'scroll', dx: 300 },
+    { name: 'scroll', dx: 200 },
+    { name: 'scroll', dx: -250 },
+  ])
+  assert.deepEqual(plans, [])
+})

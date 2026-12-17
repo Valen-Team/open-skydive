@@ -43,6 +43,7 @@ function fixture() {
     ['t', 28],
     ['u', 30],
     ['v', 55],
+    ['x', 53],
     ['z', 52],
   ])
   const env = {
@@ -107,7 +108,9 @@ test('X11 pointer actions scale DIPs, track held buttons and release on close on
   assert.equal(env.flushes, 4)
   driver.wheel(180)
   driver.wheel(-90)
-  assert.equal(env.flushes, 6) // One round trip per scroll, independent of the number of ticks.
+  driver.wheel(0, 180)
+  driver.wheel(0, -90)
+  assert.equal(env.flushes, 8) // One round trip per scroll, independent of the number of ticks.
   assert.deepEqual(env.events, [
     ['button', 1, true],
     ['move', 75, 180],
@@ -120,6 +123,12 @@ test('X11 pointer actions scale DIPs, track held buttons and release on close on
     ['button', 5, false],
     ['button', 4, true],
     ['button', 4, false],
+    ['button', 7, true],
+    ['button', 7, false],
+    ['button', 7, true],
+    ['button', 7, false],
+    ['button', 6, true],
+    ['button', 6, false],
   ])
   driver.button('left', true)
   assert.throws(() => driver.button('right', true), /松开鼠标/)
