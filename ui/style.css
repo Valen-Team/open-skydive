@@ -516,6 +516,10 @@ p {
   animation-delay: -0.45s;
   height: 100%;
 }
+#mic[aria-busy='true'] .wave b {
+  animation-play-state: paused;
+  opacity: 0.45;
+}
 @keyframes wave {
   to {
     transform: scaleY(0.35);

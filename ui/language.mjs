@@ -266,6 +266,7 @@ const translations = {
   执行指令: 'Run command',
   停止当前动作: 'Stop action',
   '正在聆听…': 'Listening…',
+  '正在准备语音…': 'Preparing speech…',
   退出控制: 'Leave desktop',
   换成日落: 'Use sunset',
   换成松林: 'Use forest',

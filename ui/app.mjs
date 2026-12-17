@@ -22,6 +22,7 @@ let caps = {},
   settingsOpen = false
 let acting,
   micOn = false,
+  voiceReady = false,
   compactVoice = false,
   launch,
   desktopFromLaunch = false,
@@ -104,6 +105,8 @@ function refresh() {
   $('submit').hidden = active && !field.value.trim()
   $('submit').disabled = !field.value.trim()
   $('mic').setAttribute('aria-pressed', String(micOn))
+  // The recognizer can take seconds to load. Audio queues meanwhile, so say so.
+  $('mic').setAttribute('aria-busy', String(micOn && !voiceReady))
   $('mic').title = t(micOn ? '断开语音' : '开始说话')
   $('mic').querySelector('i').hidden = micOn
   $('mic').querySelector('.wave').hidden = !micOn
@@ -113,7 +116,9 @@ function refresh() {
   } else if (field.value) $('voiceStage').hidden = true
   field.placeholder = t(
     micOn
-      ? '正在聆听…'
+      ? voiceReady
+        ? '正在聆听…'
+        : '正在准备语音…'
       : active
         ? '输入新的指令以调整…'
         : cfg.desktop && cfg.mode === 'local' && cfg.guide
@@ -508,6 +513,7 @@ function acceptsVoiceHints() {
 function endListening() {
   endMic()
   micOn = false
+  voiceReady = false
   clearVoiceHints()
   $('mic').disabled = false
   refresh()
@@ -531,6 +537,7 @@ async function listen() {
   $('home').disabled = true
   try {
     const inStudio = studio.active
+    voiceReady = false
     const rate = await call('mic', inStudio ? 'studio' : true)
     if (settingsOpen || studio.active !== inStudio) return call('mic', false)
     if (rate && (await openMic(rate))) {
@@ -539,6 +546,7 @@ async function listen() {
         return call('mic', false)
       }
       micOn = true
+      if (inStudio) studio.status(t(voiceReady ? '正在聆听…' : '正在准备语音…'))
       refresh()
     }
   } catch (e) {
@@ -589,6 +597,11 @@ function event(op, data) {
       break
     case 'endMic':
       endListening()
+      break
+    case 'voiceReady':
+      voiceReady = true
+      if (studio.active && micOn) studio.status(t('正在聆听…'))
+      refresh()
       break
     case 'studioTranscript':
       if (studio.active && micOn) {

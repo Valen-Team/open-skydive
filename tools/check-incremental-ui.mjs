@@ -245,6 +245,12 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await previews.count(), 0)
   await $('mic').click()
   await page.waitForSelector('#mic[aria-pressed="true"]')
+  // The mic opens before the recognizer finishes loading. Stay busy until it reports ready.
+  assert.equal(await $('mic').getAttribute('aria-busy'), 'true')
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Preparing speech…' : '正在准备语音…')
+  await emit('voiceReady')
+  assert.equal(await $('mic').getAttribute('aria-busy'), 'false')
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Listening…' : '正在聆听…')
   await emit('transcript', { text: 'click Save', final: false })
   const stages = {
     following: lang === 'en' ? 'Listening for the next step' : '等待后半句',

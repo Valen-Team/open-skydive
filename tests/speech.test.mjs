@@ -91,7 +91,7 @@ test('missing, unfinished or split commands do not count as a speedup', () => {
 })
 
 test('only a dangling repair during speech can defer a continuous endpoint, for a bounded interval', () => {
-  for (const text of ['Click Reports actually', '点击日落，然后点击森林，改为']) {
+  for (const text of ['Click Reports actually', '点击日落，然后点击森林，改为', '点击日落，不对']) {
     assert(pendingRepair(text, 0, 0))
     assert(!pendingRepair(text, 6400, 0))
     assert(!pendingRepair(text, 0, 5))
