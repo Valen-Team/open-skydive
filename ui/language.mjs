@@ -247,6 +247,11 @@ const translations = {
   快速: 'Fast',
   '只标注，不操作': 'Guide only',
   允许普通单击免确认: 'Skip review for ordinary clicks',
+  除付款等极端操作外不再确认: 'Don’t ask again except for payments and similar actions',
+  '任务进行中不再逐项询问。付款、转账、删除、发送和输入凭据仍会停下确认。无法判断风险时也会确认。移动鼠标可随时接管。':
+    'Steps continue without a prompt. Payments, transfers, deletions, sending and credentials still stop for approval, as do actions whose risk cannot be judged. Move the pointer to take over.',
+  '除付款、转账、删除、发送和凭据外，任务中途不再询问确认。':
+    'After this, only payments, transfers, deletions, sending and credentials stop for approval.',
   自定义模型指令: 'Custom model instructions',
   '例如：每次只执行一步，用中文回答': 'Example: work one step at a time.',
   重置记忆: 'Forget history',

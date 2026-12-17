@@ -179,8 +179,27 @@ export function describe(a) {
   )
 }
 
+// A risk vote is a structured stop, separate from a routine OCR or voice label.
+const riskVote = /(?:\bRisk unknown\b|\bRisk \d+%|需确认|风险待确认)/
+// Payment and the same class of irreversible effects. Ordinary words such as
+// 确认, 保存 and 提交 are intentionally absent.
+const extremeText =
+  /支付|付款|转账|汇款|结账|收银台|下单|购买|订阅|充值|提现|银行卡|信用卡|密码|验证码|口令|密钥|凭据|删除|清空|发送|paypal|checkout|\b(?:pay(?:ment|now)?|purchase|password|passcode|credential|secret|delete|erase|subscribe)\b/i
+
+export function extremeAction(a) {
+  if (!a || typeof a !== 'object') return false
+  const review = typeof a.review === 'string' ? a.review : ''
+  if (riskVote.test(review)) return true
+  const parts = [a.label, a[ocrTarget], review.replace(/^(?:OCR|Voice) ·\s*/i, '')]
+  // Typed notes can mention a payment without being one. Scan the reason, not the secret.
+  if (a.name !== 'type' && typeof a.text === 'string') parts.push(a.text)
+  return extremeText.test(parts.filter((part) => typeof part === 'string' && part).join('\n'))
+}
+
 export function needsReview(a, config) {
   if (!config.desktop || visibleOnly.has(a.name)) return false
+  // Delegated control keeps moving. Only a payment-class action stops.
+  if (config.delegate) return extremeAction(a)
   if (a.review) return true
   // The fast-click setting never authorizes keyboard input.
   return (

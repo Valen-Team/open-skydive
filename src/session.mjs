@@ -10,6 +10,7 @@ export function canCountdown(a, config) {
   return (
     config.desktop === true &&
     config.countdown !== false &&
+    !config.delegate &&
     !config.continuous &&
     config.brain !== 'dual' &&
     a.name === 'click' &&
@@ -29,6 +30,7 @@ export const defaults = Object.freeze({
   guide: false,
   fastClicks: false,
   taskReview: false,
+  delegate: false,
   countdown: true,
   verifyGoal: false,
   reviseGoal: false,
@@ -676,7 +678,13 @@ export class Session {
       const shareApproval = groupReview && focus != null && canShareTaskApproval(a)
       // Only consecutive edits with the same known focus can share approval.
       if (!shareApproval || task.approvedFocus !== focus) task.approvedFocus = undefined
-      const review = shareApproval ? task.approvedFocus !== focus : needsReview(a, cfg) || (crossCheck && cfg.desktop)
+      // Delegated control does not stop for a grouped keyboard approval or a
+      // dual-brain click. The independent target check still runs below.
+      const review = cfg.delegate
+        ? needsReview(a, cfg)
+        : shareApproval
+          ? task.approvedFocus !== focus
+          : needsReview(a, cfg) || (crossCheck && cfg.desktop)
       const recheckTarget = review && task.evidence && clicks.has(a.name) && this.host.recheck
       if (task.turn && a.name !== 'wait') {
         if (!cfg.fastDecision || !isInput(a)) await task.turn.check(a)

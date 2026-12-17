@@ -309,6 +309,24 @@ test('a quoted title that mentions an unchanged value is a fresh instruction', a
   assert.equal(session.memory[1].goal, title)
 })
 
+test('delegated control runs ordinary steps and stops only for a payment', async () => {
+  const typed = { name: 'type', text: 'notes' }
+  const pay = { name: 'click', x: 8, y: 8, review: '确认付款' }
+  const { session, actions } = harness(
+    { plan: () => [click, typed, pay] },
+    { desktop: true, mode: 'vision', delegate: true, brain: 'single', countdown: true },
+  )
+  const pending = session.submit('fill the form then pay')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(session.state.phase, 'review')
+  assert.deepEqual(actions, [click, typed])
+  assert.match(session.state.review, /付款/)
+  session.review(session.state.id, false)
+  await pending
+  assert.equal(session.state.phase, 'idle')
+  assert.deepEqual(actions, [click, typed])
+})
+
 test('approval belongs to one action and one request', async () => {
   const { session, actions } = harness({}, { desktop: true })
   const old = session.submit('click 30,40')

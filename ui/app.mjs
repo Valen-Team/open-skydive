@@ -317,6 +317,12 @@ function notice() {
   $('fastClicks').disabled = dual || $('continuous').checked || groupReview
   if ($('fastClicks').disabled) $('fastClicks').checked = false
   $('fastBox').hidden = !desktop || $('guide').checked || $('fastClicks').disabled
+  $('delegateBox').hidden = !desktop || $('guide').checked
+  $('delegateNote').hidden = $('delegateBox').hidden || !$('delegate').checked
+  if (!$('delegateNote').hidden)
+    $('delegateNote').textContent = t(
+      '任务进行中不再逐项询问。付款、转账、删除、发送和输入凭据仍会停下确认。无法判断风险时也会确认。移动鼠标可随时接管。',
+    )
   const parts = []
   if (dual && !$('guide').checked) parts.push(dualDisclosure(mode !== 'valen' && caps.fastDecider))
   if (desktop && $('continuous').checked && !$('guide').checked) parts.push(t('边说边执行，点击需确认。'))
@@ -406,6 +412,8 @@ function notice() {
         ? 'Runs against your local server with no API key required.'
         : '连接本机本地模型服务，无需 API 密钥。',
     )
+  if (!$('delegateBox').hidden && $('delegate').checked)
+    parts.push(t('除付款、转账、删除、发送和凭据外，任务中途不再询问确认。'))
   if (!$('fastBox').hidden && $('fastClicks').checked)
     parts.push(
       en
@@ -467,6 +475,7 @@ function showSettings(desktop = cfg.desktop) {
   $('modelHelp').hidden = !native || cfg.desktop
   $('settings').scrollTop = 0
   $('fastClicks').checked = cfg.fastClicks
+  $('delegate').checked = cfg.delegate === true
   $('taskReview').checked = preferredTaskReview()
   $('verifyGoal').checked = cfg.verifyGoal === true
   $('incremental').checked = cfg.incremental === true && (vision || desktop === cfg.desktop)
@@ -1117,6 +1126,7 @@ $('apply').onclick = async () => {
       guide: $('guide').checked,
       fastClicks: !$('fastBox').hidden && $('fastClicks').checked,
       taskReview: !$('taskReviewBox').hidden && $('taskReview').checked,
+      delegate: !$('delegateBox').hidden && $('delegate').checked,
       continuous,
       prelocate: continuous && canPrelocate() && $('prelocate').checked,
       ...(continuous && { countdown: false }),
@@ -1161,7 +1171,7 @@ function changeScope() {
 }
 $('mode').onchange = changeRoute
 for (const id of ['target', 'localOcr']) $(id).onchange = changeScope
-for (const id of ['brain', 'fastClicks', 'taskReview', 'verifyGoal', 'quick']) $(id).onchange = notice
+for (const id of ['brain', 'fastClicks', 'taskReview', 'delegate', 'verifyGoal', 'quick']) $(id).onchange = notice
 $('instructions').oninput = notice
 $('guide').onchange = () => {
   $('continuous').checked = false

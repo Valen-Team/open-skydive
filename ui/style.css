@@ -802,6 +802,7 @@ input[type='checkbox'] {
   color: #b4362d;
 }
 #voiceNote,
+#delegateNote,
 #incrementalNote {
   font-size: 12px;
   padding-top: 6px;

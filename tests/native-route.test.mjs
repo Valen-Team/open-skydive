@@ -57,6 +57,27 @@ test('Dual cannot bypass review even with early execution disabled or legacy fas
   }
 })
 
+test('delegated desktop control skips ordinary approval and still stops for a payment', () => {
+  const cfg = executionSettings(
+    { ...desktop, delegate: true, brain: 'dual', fastClicks: true, countdown: true, continuous: false },
+    config,
+  )
+  assert.equal(cfg.delegate, true)
+  assert.equal(cfg.brain, 'dual')
+  assert.equal(needsReview(click, cfg), false)
+  assert.equal(needsReview({ name: 'type', text: 'hello' }, cfg), false)
+  assert.equal(needsReview({ name: 'key', key: 'enter' }, cfg), false)
+  assert.equal(needsReview({ ...click, review: '付款' }, cfg), true)
+  assert.equal(needsReview({ ...click, review: 'OCR · Sunset' }, cfg), false)
+  assert.equal(needsReview({ ...click, review: 'Valen · Risk 80%' }, cfg), true)
+  assert.equal(canCountdown(click, cfg), false)
+  const single = executionSettings({ ...desktop, delegate: true, continuous: false, countdown: true }, config)
+  assert.equal(single.countdown, true)
+  assert.equal(canCountdown(click, single), false)
+  assert.equal(executionSettings({ ...desktop, delegate: true, guide: true }, config).delegate, false)
+  assert.equal(executionSettings({ mode: 'local', delegate: true }, config).delegate, false)
+})
+
 test('task approval is available alongside continuous speech settings for typed Single requests', () => {
   assert.equal(executionSettings(desktop, config).taskReview, false)
   const cfg = executionSettings({ ...desktop, taskReview: true }, config)
