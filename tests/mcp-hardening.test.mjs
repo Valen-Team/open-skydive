@@ -639,7 +639,9 @@ test('skydive_verify validates expected, context, include_ocr, ocr_lang and mode
     [{ expected: '' }, /expected must be a non-empty string/],
     [{ expected: '   ' }, /expected must be a non-empty string/],
     [{ expected: 42 }, /expected must be a non-empty string/],
+    [{ expected: 'a'.repeat(2001), include_ocr: true }, /expected.*2000/],
     [{ expected: 'Saved', context: 123 }, /context must be a string/],
+    [{ expected: 'Saved', context: '字'.repeat(2001), include_ocr: true }, /context.*2000/],
     [{ expected: 'Saved', include_ocr: 'true' }, /include_ocr must be a boolean/],
     [{ expected: 'Saved', model: '' }, /model must be a non-empty string/],
     [{ expected: 'Saved', model: 99 }, /model must be a non-empty string/],
@@ -653,4 +655,27 @@ test('skydive_verify validates expected, context, include_ocr, ocr_lang and mode
     assert.match(reply.result.content[0].text, pattern)
   }
   assert.deepEqual(calls, [])
+})
+
+test('skydive_verify advertises and forwards 2000 Unicode characters per field without truncation', async () => {
+  const expected = 'a'.repeat(1998) + '✅📋'
+  const context = '行'.repeat(1998) + '📋末'
+  let evidence
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => SAMPLE_IMG,
+    valen: {
+      async ask({ text }) {
+        evidence = JSON.parse(text)
+        return { answers: [] }
+      },
+    },
+  })
+  const reply = await callTool(server, 1, 'skydive_verify', { expected, context })
+  assert.deepEqual(evidence, { expected, context })
+  assert.equal(JSON.parse(reply.result.content[0].text).expected, expected)
+  const list = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  const { properties } = list.result.tools.find((tool) => tool.name === 'skydive_verify').inputSchema
+  assert.equal(properties.expected.maxLength, 2000)
+  assert.equal(properties.context.maxLength, 2000)
 })

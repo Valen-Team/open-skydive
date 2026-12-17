@@ -19,6 +19,7 @@ import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } fro
 const exec = promisify(execFile)
 const PROTOCOL = '2024-11-05'
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_VERIFY_CHARS = 2000
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -283,16 +284,21 @@ export const TOOLS = [
   {
     name: 'skydive_verify',
     description:
-      'Verify whether an expected UI outcome is visibly satisfied on the current screen (or supplied image) without performing any desktop action. Returns verified, failed, or uncertain with a short explanation.',
+      'Send the current screen or supplied image, expected outcome, optional context and any requested OCR evidence to the configured Valen endpoint for a read-only check. Returns verified, failed, or uncertain with a short explanation.',
     inputSchema: {
       type: 'object',
       required: ['expected'],
       properties: {
         expected: {
           type: 'string',
+          maxLength: MAX_VERIFY_CHARS,
           description: 'Expected visible outcome to check (e.g. "Active filter is selected and only Active rows are shown").',
         },
-        context: { type: 'string', description: 'Optional extra context about the expected state or page.' },
+        context: {
+          type: 'string',
+          maxLength: MAX_VERIFY_CHARS,
+          description: 'Optional extra context about the expected state or page.',
+        },
         include_ocr: { type: 'boolean', description: 'Run local Tesseract OCR and include extracted labels as evidence.' },
         ocr_lang: { type: 'string', description: 'Tesseract language code (e.g. eng or eng+chi_sim).' },
         model: { type: 'string', description: 'Valen-Decision model ID (default: valen-2b).' },
@@ -674,20 +680,28 @@ export function createMcpServer({
       if (args.context !== undefined && typeof args.context !== 'string') {
         throw Error('context must be a string')
       }
+      // Match JSON Schema maxLength, which counts Unicode code points.
+      for (const field of ['expected', 'context']) {
+        let count = 0
+        for (const _ of args[field] ?? '') {
+          if (++count > MAX_VERIFY_CHARS) throw Error(`${field} must be at most ${MAX_VERIFY_CHARS} characters`)
+        }
+      }
+      const expected = args.expected.trim()
+      const context = args.context?.trim()
       if (args.model !== undefined && (typeof args.model !== 'string' || !args.model.trim())) {
         throw Error('model must be a non-empty string')
       }
       const ocrLang = args.include_ocr
         ? validateOcrLang(args.ocr_lang ?? (env?.SKYDIVE_OCR_LANG || 'eng'))
         : undefined
-      const expected = args.expected.trim().slice(0, 2000)
       const dataUrl = await getImage(args, signal)
       signal.throwIfAborted()
       const ocrLabels = args.include_ocr ? await ocr.scan(dataUrl, signal, ocrLang) : undefined
       signal.throwIfAborted()
       const evidence = {
         expected,
-        ...(args.context?.trim() && { context: args.context.trim().slice(0, 2000) }),
+        ...(context && { context }),
         ...(ocrLabels && {
           ocr: ocrLabels.slice(0, 80).map((b) => ({ text: b.text, x: b.x, y: b.y })),
         }),
