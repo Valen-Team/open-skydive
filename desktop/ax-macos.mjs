@@ -836,7 +836,7 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
                     role,
                     rawRole,
                     name,
-                    context: nextContext && nextContext !== name ? nextContext : '',
+                    context: context && context !== name ? context : '',
                     rawRect: rect,
                     norm: normalizeRect(rect, area),
                     states: readStates(api, ref, role, enabled, budget.apply),

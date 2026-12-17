@@ -1474,3 +1474,110 @@ test('collector warmup preloads worker once, applies cold-start grace only to un
   assert.equal(backendCreations, 1)
   port.emit('message', { type: 'close' })
 })
+
+test('titled AXRow and AXOutlineRow keep parent container context instead of self-context for hitTest', () => {
+  const area = { x: 0, y: 0, width: 800, height: 600 }
+  const windows = [{ id: 601, pid: 5000, layer: 0, alpha: 1, rect: area }]
+  const longTitle = 'Quarterly Planning Meeting Notes - Review Draft'
+  const longOutlineTitle = 'Architecture Proposal Discussion Thread - Final Version'
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { cgWinId: 601, AXRole: 'AXWindow', rect: area, children: ['pinnedList', 'standaloneOutline'] }],
+    [
+      'pinnedList',
+      { parent: 'win1', window: 'win1', AXRole: 'AXList', AXTitle: 'Pinned', rect: { x: 20, y: 20, width: 320, height: 200 }, children: ['rowLong'] },
+    ],
+    [
+      'rowLong',
+      { parent: 'pinnedList', window: 'win1', AXRole: 'AXRow', AXTitle: longTitle, AXEnabled: true, rect: { x: 30, y: 80, width: 280, height: 28 } },
+    ],
+    [
+      'standaloneOutline',
+      { parent: 'win1', window: 'win1', AXRole: 'AXOutlineRow', AXTitle: longOutlineTitle, AXEnabled: true, rect: { x: 30, y: 400, width: 280, height: 28 } },
+    ],
+  ])
+  const hitMap = new Map([
+    ['100,94', 'rowLong'],
+    ['100,414', 'standaloneOutline'],
+  ])
+  const api = makeFakeApi({ pid: 5000, windows, nodes, hitMap })
+  const reader = createMacAxReader(api)
+
+  const snap = reader.snapshot({ pid: 5000, area })
+  assert.equal(snap.ok, true)
+
+  const bindings = Object.values(snap.observation.bindings)
+  const longBind = bindings.find((b) => b.name === longTitle)
+  const outlineBind = bindings.find((b) => b.name === longOutlineTitle)
+
+  assert.equal(longBind?.context, 'Pinned')
+  assert.equal(outlineBind?.context, '')
+
+  assert.equal(reader.hitTest({ binding: longBind, point: { x: 100, y: 94 }, area }).ok, true)
+  assert.equal(reader.hitTest({ binding: outlineBind, point: { x: 100, y: 414 }, area }).ok, true)
+
+  // Changing the parent list title must invalidate the row's hitTest binding.
+  nodes.get('pinnedList').AXTitle = 'Archive'
+  const moved = reader.hitTest({ binding: longBind, point: { x: 100, y: 94 }, area })
+  assert.equal(moved.ok, false)
+  assert.equal(moved.reason, 'context_mismatch')
+  assert.equal(api.activeRefs, 0)
+})
+
+test('same-titled AXRow items in distinct containers stay disambiguated while still scoping child controls', () => {
+  const area = { x: 0, y: 0, width: 800, height: 600 }
+  const windows = [{ id: 602, pid: 5000, layer: 0, alpha: 1, rect: area }]
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { cgWinId: 602, AXRole: 'AXWindow', rect: area, children: ['pinnedList', 'channelList'] }],
+    [
+      'pinnedList',
+      { parent: 'win1', window: 'win1', AXRole: 'AXList', AXTitle: 'Pinned', rect: { x: 20, y: 20, width: 320, height: 120 }, children: ['rowPinned'] },
+    ],
+    [
+      'rowPinned',
+      { parent: 'pinnedList', window: 'win1', AXRole: 'AXRow', AXTitle: 'General', AXEnabled: true, rect: { x: 30, y: 40, width: 280, height: 28 }, children: ['btnDelete'] },
+    ],
+    [
+      'btnDelete',
+      { parent: 'rowPinned', window: 'win1', AXRole: 'AXButton', AXTitle: 'Delete', AXEnabled: true, rect: { x: 250, y: 44, width: 50, height: 20 } },
+    ],
+    [
+      'channelList',
+      { parent: 'win1', window: 'win1', AXRole: 'AXList', AXTitle: 'Channels', rect: { x: 20, y: 180, width: 320, height: 120 }, children: ['rowChannel'] },
+    ],
+    [
+      'rowChannel',
+      { parent: 'channelList', window: 'win1', AXRole: 'AXRow', AXTitle: 'General', AXEnabled: true, rect: { x: 30, y: 200, width: 280, height: 28 } },
+    ],
+  ])
+  const hitMap = new Map([
+    ['100,54', 'rowPinned'],
+    ['275,54', 'btnDelete'],
+    ['100,214', 'rowChannel'],
+  ])
+  const api = makeFakeApi({ pid: 5000, windows, nodes, hitMap })
+  const reader = createMacAxReader(api)
+
+  const snap = reader.snapshot({ pid: 5000, area })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.stats.skippedAmbiguous, 0)
+
+  const generalRows = snap.observation.candidates.filter((c) => c.role === 'listitem' && c.name === 'General')
+  assert.equal(generalRows.length, 2)
+  assert.deepEqual(
+    generalRows.map((c) => c.context),
+    ['Pinned', 'Channels'],
+  )
+
+  const bindings = Object.values(snap.observation.bindings)
+  const pinnedBind = bindings.find((b) => b.name === 'General' && b.context === 'Pinned')
+  const channelBind = bindings.find((b) => b.name === 'General' && b.context === 'Channels')
+  const deleteBind = bindings.find((b) => b.name === 'Delete')
+
+  assert.equal(deleteBind?.context, 'General')
+  assert.equal(reader.hitTest({ binding: pinnedBind, point: { x: 100, y: 54 }, area }).ok, true)
+  assert.equal(reader.hitTest({ binding: channelBind, point: { x: 100, y: 214 }, area }).ok, true)
+  assert.equal(reader.hitTest({ binding: deleteBind, point: { x: 275, y: 54 }, area }).ok, true)
+  assert.equal(api.activeRefs, 0)
+})
