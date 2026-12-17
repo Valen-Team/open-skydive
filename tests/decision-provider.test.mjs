@@ -370,4 +370,26 @@ test('configureExecution validates decider guards against active config rather t
   )
   assert.equal(plannerSettings.brain, 'dual')
   assert.equal(plannerSettings.fastDecision, false)
+
+  // configureExecution forwards runtime gates so SKYDIVE_AX_TREE=0 and non-macOS always disable axTree.
+  const axEnabled = configureExecution(
+    { desktop: true, mode: 'vision', modelSlot: 'deepseek', brain: 'single', axTree: true, incremental: true, continuous: true, prelocate: true },
+    plannerConfig,
+    buildDeciders(plannerConfig),
+    true,
+    { platform: 'darwin', env: {} },
+  )
+  assert.equal(axEnabled.axTree, true)
+  assert.equal(axEnabled.incremental, false)
+  assert.equal(axEnabled.continuous, false)
+  assert.equal(axEnabled.prelocate, false)
+
+  const axBlocked = configureExecution(
+    { desktop: true, mode: 'vision', modelSlot: 'deepseek', brain: 'single', axTree: true },
+    plannerConfig,
+    buildDeciders(plannerConfig),
+    true,
+    { platform: 'darwin', env: { SKYDIVE_AX_TREE: '0' } },
+  )
+  assert.equal(axBlocked.axTree, false)
 })

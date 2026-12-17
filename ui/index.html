@@ -75,6 +75,7 @@
         <span id="launchVoiceState" role="status"></span>
       </div>
       <label id="launchPrelocateRow" class="launchCheck"><input type="checkbox" id="launchPrelocate" autocomplete="off">开麦时先发一张主屏截图给 DeepSeek，提前定位控件</label>
+      <label id="launchAxRow" class="launchCheck" hidden><input type="checkbox" id="launchAx" autocomplete="off">同时共享当前窗口可见控件信息（辅助功能）</label>
       <p id="launchDisclosure"></p>
       <p id="launchError" role="alert" hidden></p>
       <button id="launchStart" class="solid" aria-describedby="launchDisclosure"><i data-icon="display"></i>允许截图并开启桌面控制</button>
@@ -139,6 +140,10 @@
         </select></div>
       <div class="setting" id="brainBox" hidden><label for="brain">执行模式</label>
         <select id="brain"><option value="single">单脑</option><option value="dual">双脑</option></select>
+      </div>
+      <div id="axBox" hidden>
+        <label class="setting" for="axTree">共享可见控件信息（辅助功能）<input type="checkbox" id="axTree" autocomplete="off" aria-describedby="axNote"></label>
+        <p id="axNote"></p>
       </div>
       <details id="modelHelp" hidden>
         <summary>模型连接<span id="modelStatus"></span></summary>

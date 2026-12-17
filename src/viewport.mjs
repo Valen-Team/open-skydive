@@ -45,3 +45,36 @@ export function frameLayout({ display, region, panel }, videoWidth, videoHeight)
   ]
   return { source: [x, y, w, h], width, height, mask }
 }
+
+// Conservatively map a painted output pixel mask back to screen logical DIPs so
+// AX filtering never reads or exports controls whose pixels were painted over.
+export function maskScreenRect({ display, region, panel }, videoWidth, videoHeight, layout) {
+  const {
+    source: [x, y, w, h],
+    width,
+    height,
+    mask,
+  } = layout ?? frameLayout({ display, region, panel }, videoWidth, videoHeight)
+  const left = Math.max(0, mask[0])
+  const top = Math.max(0, mask[1])
+  const right = Math.min(width, mask[0] + mask[2])
+  const bottom = Math.min(height, mask[1] + mask[3])
+  if (right <= left || bottom <= top) return null
+  const sx = videoWidth / display.width
+  const sy = videoHeight / display.height
+  const scale = Math.min(1440 / w, 960 / h, 1)
+  const srcLeft = Math.min(left / scale, (left * w) / width)
+  const srcTop = Math.min(top / scale, (top * h) / height)
+  const srcRight = Math.max(right / scale, (right * w) / width)
+  const srcBottom = Math.max(bottom / scale, (bottom * h) / height)
+  const dipLeft = Math.floor(display.x + (x + srcLeft) / sx)
+  const dipTop = Math.floor(display.y + (y + srcTop) / sy)
+  const dipRight = Math.ceil(display.x + (x + srcRight) / sx)
+  const dipBottom = Math.ceil(display.y + (y + srcBottom) / sy)
+  return {
+    x: dipLeft,
+    y: dipTop,
+    width: Math.max(0, dipRight - dipLeft),
+    height: Math.max(0, dipBottom - dipTop),
+  }
+}

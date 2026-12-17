@@ -326,13 +326,16 @@ export async function requestPlan(task, signal, send, { protocol, resolveTag, pr
     !task.reviewing &&
     !buffered &&
     (!!resolveTag || (!task.unit && !task.landmarks))
+  let emitted = 0
   const notify = (candidate, index) => {
     if (task.config.guide && !visibleOnly.has(candidate.name)) invalid()
     prepare?.(candidate)
+    emitted++
     task.onStreamAction(candidate, index)
   }
   const request = async (stream) => {
     signal.throwIfAborted()
+    if (axContext && (!axContext.active || axContext.consumed)) throw Error('无障碍观测已失效')
     let record = task.activity?.request?.()
     const finish = (usage) => {
       record?.(usage)
@@ -340,7 +343,7 @@ export async function requestPlan(task, signal, send, { protocol, resolveTag, pr
     }
     try {
       const res = await send(stream ? { stream: true } : {})
-      if (stream && !res.ok && (await rejectsStream(res, signal))) {
+      if (stream && !emitted && !res.ok && (await rejectsStream(res, signal))) {
         finish()
         return await request(false)
       }

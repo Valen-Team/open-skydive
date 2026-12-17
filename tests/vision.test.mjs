@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
-import { infer } from '../desktop/vision.mjs'
+import { infer, requestText } from '../desktop/vision.mjs'
+import { createAxContext, isAxClick, resolveAxBinding } from '../src/actions.mjs'
 import { defaults } from '../src/session.mjs'
 
 const task = { goal: 'show me', config: defaults, history: [], memory: [], rounds: 1 }
@@ -106,5 +107,90 @@ test('only plain or four-digit DeepSeek Flash IDs route both model slots to OCR'
     const pair = loadConfig('/missing', { SKYDIVE_ALTERNATE_MODEL: model })
     assert.equal(selectModel(primary).textOnly, textOnly, 'primary ' + model)
     assert.equal(selectModel(pair, 'alternate').textOnly, textOnly, 'alternate ' + model)
+  }
+})
+
+test('Responses primary and alternate project only safe uiControls, keep private fields local, and omit AX on canvas/reviewer/empty', async () => {
+  const ALLOW_ONCE = 'ALLOW_ONCE_LABEL_111'
+  const PRIVATE_OBS = 'PRIVATE_OBS_901'
+  const PRIVATE_WIN = 'pid:42:win:PRIVATE_WIN_902'
+  const PRIVATE_NATIVE = 'PRIVATE_NATIVE_903'
+  const PRIVATE_UNDISPLAYED = 'PRIVATE_UNDISPLAYED_904'
+  const obs = {
+    observationId: PRIVATE_OBS,
+    windowId: PRIVATE_WIN,
+    scope: { area: { x: 100, y: 50, width: 1000, height: 500 } },
+    candidates: [
+      { id: 'c1', role: 'button', name: ALLOW_ONCE, context: 'Profile', x: 200, y: 300, width: 80, height: 30, disabled: false, focused: true },
+      { id: 'c2', role: 'button', name: PRIVATE_UNDISPLAYED, x: 400, y: 300, width: 80, height: 30, disabled: true },
+    ],
+    bindings: {
+      c1: { id: 'c1', windowId: PRIVATE_WIN, pid: 42, nativeId: PRIVATE_NATIVE, rawRect: { x: 260, y: 185, width: 80, height: 30 } },
+      c2: { id: 'c2', windowId: PRIVATE_WIN, pid: 42, nativeId: 'disabled-id', rawRect: { x: 460, y: 185, width: 80, height: 30 } },
+    },
+    protectedRects: [{ rawRect: { x: 10, y: 10, width: 50, height: 20 } }],
+  }
+  const axContext = createAxContext(obs)
+  const pairCfg = loadConfig('/missing', {
+    OPENAI_API_KEY: 'key-oa',
+    SKYDIVE_MODEL: 'gpt-6.1-terra',
+    SKYDIVE_ALTERNATE_MODEL: 'gpt-6-luna',
+  })
+
+  for (const slot of ['primary', 'alternate']) {
+    let sentBody
+    const actions = await infer(
+      selectModel(pairCfg, slot),
+      { ...task, config: { ...defaults, desktop: true, axTree: true }, axContext },
+      'data:image/jpeg;base64,AAAA',
+      new AbortController().signal,
+      async (_url, options) => {
+        sentBody = JSON.parse(options.body)
+        const text = JSON.stringify({ actions: [{ name: 'click', target: 'c1' }] })
+        return Response.json({
+          status: 'completed',
+          output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+        })
+      },
+    )
+    assert.equal(isAxClick(actions[0]), true, slot)
+    assert.equal(resolveAxBinding(actions[0], axContext)?.id, 'c1', slot)
+    // System instructions include AX rules, never candidate names.
+    assert.match(sentBody.instructions, /uiControls/, slot)
+    assert.doesNotMatch(sentBody.instructions, new RegExp(ALLOW_ONCE), slot)
+    // User payload carries safe uiControls + screenshot, zero private fields.
+    const userText = sentBody.input[0].content[0].text
+    const parsed = JSON.parse(userText)
+    assert.equal(parsed.uiControls.length, 1)
+    assert.deepEqual(parsed.uiControls[0], {
+      id: 'c1',
+      role: 'button',
+      name: ALLOW_ONCE,
+      context: 'Profile',
+      x: 200,
+      y: 300,
+      width: 80,
+      height: 30,
+      disabled: false,
+      focused: true,
+    })
+    assert.equal(sentBody.input[0].content[1].image_url, 'data:image/jpeg;base64,AAAA')
+    const fullSerialized = JSON.stringify(sentBody)
+    assert.doesNotMatch(
+      fullSerialized,
+      new RegExp(`${PRIVATE_OBS}|${PRIVATE_WIN}|${PRIVATE_NATIVE}|${PRIVATE_UNDISPLAYED}|protectedRects|rawRect`),
+    )
+  }
+
+  // Canvas controls, reviewer mode, and empty-candidate observations omit uiControls and AX prompt.
+  const emptyCtx = createAxContext({ ...obs, candidates: [], bindings: {} })
+  for (const variant of [
+    { ...task, controls: { dusk: { x: 100, y: 100 } }, axContext },
+    { ...task, reviewing: true, axContext },
+    { ...task, axContext: emptyCtx },
+    { ...task },
+  ]) {
+    const req = JSON.parse(requestText(variant))
+    assert.equal(req.uiControls, undefined)
   }
 })

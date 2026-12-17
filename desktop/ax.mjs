@@ -1,7 +1,156 @@
 import { Worker } from 'node:worker_threads'
+import { isAxClick } from '../src/actions.mjs'
+import { compareEvidence } from './capture.mjs'
+import { AX_VISION_SLOTS } from './native-route.mjs'
 
 const DEFAULT_BUDGET_MS = 150
 const CLOSE_GRACE_MS = 300
+
+function sameRect(a, b) {
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+export function isEligibleAxPlan(task, provider) {
+  const cfg = task?.config
+  return Boolean(
+    cfg?.desktop &&
+      cfg.axTree === true &&
+      cfg.mode === 'vision' &&
+      cfg.brain === 'single' &&
+      !cfg.continuous &&
+      !cfg.incremental &&
+      !cfg.prelocate &&
+      !cfg.localOcr &&
+      !task.flow &&
+      !task.reviewing &&
+      !task.landmarks &&
+      AX_VISION_SLOTS.has(cfg.modelSlot) &&
+      !provider?.textOnly,
+  )
+}
+
+// Acquire a fresh screenshot and matching AX snapshot in the same observation.
+// Any change to focus, display, viewport or panel bounds drops the AX tree.
+export async function captureDesktopSample({
+  task,
+  provider,
+  signal,
+  compact,
+  recentImage,
+  captureWithMeta,
+  focusToken,
+  getPanelBounds,
+  getArea,
+  getDisplay,
+  assertDisplay,
+  getAxCollector,
+  excludePid = process.pid,
+  budgetMs = DEFAULT_BUDGET_MS,
+}) {
+  if (!isEligibleAxPlan(task, provider)) {
+    return recentImage(signal, compact)
+  }
+  const startPid = focusToken()
+  const startArea = { ...getArea() }
+  const startPanel = { ...getPanelBounds() }
+  const cap = await captureWithMeta(signal, compact)
+  signal.throwIfAborted()
+  assertDisplay()
+  const invalidScope = () =>
+    cap.panelMoved ||
+    focusToken() !== startPid ||
+    !sameRect(getArea(), startArea) ||
+    !sameRect(getPanelBounds(), startPanel)
+  if (invalidScope() || !Number.isInteger(startPid) || startPid <= 0 || startPid === excludePid) {
+    return { frame: cap.frame, observation: null }
+  }
+  const collector = getAxCollector()
+  if (!collector) return { frame: cap.frame, observation: null }
+  const axRes = await collector.snapshot(
+    {
+      pid: startPid,
+      area: cap.area,
+      panels: cap.rawPanels,
+      maskRects: cap.maskRects,
+      display: getDisplay(),
+      excludePid,
+      budgetMs,
+    },
+    signal,
+  )
+  signal.throwIfAborted()
+  assertDisplay()
+  if (invalidScope() || !axRes?.ok || !axRes.observation) {
+    return { frame: cap.frame, observation: null }
+  }
+  return { frame: cap.frame, observation: axRes.observation }
+}
+
+// Shared post-click evidence + frame-bound AX registration used by desktop/main.mjs
+// and tested directly for clock-only, delayed local repaint, and cross-page navigation.
+export async function observeDesktopFrame({
+  task,
+  signal,
+  compact,
+  hasControl,
+  captureSample,
+  digest,
+  describeFrame,
+  allowListUpdate = false,
+  earlyCheckWait = false,
+  fallbackCheck = null,
+  canRecordAx = () => true,
+  compare = compareEvidence,
+  now = () => performance.now(),
+}) {
+  const previous = task.history.at(-1)
+  const axPrevious = isAxClick(previous)
+  const checking = Boolean(
+    task.priorEvidence &&
+      previous?.name === 'click' &&
+      !task.config.localOcr &&
+      (task.flow || task.config.brain === 'dual' || axPrevious),
+  )
+  let evidence
+  let relevant = !checking
+  const unwrap = (sample) => (typeof sample === 'string' ? sample : sample.frame)
+  const sample = await task.observeAfterInput(
+    async () => {
+      evidence = undefined
+      relevant = !checking
+      task.targetUpdated = false
+      return captureSample()
+    },
+    (s) => digest(unwrap(s)),
+    (s) => {
+      if (!checking) return true
+      const frame = unwrap(s)
+      evidence = describeFrame(frame)
+      const change = compare(task.priorEvidence, evidence, previous, { allowListUpdate })
+      relevant = change.relevant
+      task.targetUpdated = change.target
+      if (earlyCheckWait && now() - task.inputAt < 100) return false
+      return relevant
+    },
+  )
+  const frame = unwrap(sample)
+  const observation = typeof sample === 'string' ? null : sample.observation ?? null
+  if (checking && !relevant) {
+    if (!fallbackCheck || !fallbackCheck(evidence, previous)) {
+      throw Error('未能确认目标变化，请检查屏幕')
+    }
+  }
+  if (hasControl && !task.config.guide) {
+    const next = evidence || describeFrame(frame)
+    if (!next) throw Error('屏幕帧已过期，请重新下令')
+    task.recordEvidence(next)
+    task.observedEvidence = next
+  }
+  if (observation && canRecordAx() && !signal.aborted) {
+    task.recordObservation(observation)
+  }
+  return frame
+}
 
 function roundMs(n) {
   return Math.round(n * 100) / 100

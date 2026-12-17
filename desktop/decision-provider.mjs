@@ -64,9 +64,9 @@ export function buildDeciders(config, { base = config, development, send = fetch
   return { goalVerifier, fastProvider, fastDecider, fastGoalVerifier, policy }
 }
 
-export function configureExecution(options, config, deciders, packaged = true) {
+export function configureExecution(options, config, deciders, packaged = true, runtime) {
   const { goalDecider, dualDecider, valenEnabled } = deciders.policy
-  const settings = executionSettings(options, config, !!deciders.goalVerifier, !!deciders.fastDecider)
+  const settings = executionSettings(options, config, !!deciders.goalVerifier, !!deciders.fastDecider, runtime)
   if (packaged && ((settings.brain === 'dual' && ['proxy', 'jev-proxy'].includes(dualDecider)) ||
       (options.verifyGoal && goalDecider === 'jev-proxy')))
     throw Error('安装版不支持内部决策代理。使用 Jev 请选择 jev 并设置 TYPESAFE_API_KEY')

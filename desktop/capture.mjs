@@ -1,4 +1,4 @@
-import { frameLayout } from '../src/viewport.mjs'
+import { frameLayout, maskScreenRect, viewport } from '../src/viewport.mjs'
 
 // Evidence belongs to one local comparison. Keep its quantized thumbnail out
 // of enumerable task data, provider prompts, logs and saved activity reports.
@@ -260,12 +260,16 @@ function selectDisplaySource(sources, display, getDisplays) {
   return remaining.size === 0 ? unidentified[0] : null
 }
 
+function sameBounds(a, b) {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
 // One-shot capture keeps the pointer out of the OCR input on X11. Only the
 // primary display can be selected, even if an OS changes the source order.
-export async function snapshot(platform, control, panel, region, signal, compact = false) {
+export async function snapshotWithMeta(platform, control, panel, region, signal, compact = false) {
   const { desktopCapturer, nativeImage, screen } = platform
   const display = control.display
-  const startBounds = panel.getBounds()
+  const startBounds = { ...panel.getBounds() }
   const sources = await desktopCapturer.getSources({
     types: ['screen'],
     thumbnailSize: captureThumbnailSize(display),
@@ -279,12 +283,13 @@ export async function snapshot(platform, control, panel, region, signal, compact
   const size = frame.getSize()
   const layout = (bounds) =>
     frameLayout({ display: display.bounds, region, panel: bounds }, size.width, size.height)
+  const firstLayout = layout(startBounds)
   const {
     source: [x, y, w, h],
     width,
     height,
     mask,
-  } = layout(startBounds)
+  } = firstLayout
   let cropped =
     !region && !x && !y && w === size.width && h === size.height && frame.toBitmap
       ? frame
@@ -293,7 +298,9 @@ export async function snapshot(platform, control, panel, region, signal, compact
   const pixels = cropped.toBitmap({ scaleFactor: 1 })
   if (pixels.length !== width * height * 4) throw Error('无效的屏幕尺寸')
   const fill = Buffer.from([239, 233, 228, 255])
-  const last = layout(panel.getBounds()).mask
+  const endBounds = { ...panel.getBounds() }
+  const lastLayout = layout(endBounds)
+  const last = lastLayout.mask
   const masks = last.every((v, i) => v === mask[i]) ? [mask] : [mask, last]
   for (const [left, top, mw, mh] of masks) {
     const start = Math.max(0, left),
@@ -304,5 +311,35 @@ export async function snapshot(platform, control, panel, region, signal, compact
     }
   }
   const scoped = nativeImage.createFromBitmap(pixels, { width, height })
-  return 'data:image/jpeg;base64,' + scoped.toJPEG(compact ? 78 : 90).toString('base64')
+  const dataUrl = 'data:image/jpeg;base64,' + scoped.toJPEG(compact ? 78 : 90).toString('base64')
+  const maskRects = []
+  const firstMaskRect = maskScreenRect(
+    { display: display.bounds, region, panel: startBounds },
+    size.width,
+    size.height,
+    firstLayout,
+  )
+  if (firstMaskRect) maskRects.push(firstMaskRect)
+  if (!sameBounds(startBounds, endBounds)) {
+    const lastMaskRect = maskScreenRect(
+      { display: display.bounds, region, panel: endBounds },
+      size.width,
+      size.height,
+      lastLayout,
+    )
+    if (lastMaskRect) maskRects.push(lastMaskRect)
+  }
+  const rawPanels = sameBounds(startBounds, endBounds) ? [endBounds] : [startBounds, endBounds]
+  return {
+    frame: dataUrl,
+    area: viewport(display.bounds, region),
+    rawPanels,
+    maskRects,
+    panelMoved: !sameBounds(startBounds, endBounds),
+  }
+}
+
+export async function snapshot(platform, control, panel, region, signal, compact = false) {
+  const { frame } = await snapshotWithMeta(platform, control, panel, region, signal, compact)
+  return frame
 }

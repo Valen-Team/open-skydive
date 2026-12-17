@@ -50,6 +50,7 @@ export const defaults = Object.freeze({
   incremental: false,
   quick: true,
   localOcr: false,
+  axTree: false,
   region: null,
 })
 
@@ -190,6 +191,28 @@ function batchSignature(task) {
   return signature
 }
 
+function scrubAxText(text, task) {
+  if (typeof text !== 'string' || !text || !task?.axLabels?.size) return text
+  const goalText = typeof task.goal === 'string' ? task.goal : JSON.stringify(task.goal ?? '')
+  let out = text
+  for (const label of [...task.axLabels].sort((a, b) => b.length - a.length)) {
+    if (label.length >= 2 && !goalText.includes(label) && out.includes(label)) {
+      out = out.replaceAll(label, '[control]')
+    }
+  }
+  return out
+}
+
+function scrubAxAction(a, task) {
+  if (!task?.axLabels?.size) return a
+  if (isAxClick(a) && a.review) delete a.review
+  else if (a.review) a.review = scrubAxText(a.review, task)
+  if (a.expectedEffect) a.expectedEffect = scrubAxText(a.expectedEffect, task)
+  if (a.label) a.label = scrubAxText(a.label, task)
+  if (a.name === 'done' && a.text) a.text = scrubAxText(a.text, task)
+  return a
+}
+
 // One local digest per observation. Neither the digest nor a previous frame
 // is serialized into the provider request, activity report or chat history.
 async function modelPlan(host, task, config, memory, signal, inputHeld) {
@@ -250,6 +273,8 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
         discardObservation()
         const ctx = createAxContext(observation)
         task.axContext = ctx
+        if (!task.axLabels) task.axLabels = new Set()
+        for (const label of ctx.exposedLabels()) task.axLabels.add(label)
         if (turn) turn.axContext = ctx
         return ctx
       },
@@ -578,7 +603,7 @@ export class Session {
     this.memory.push({
       goal: modelGoal(task.goal, task.revisions),
       actions: task.history.slice(-5).map(describe),
-      result,
+      result: scrubAxText(result, task),
     })
     if (this.memory.length > 4) this.memory.shift()
   }
@@ -616,7 +641,7 @@ export class Session {
           error = Error('界面持续变化，请等画面稳定后重试')
         }
         this.interrupt()
-        this.update('error', error.message || '操作中断')
+        this.update('error', scrubAxText(error.message || '操作中断', task))
         this.task = null
         return
       }
@@ -674,7 +699,7 @@ export class Session {
       }
       const signal = task.turn?.signal ?? parent
       signal.throwIfAborted()
-      let a = task.pending[0]
+      let a = scrubAxAction(task.pending[0], task)
       if (a.name === 'locate') {
         if (!cfg.desktop || !cfg.localOcr) throw Error('请在设置中启用本地文字定位')
         this.update('thinking', a.label)
@@ -693,8 +718,9 @@ export class Session {
         task.turn?.abort()
         if (task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll')
           this.scroll = { direction: Math.sign(task.history[0].dy), time: performance.now() }
-        this.remember(task, a.text)
-        this.update('done', a.text)
+        const cleanDone = scrubAxText(a.text, task)
+        this.remember(task, cleanDone)
+        this.update('done', cleanDone)
         parent.throwIfAborted()
         this.controller = this.task = null
         return

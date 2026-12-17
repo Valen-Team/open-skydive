@@ -1205,3 +1205,181 @@ test('2A-2: hitTest re-verifies AXFocusedWindow and occlusion before returning s
     assert.equal(api.activeRefs, 0)
   }
 })
+
+test('3A-1: snapshot rejects mid-traversal same-PID window switch, window move, new occlusion, and unreadable focus with zero CF leaks', () => {
+  const area = { x: 0, y: 0, width: 1000, height: 600 }
+  const S_OLD = 'OLD_WIN_SENTINEL_101'
+
+  function runCase(onTitleRead) {
+    const state = { focused: 'win101', focusReads: 0, focusErr: null }
+    const windows = [
+      { id: 101, pid: 5000, layer: 0, alpha: 1, rect: { x: 20, y: 20, width: 420, height: 360 } },
+      { id: 102, pid: 5000, layer: 0, alpha: 1, rect: { x: 480, y: 20, width: 420, height: 360 } },
+    ]
+    const nodes = new Map([
+      ['app', { AXRole: 'AXApplication', mainWindow: 'win101' }],
+      [
+        'win101',
+        { cgWinId: 101, AXRole: 'AXWindow', rect: { x: 20, y: 20, width: 420, height: 360 }, children: ['btn101'] },
+      ],
+      [
+        'win102',
+        { cgWinId: 102, AXRole: 'AXWindow', rect: { x: 480, y: 20, width: 420, height: 360 }, children: [] },
+      ],
+      [
+        'btn101',
+        {
+          parent: 'win101',
+          window: 'win101',
+          AXRole: 'AXButton',
+          AXTitle: S_OLD,
+          AXIdentifier: 'btn-101',
+          AXEnabled: true,
+          rect: { x: 60, y: 80, width: 100, height: 32 },
+        },
+      ],
+    ])
+    const api = makeFakeApi({
+      pid: 5000,
+      windows,
+      nodes,
+      rootId: 'win101',
+    })
+    const origCopy = api.copyAttribute.bind(api)
+    api.copyAttribute = (ref, attr) => {
+      if (ref.id === 'app' && attr === 'AXFocusedWindow') {
+        state.focusReads++
+        api.reads.push([ref.id, attr])
+        if (state.focusErr) return state.focusErr
+        if (!state.focused) return { err: -25212, value: null }
+        const prevMain = nodes.get('app').mainWindow
+        nodes.get('app').mainWindow = state.focused
+        const out = origCopy(ref, 'AXMainWindow')
+        nodes.get('app').mainWindow = prevMain
+        return out
+      }
+      const out = origCopy(ref, attr)
+      if (ref.id === 'btn101' && attr === 'AXTitle') {
+        onTitleRead?.(state, windows, nodes)
+      }
+      return out
+    }
+    const res = createMacAxReader(api).snapshot({ pid: 5000, area })
+    return { res, api, state }
+  }
+
+  // 1. Control: stable window succeeds and performs closing focus check.
+  {
+    const { res, api, state } = runCase(null)
+    assert.equal(res.ok, true)
+    assert.equal(res.observation.candidates.length, 1)
+    assert.equal(res.observation.candidates[0].name, S_OLD)
+    assert.equal(state.focusReads, 2)
+    assert.equal(api.activeRefs, 0)
+  }
+
+  // 2. Mid-snapshot focus switch from 101 to same-PID 102 -> rejected, old label zero-exported.
+  {
+    const { res, api } = runCase((state) => {
+      state.focused = 'win102'
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'window_changed')
+    assert.equal(res.observation, undefined)
+    assert.doesNotMatch(JSON.stringify(res), new RegExp(S_OLD))
+    assert.equal(api.activeRefs, 0)
+  }
+
+  // 3. Window moves during snapshot -> rejected with window_moved.
+  {
+    const { res, api } = runCase((_state, windows, nodes) => {
+      windows[0].rect = { x: 80, y: 20, width: 420, height: 360 }
+      nodes.get('win101').rect = { x: 80, y: 20, width: 420, height: 360 }
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'window_moved')
+    assert.doesNotMatch(JSON.stringify(res), new RegExp(S_OLD))
+    assert.equal(api.activeRefs, 0)
+  }
+
+  // 4. New popup occludes candidate during snapshot -> rejected with occlusion_changed.
+  {
+    const { res, api } = runCase((_state, windows) => {
+      windows.unshift({ id: 999, pid: 8888, layer: 3, alpha: 1, rect: { x: 50, y: 70, width: 150, height: 60 } })
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'occlusion_changed')
+    assert.doesNotMatch(JSON.stringify(res), new RegExp(S_OLD))
+    assert.equal(api.activeRefs, 0)
+  }
+
+  // 5. Focus becomes unreadable during snapshot (AXMainWindow still 101) -> rejected with no_focused_window.
+  {
+    const { res, api } = runCase((state) => {
+      state.focused = null
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'no_focused_window')
+    assert.doesNotMatch(JSON.stringify(res), new RegExp(S_OLD))
+    assert.equal(api.activeRefs, 0)
+  }
+})
+
+test('3A-2: snapshot excludes buttons overlapping padded screenshot maskRects without reading AXTitle while preserving raw scope.panels', () => {
+  const S_MASKED = 'MASKED_EDGE_SENTINEL_185'
+  const area = { x: 0, y: 0, width: 1440, height: 900 }
+  const rawPanel = { x: 200, y: 20, width: 500, height: 164 } // bottom = 184
+  // frameLayout on 1440x900 / 2880x1800 paints [196, 16, 508, 172] -> bottom = 188.
+  const paddedMask = { x: 196, y: 16, width: 508, height: 172 }
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { cgWinId: 101, AXRole: 'AXWindow', rect: area, children: ['edgeBtn', 'clearBtn'] }],
+    [
+      'edgeBtn',
+      {
+        parent: 'win1',
+        window: 'win1',
+        AXRole: 'AXButton',
+        AXTitle: S_MASKED,
+        AXIdentifier: 'edge-btn',
+        AXEnabled: true,
+        rect: { x: 310, y: 185, width: 70, height: 26 },
+      },
+    ],
+    [
+      'clearBtn',
+      {
+        parent: 'win1',
+        window: 'win1',
+        AXRole: 'AXButton',
+        AXTitle: 'Visible',
+        AXIdentifier: 'clear-btn',
+        AXEnabled: true,
+        rect: { x: 310, y: 260, width: 70, height: 26 },
+      },
+    ],
+  ])
+  const windows = [{ id: 101, pid: 5000, layer: 0, alpha: 1, rect: area }]
+
+  // Control: passing rawPanel only would expose edgeBtn; passing maskRects skips edgeBtn BEFORE reading AXTitle.
+  const api = makeFakeApi({ pid: 5000, windows, nodes })
+  const res = createMacAxReader(api).snapshot({
+    pid: 5000,
+    area,
+    panels: [rawPanel],
+    maskRects: [paddedMask],
+  })
+  assert.equal(res.ok, true)
+  assert.deepEqual(
+    res.observation.candidates.map((c) => c.name),
+    ['Visible'],
+  )
+  assert.equal(
+    api.reads.some(([id, attr]) => id === 'edgeBtn' && attr === 'AXTitle'),
+    false,
+  )
+  assert.doesNotMatch(JSON.stringify(res), new RegExp(S_MASKED))
+  // scope.panels preserves the unpadded raw panel rect for Control's strict comparison.
+  assert.deepEqual(res.observation.scope.panels, [rawPanel])
+  assert.equal(api.activeRefs, 0)
+})

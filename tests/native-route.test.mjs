@@ -314,3 +314,77 @@ test('an independent reviewer can distinguish the latest correction from the ori
   }, { ...task, goal, onStreamAction() {} }, image)
   await review(click, signal)
 })
+
+test('executionSettings enforces macOS single-brain vision opt-in for axTree and disables speculative voice paths', () => {
+  const darwin = { platform: 'darwin', env: {} }
+  const visionCfg = loadConfig('/missing', {
+    OPENAI_API_KEY: 'key-openai',
+    SKYDIVE_MODEL: 'gpt-6.1-terra',
+    SKYDIVE_ALTERNATE_MODEL: 'gpt-6-luna',
+    DEEPSEEK_API_KEY: 'key-ds',
+    ANTHROPIC_API_KEY: 'key-ant',
+    CHAT_BASE_URL: 'http://127.0.0.1:8080/v1',
+    CHAT_MODEL: 'local-vl',
+  })
+
+  // Default off unless explicitly requested.
+  const def = executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg, false, false, darwin)
+  assert.equal(def.axTree, false)
+  assert.equal(def.incremental, true)
+  assert.equal(def.continuous, true)
+
+  // Enabled on all 5 supported single-brain macOS desktop vision slots; forces incremental/continuous/prelocate false while keeping speed/streaming.
+  for (const modelSlot of ['primary', 'alternate', 'deepseek', 'anthropic', 'chat']) {
+    const s = executionSettings(
+      {
+        desktop: true,
+        mode: 'vision',
+        modelSlot,
+        brain: 'single',
+        speed: 'fast',
+        axTree: true,
+        incremental: true,
+        continuous: true,
+        prelocate: true,
+        taskReview: true,
+      },
+      visionCfg,
+      false,
+      false,
+      darwin,
+    )
+    assert.equal(s.axTree, true, modelSlot)
+    assert.equal(s.incremental, false, modelSlot)
+    assert.equal(s.continuous, false, modelSlot)
+    assert.equal(s.prelocate, false, modelSlot)
+    assert.equal(s.speed, 'fast', modelSlot)
+    assert.equal(s.taskReview, true, modelSlot)
+  }
+
+  // Guide mode is allowed with axTree for read-only mark.
+  const guideAx = executionSettings(
+    { desktop: true, mode: 'vision', modelSlot: 'primary', guide: true, axTree: true },
+    visionCfg,
+    false,
+    false,
+    darwin,
+  )
+  assert.equal(guideAx.axTree, true)
+  assert.equal(guideAx.guide, true)
+
+  // Rejected / forced false for env override, non-macOS, canvas, local, dual, valen, and textOnly OCR.
+  const textCfg = loadConfig('/missing', { BASE_URL: 'https://proxy.invalid', AUTH_TOKEN: 'tok', SKYDIVE_MODEL: 'deepseek-v4.1-flash' })
+  for (const [label, opts, cfg, rt] of [
+    ['env-disabled', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'darwin', env: { SKYDIVE_AX_TREE: '0' } }],
+    ['win32', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'win32', env: {} }],
+    ['linux', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'linux', env: {} }],
+    ['canvas', { desktop: false, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, darwin],
+    ['local', { desktop: true, mode: 'local', axTree: true }, visionCfg, darwin],
+    ['dual', { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', axTree: true }, visionCfg, darwin],
+    ['valen', { desktop: true, mode: 'vision', modelSlot: 'valen', axTree: true }, visionCfg, darwin],
+    ['textOnly-ocr', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, textCfg, darwin],
+  ]) {
+    const out = executionSettings(opts, cfg, false, false, rt)
+    assert.equal(out.axTree, false, label)
+  }
+})

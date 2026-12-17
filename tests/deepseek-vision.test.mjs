@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { planDeepSeek } from '../desktop/deepseek-vision.mjs'
+import { indexDeepSeek, planDeepSeek } from '../desktop/deepseek-vision.mjs'
 import { instructions } from '../desktop/vision.mjs'
 import { Activity } from '../src/activity.mjs'
 import { canCountdown } from '../src/session.mjs'
-import { needsReview } from '../src/actions.mjs'
+import { createAxContext, isAxClick, needsReview, resolveAxBinding } from '../src/actions.mjs'
 
 const config = {
   deepseekKey: 'vision-only',
@@ -175,4 +175,77 @@ test('a late response cannot act after the user takes over', async () => {
     }),
     { name: 'AbortError' },
   )
+})
+
+test('DeepSeek regular vision (including directInstructions short-command fast path) attaches uiControls while landmarks/indexing stay isolated', async () => {
+  const axContext = createAxContext({
+    observationId: 'obs-ds-1',
+    windowId: 'pid:9:win:1',
+    scope: { area: { x: 0, y: 0, width: 1000, height: 1000 } },
+    candidates: [
+      { id: 'c1', role: 'button', name: 'Save', context: 'Profile', x: 300, y: 200, width: 70, height: 28 },
+    ],
+    bindings: {
+      c1: { id: 'c1', windowId: 'pid:9:win:1', nativeId: 'DS_SECRET_NATIVE', rawRect: { x: 265, y: 186, width: 70, height: 28 } },
+    },
+    protectedRects: [],
+  })
+
+  // Short typed command ("Click Save") with speed: 'fast' triggers directInstructions on round 1 -> MUST still carry AX rules & uiControls.
+  let directBody
+  const directOut = await planDeepSeek(
+    config,
+    {
+      goal: 'Click Save',
+      config: { desktop: true, speed: 'fast', axTree: true },
+      history: [],
+      memory: [],
+      rounds: 1,
+      axContext,
+    },
+    image,
+    signal,
+    async (_url, init) => {
+      directBody = JSON.parse(init.body)
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '{"actions":[{"name":"click","target":"c1"}]}' } }],
+      })
+    },
+  )
+  assert.equal(isAxClick(directOut[0]), true)
+  assert.equal(resolveAxBinding(directOut[0], axContext)?.id, 'c1')
+  assert.match(directBody.messages[0].content, /Locate one target/)
+  assert.match(directBody.messages[0].content, /uiControls/)
+  assert.equal(JSON.parse(directBody.messages[1].content[0].text).uiControls[0].id, 'c1')
+  assert.doesNotMatch(JSON.stringify(directBody), /obs-ds-1|DS_SECRET_NATIVE|pid:9/)
+
+  // Landmarks and indexing must NEVER mix in AX uiControls or AX instructions.
+  let tagBody
+  await planDeepSeek(
+    config,
+    {
+      goal: 'Click Save',
+      label: 'Save',
+      landmarks: [{ x: 300, y: 200 }],
+      config: { desktop: true, speed: 'fast', axTree: true },
+      history: [],
+      memory: [],
+      rounds: 1,
+      axContext,
+    },
+    image,
+    signal,
+    async (_url, init) => {
+      tagBody = JSON.parse(init.body)
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"id":1}' } }] })
+    },
+  )
+  assert.doesNotMatch(JSON.stringify(tagBody), /uiControls|obs-ds-1|DS_SECRET_NATIVE/)
+
+  let indexBody
+  await indexDeepSeek(config, image, signal, async (_url, init) => {
+    indexBody = JSON.parse(init.body)
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"controls":[]}' } }] })
+  })
+  assert.doesNotMatch(JSON.stringify(indexBody), /uiControls/)
 })

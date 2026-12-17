@@ -341,6 +341,17 @@ const translations = {
     'Grant Accessibility access in Privacy & Security and retry.',
   '桌面控制需要 X11 会话': 'Desktop control requires an X11 session on Linux.',
   此系统暂不支持控制桌面: 'Desktop control is unavailable on this system.',
+  '同时共享当前窗口可见控件信息（辅助功能）': 'Also share visible control metadata from the active window (Accessibility)',
+  '共享可见控件信息（辅助功能）': 'Share visible control metadata (Accessibility)',
+  '无效的无障碍观测数据': 'Invalid accessibility observation.',
+  '无效的无障碍观测上下文': 'Invalid accessibility context.',
+  '无障碍观测已失效': 'Accessibility observation expired.',
+  '缺少目标复检证据，已取消点击': 'Missing target verification evidence. Click cancelled.',
+  '工作区或控制条位置已变化，已取消点击': 'Workspace or control bar moved. Click cancelled.',
+  '落点位于受保护区域，已取消点击': 'Click point landed in a protected area. Cancelled.',
+  '指针已偏移，已取消点击': 'Pointer drifted before click. Cancelled.',
+  '缺少无障碍命中复检能力，已取消点击': 'Missing accessibility hit-test verification. Click cancelled.',
+  '无障碍目标绑定已失效': 'Accessibility target binding expired.',
 }
 const setupErrors = {
   'Choose a provider.': '请选择服务商',

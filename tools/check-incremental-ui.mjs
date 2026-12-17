@@ -53,6 +53,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
             alternate: { model: 'deepseek-reasoner', textOnly: true },
             ...routes,
             goalVerifier: { name: 'Valen', endpoint: 'https://verifier.invalid' },
+            platform: 'darwin',
+            axTree: { supported: true, disabledByEnv: false, trusted: false },
           }
         if (op === 'saveConnection') {
           window.saved = { provider: data.provider, persist: data.persist }
@@ -66,6 +68,14 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'configure') {
           window.applied = data
           window.receive('configured', data)
+        }
+        if (op === 'layout') {
+          window.layouts ??= []
+          window.layouts.push(data)
+        }
+        if (op === 'review') {
+          window.reviewed ??= []
+          window.reviewed.push(data)
         }
         if (op === 'mic' && data) return 16000
         if (op === 'mic') window.receive('endMic')
@@ -443,6 +453,99 @@ export async function checkIncrementalUI(browser, origin, lang) {
       () => !window.applied.prelocate && !window.applied.continuous && window.applied.incremental,
     ),
   )
+
+  // 3B + 3A-3: AX opt-in consent, scope revocation, and stable approval dock height (ZH & EN, bottom edge, long copy, mouse + keyboard confirm).
+  await page.goto(url)
+  await page.waitForSelector('body[data-ready=yes]')
+  assert(await $('launchAx').isVisible())
+  assert.equal(await $('launchAx').isChecked(), false)
+  await $('launchAx').check()
+  assert(await $('launchPrelocate').isHidden())
+  assert.match(await $('launchDisclosure').innerText(), /DeepSeek/)
+  assert.match(await $('launchDisclosure').innerText(), lang === 'en' ? /control names/ : /名称、父级上下文/)
+  assert.match(await $('launchDisclosure').innerText(), lang === 'en' ? /Accessibility permission/ : /辅助功能权限/)
+  await $('launchStart').click()
+  await page.waitForSelector('body.desktop.ax-stable')
+  const launchAxApplied = await page.evaluate(() => window.applied)
+  assert.equal(launchAxApplied.axTree, true)
+  assert.equal(launchAxApplied.incremental, false)
+  assert.equal(launchAxApplied.continuous, false)
+  assert.equal(launchAxApplied.prelocate, false)
+  assert.match(await $('scope').innerText(), /AX/)
+  // Never persisted in localStorage.
+  assert(!(await page.evaluate(() => JSON.stringify(localStorage).includes('axTree'))))
+
+  // 3A-3: Simulate bottom-edge panel placement, long prompt & review text, mouse & keyboard confirmation.
+  await page.setViewportSize({ width: 510, height: 720 })
+  await emit('configured', { ...launchAxApplied, region: { width: 640, height: 480 } })
+  const dockHeight = () => $('dock').evaluate((el) => Math.ceil(el.getBoundingClientRect().height))
+  const reserved = await dockHeight()
+  assert(reserved > 0)
+  // Simulate workArea bottom-edge clamping using reported layout heights.
+  const workAreaBottom = 900
+  const startY = workAreaBottom - reserved
+  const clampY = (h) => Math.min(startY, workAreaBottom - h)
+  await page.evaluate(() => {
+    window.layouts = []
+    window.reviewed = []
+  })
+  const longText =
+    lang === 'en'
+      ? 'Click the Save button inside the Profile row of Window A even when this status banner wraps across multiple lines. '.repeat(4)
+      : '点击窗口 A 个人资料行里的保存按钮，即使状态栏和确认文案非常长并且换行显示也不能改变面板高度。'.repeat(4)
+
+  // Cycle 1: mouse confirmation.
+  await emit('state', { phase: 'thinking', text: longText })
+  assert.equal(await dockHeight(), reserved)
+  assert.equal(clampY(await dockHeight()), startY)
+  await emit('state', { phase: 'review', id: 41, text: longText, review: longText, countdownMs: 0 })
+  assert.equal(await dockHeight(), reserved)
+  assert.equal(clampY(await dockHeight()), startY)
+  await $('allow').click()
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 41, accept: true })
+  await emit('state', { phase: 'thinking', text: '正在核对目标…', checkingTarget: true })
+  assert.equal(await dockHeight(), reserved)
+  await emit('state', { phase: 'running', text: '点击 (340, 225)' })
+  assert.equal(await dockHeight(), reserved)
+  await emit('state', { phase: 'done', text: '已完成' })
+  assert.equal(await dockHeight(), reserved)
+
+  // Cycle 2: keyboard Enter confirmation from prompt bar.
+  await emit('state', { phase: 'review', id: 42, text: '点击 (340, 225)', review: longText, countdownMs: 0 })
+  assert.equal(await dockHeight(), reserved)
+  await $('prompt').focus()
+  await page.keyboard.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 42, accept: true })
+  assert.equal(await dockHeight(), reserved)
+
+  // Settings scope/model/region changes revoke AX opt-in so consent is never inherited.
+  await $('config').click()
+  assert(await $('axTree').isVisible())
+  assert.equal(await $('axTree').isChecked(), true)
+  await $('crop').click()
+  assert.equal(await $('axTree').isChecked(), false)
+  await $('axTree').check()
+  assert.equal(await $('incremental').isChecked(), false)
+  assert.equal(await $('continuous').isChecked(), false)
+  await $('fullScreen').click()
+  assert.equal(await $('axTree').isChecked(), false)
+  await $('axTree').check()
+  await $('brain').selectOption('dual')
+  assert(await $('axTree').isHidden())
+  assert.equal(await $('axTree').isChecked(), false)
+  await $('brain').selectOption('single')
+  await $('axTree').check()
+  await $('mode').selectOption('chat')
+  assert.equal(await $('axTree').isChecked(), false)
+  await $('axTree').check()
+  assert.match(await $('axNote').innerText(), /127\.0\.0\.1:8080/)
+  await $('apply').click()
+  const chatAxApplied = await page.evaluate(() => window.applied)
+  assert.equal(chatAxApplied.axTree, true)
+  assert.equal(chatAxApplied.modelSlot, 'chat')
+  assert.equal(chatAxApplied.incremental, false)
+  assert.equal(chatAxApplied.continuous, false)
+
   assert.deepEqual(errors, [])
   await page.close()
   console.log(lang, 'incremental speech consent, hints and canvas isolation OK')

@@ -6,6 +6,7 @@ import { draftConfig } from '../desktop/setup.mjs'
 import { probeConnection } from '../desktop/probe.mjs'
 import { isLoopbackUrl, planChatVision } from '../desktop/chat-vision.mjs'
 import { ANTHROPIC_URL, planAnthropic } from '../desktop/anthropic.mjs'
+import { createAxContext, isAxClick, resolveAxBinding } from '../src/actions.mjs'
 
 const IMAGE = 'data:image/jpeg;base64,AAAA'
 
@@ -262,4 +263,117 @@ test('OpenRouter and native Anthropic Claude send isolated credentials and parse
     },
   )
   assert.equal(arrayProbe, 'text')
+})
+
+test('Chat and Anthropic vision paths forward uiControls and AX instructions in both JSON and SSE streaming', async () => {
+  const axContext = createAxContext({
+    observationId: 'obs-priv-1',
+    windowId: 'pid:7:win:1',
+    scope: { area: { x: 0, y: 0, width: 1000, height: 1000 } },
+    candidates: [
+      { id: 'c1', role: 'button', name: 'Save', context: 'Billing', x: 200, y: 500, width: 80, height: 30 },
+      { id: 'c2', role: 'button', name: 'Save', context: 'Profile', x: 200, y: 250, width: 80, height: 30 },
+    ],
+    bindings: {
+      c1: { id: 'c1', windowId: 'pid:7:win:1', nativeId: 'SECRET_NATIVE_1', rawRect: { x: 160, y: 485, width: 80, height: 30 } },
+      c2: { id: 'c2', windowId: 'pid:7:win:1', nativeId: 'SECRET_NATIVE_2', rawRect: { x: 160, y: 235, width: 80, height: 30 } },
+    },
+    protectedRects: [],
+  })
+
+  // 1. Chat Completions (plain JSON + SSE).
+  const chatProvider = { chatUrl: 'http://127.0.0.1:11434/v1/chat/completions', model: 'qwen2.5vl', chatKey: '' }
+  let chatBody
+  const chatRes = await planChatVision(
+    chatProvider,
+    { goal: 'Click Save in Profile', config: { desktop: true, axTree: true, speed: 'normal' }, history: [], memory: [], rounds: 1, axContext },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      chatBody = JSON.parse(init.body)
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '{"actions":[{"name":"click","target":"c2"}]}' } }],
+      })
+    },
+  )
+  assert.equal(isAxClick(chatRes[0]), true)
+  assert.equal(resolveAxBinding(chatRes[0], axContext)?.id, 'c2')
+  assert.match(chatBody.messages[0].content, /uiControls/)
+  assert.equal(JSON.parse(chatBody.messages[1].content[0].text).uiControls.length, 2)
+  assert.doesNotMatch(JSON.stringify(chatBody), /obs-priv-1|SECRET_NATIVE_1|SECRET_NATIVE_2|pid:7/)
+
+  // Chat SSE stream.
+  const chatStreamed = []
+  const chatSse = await planChatVision(
+    chatProvider,
+    {
+      goal: 'Click Save in Profile',
+      config: { desktop: true, axTree: true, speed: 'fast' },
+      history: [],
+      memory: [],
+      rounds: 1,
+      axContext,
+      onStreamAction: (a) => chatStreamed.push(a),
+    },
+    IMAGE,
+    new AbortController().signal,
+    async () =>
+      new Response(
+        'data: {"id":"1","choices":[{"index":0,"delta":{"content":"{\\"actions\\":[{\\"name\\":\\"click\\",\\"target\\":\\"c2\\"}]}"}}]}\n\n' +
+          'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+          'data: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  )
+  assert.equal(chatStreamed.length, 1)
+  assert.equal(resolveAxBinding(chatStreamed[0], axContext)?.id, 'c2')
+  assert.equal(resolveAxBinding(chatSse[0], axContext)?.id, 'c2')
+
+  // 2. Anthropic (plain JSON + SSE).
+  let antBody
+  const antRes = await planAnthropic(
+    { anthropicKey: 'sk-ant-test', model: 'claude-sonnet-4-5' },
+    { goal: 'Click Save in Profile', config: { desktop: true, axTree: true, speed: 'normal' }, history: [], memory: [], rounds: 1, axContext },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      antBody = JSON.parse(init.body)
+      return Response.json({
+        content: [{ type: 'text', text: '{"actions":[{"name":"click","target":"c2"}]}' }],
+        stop_reason: 'end_turn',
+      })
+    },
+  )
+  assert.equal(isAxClick(antRes[0]), true)
+  assert.equal(resolveAxBinding(antRes[0], axContext)?.id, 'c2')
+  assert.match(antBody.system, /uiControls/)
+  assert.equal(JSON.parse(antBody.messages[0].content[0].text).uiControls.length, 2)
+  assert.doesNotMatch(JSON.stringify(antBody), /obs-priv-1|SECRET_NATIVE_1|SECRET_NATIVE_2|pid:7/)
+
+  const antStreamed = []
+  const antSse = await planAnthropic(
+    { anthropicKey: 'sk-ant-test', model: 'claude-sonnet-4-5' },
+    {
+      goal: 'Click Save in Profile',
+      config: { desktop: true, axTree: true, speed: 'fast' },
+      history: [],
+      memory: [],
+      rounds: 1,
+      axContext,
+      onStreamAction: (a) => antStreamed.push(a),
+    },
+    IMAGE,
+    new AbortController().signal,
+    async () =>
+      new Response(
+        'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\n' +
+          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"actions\\":[{\\"name\\":\\"click\\",\\"target\\":\\"c2\\"}]}"}}\n\n' +
+          'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}\n\n' +
+          'data: {"type":"message_stop"}\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  )
+  assert.equal(antStreamed.length, 1)
+  assert.equal(resolveAxBinding(antStreamed[0], axContext)?.id, 'c2')
+  assert.equal(resolveAxBinding(antSse[0], axContext)?.id, 'c2')
 })

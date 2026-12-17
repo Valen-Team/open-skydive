@@ -743,7 +743,10 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
       }
       winElem = winInfo.winElem
       stats.occluderCount = winInfo.occluders.length
-      const maskRects = [...panelRects, ...winInfo.occluders]
+      const extraMasks = Array.isArray(request.maskRects)
+        ? request.maskRects.filter(validRect).map((r) => ({ ...r }))
+        : []
+      const maskRects = [...panelRects, ...extraMasks, ...winInfo.occluders]
       const protectedRects = []
       const discovered = []
 
@@ -863,6 +866,46 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
           }
           if (owned) api.release(ref)
         }
+      }
+
+      // Re-verify active focused window, bounds, and occlusion before exporting candidates.
+      const recheckStart = now()
+      if (budget.expired()) {
+        stats.budgetExceeded = true
+        return finish({ ok: false, reason: 'timeout' })
+      }
+      const freshOnScreen = api.onScreenWindows()
+      if (budget.expired()) {
+        stats.budgetExceeded = true
+        return finish({ ok: false, reason: 'timeout' })
+      }
+      const recheckWin = resolveWindow(
+        api,
+        appElem,
+        pid,
+        freshOnScreen,
+        { allowMainWindow: false, expectedWindowId: winInfo.windowId, excludePid },
+        budget.apply,
+      )
+      stats.recheckMs = Math.round((now() - recheckStart) * 100) / 100
+      if (!recheckWin.ok) {
+        if (recheckWin.reason === 'timeout') stats.budgetExceeded = true
+        return finish({ ok: false, reason: recheckWin.reason })
+      }
+      api.release(recheckWin.winElem)
+      if (budget.expired()) {
+        stats.budgetExceeded = true
+        return finish({ ok: false, reason: 'timeout' })
+      }
+      if (!rectNear(recheckWin.windowRect, winInfo.windowRect, 4)) {
+        return finish({ ok: false, reason: 'window_moved' })
+      }
+      if (
+        recheckWin.occluders.some(
+          (m) => rectsIntersect(m, area) && !winInfo.occluders.some((prev) => rectNear(prev, m, 2)),
+        )
+      ) {
+        return finish({ ok: false, reason: 'occlusion_changed' })
       }
 
       const { candidates, bindings } = selectCandidates(discovered, { maxNodes, maxPromptChars, pid, winInfo, stats })

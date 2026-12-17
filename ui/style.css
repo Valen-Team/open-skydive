@@ -802,11 +802,19 @@ input[type='checkbox'] {
   color: #b4362d;
 }
 #voiceNote,
-#incrementalNote {
+#incrementalNote,
+#axNote {
   font-size: 12px;
   padding-top: 6px;
   color: var(--muted);
   line-height: 1.6;
+}
+#axBox {
+  border-bottom: 1px solid #e9edf3;
+  padding-bottom: 8px;
+}
+#axBox .setting {
+  border-bottom: 0;
 }
 #continuousBox {
   margin: 10px 0 5px;
@@ -870,6 +878,12 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+.desktop.ax-stable #dock {
+  justify-content: flex-end;
+}
+.desktop.ax-stable #feedback {
+  overflow-y: auto;
 }
 .desktop #panel {
   border-radius: 23px;

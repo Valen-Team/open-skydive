@@ -20,6 +20,31 @@ export function dualDisclosure(fast) {
   return fast.endpoint?.startsWith('http:') ? notice + ' ' + t('当前连接使用明文 HTTP。') : notice
 }
 
+export function axSlotSupported(slot, model) {
+  return (
+    ['primary', 'alternate', 'deepseek', 'anthropic', 'chat'].includes(slot) &&
+    !!model &&
+    !model.textOnly
+  )
+}
+
+export function axDisclosure(caps, { modelName, endpoint, area }) {
+  const target = [modelName, endpoint].filter(Boolean).join(' · ') || endpoint || 'model'
+  const base = en
+    ? `In addition to screenshots, sends visible control names, parent context, roles, states and geometry in ${area} to ${target}. Uses single-brain standard planning (speculative speech, continuous steps and prelocate off); every control click requires confirmation.`
+    : `除截图外，还会向 ${target} 发送${area}内可见控件的名称、父级上下文、角色、状态与几何位置。启用后使用单脑普通规划（关闭边说边规划、逐句执行和提前定位），每次控件点击均需确认。`
+  if (caps?.axTree?.trusted === false) {
+    return (
+      base +
+      ' ' +
+      (en
+        ? 'Accessibility permission is currently unavailable; sessions fall back to vision-only without prompting.'
+        : '当前未授予辅助功能权限，将自动降级为纯视觉模式，不会反复弹窗。')
+    )
+  }
+  return base
+}
+
 // Keep setup separate from the active desktop. Editing the draft, unlocking
 // a key and installing speech must never open a mic or start screen sharing.
 export function createLaunch({ call, connected, settings, practice }) {
@@ -61,16 +86,37 @@ export function createLaunch({ call, connected, settings, practice }) {
         : t('请选择视觉模型')
     const endpoint = ['primary', 'alternate'].includes(slot) ? caps.endpoint : model?.endpoint
     const recipient = slot && slot !== 'deepseek' ? endpoint : 'DeepSeek'
+    const canAx =
+      !!caps?.axTree?.supported &&
+      brain === 'single' &&
+      (needsKey || (ready && axSlotSupported(slot, model)))
+    $('launchAxRow').hidden = !canAx
+    if (!canAx) $('launchAx').checked = false
+    const axEnabled = canAx && $('launchAx').checked
     $('launchDisclosure').hidden = !ready && !needsKey
-    $('launchDisclosure').textContent = en
-      ? `Audio stays local. ${recipient} receives partial transcripts, commands, recent actions and main screen images. API fees may apply. Steps can run as you speak. Press Esc twice to exit.`
-      : `语音在本机识别。${recipient} 接收转写片段、指令、近期操作和主屏截图，可能计费。边说边执行。双按 Esc 退出。`
-    const reviewNote = brain === 'single' && preferredTaskReview()
-      ? '单脑文字任务可合并确认连续键盘输入。点击仍需逐次确认。'
-      : '核对后确认点击。'
-    $('launchDisclosure').textContent += ' ' + t(reviewNote)
-    if (endpoint?.startsWith('http:')) $('launchDisclosure').textContent += t('当前连接使用明文 HTTP。')
-    $('launchPrelocateRow').hidden = !needsKey && !(ready && slot === 'deepseek')
+    const modelLabel = ready ? (slot === 'deepseek' ? 'DeepSeek' : model?.model || recipient) : 'DeepSeek'
+    if (axEnabled) {
+      $('launchDisclosure').textContent =
+        (en
+          ? `Audio stays local. ${recipient} receives commands, recent actions and main screen images. API fees may apply. Press Esc twice to exit. `
+          : `语音在本机识别。${recipient} 接收指令、近期操作和主屏截图，可能计费。双按 Esc 退出。`) +
+        axDisclosure(caps, {
+          modelName: modelLabel,
+          endpoint: recipient,
+          area: en ? 'the main screen' : '整个主屏',
+        })
+    } else {
+      $('launchDisclosure').textContent = en
+        ? `Audio stays local. ${recipient} receives partial transcripts, commands, recent actions and main screen images. API fees may apply. Steps can run as you speak. Press Esc twice to exit.`
+        : `语音在本机识别。${recipient} 接收转写片段、指令、近期操作和主屏截图，可能计费。边说边执行。双按 Esc 退出。`
+      const reviewNote = brain === 'single' && preferredTaskReview()
+        ? '单脑文字任务可合并确认连续键盘输入。点击仍需逐次确认。'
+        : '核对后确认点击。'
+      $('launchDisclosure').textContent += ' ' + t(reviewNote)
+    }
+    if (endpoint?.startsWith('http:')) $('launchDisclosure').textContent += ' ' + t('当前连接使用明文 HTTP。')
+    $('launchPrelocateRow').hidden = axEnabled || (!needsKey && !(ready && slot === 'deepseek'))
+    if (axEnabled) $('launchPrelocate').checked = false
     const hasKey = !!$('launchKey').value.trim()
     $('launchStart').disabled = busy || (!ready && !(needsKey && hasKey))
     $('launchTest').disabled = busy || !hasKey
@@ -83,6 +129,7 @@ export function createLaunch({ call, connected, settings, practice }) {
       'brainSingle',
       'brainDual',
       'launchPrelocate',
+      'launchAx',
       'launchSettings',
       'launchPractice',
       'language',
@@ -111,7 +158,7 @@ export function createLaunch({ call, connected, settings, practice }) {
     $('launchSettings').hidden = $('launch').hidden = !visible
     $('home').hidden = visible
     $('launchKey').value = ''
-    $('launchPersist').checked = $('launchPrelocate').checked = false
+    $('launchPersist').checked = $('launchPrelocate').checked = $('launchAx').checked = false
     $('launchError').hidden = true
     resetTest()
     if (visible) setBrain(preferredBrain())
@@ -121,6 +168,7 @@ export function createLaunch({ call, connected, settings, practice }) {
     if (busy) return
     busy = true
     const prelocate = $('launchPrelocate').checked
+    const axTree = !$('launchAxRow').hidden && $('launchAx').checked
     $('launchError').hidden = true
     update()
     try {
@@ -133,6 +181,7 @@ export function createLaunch({ call, connected, settings, practice }) {
               persist: $('launchPersist').checked,
             })
         $('launchKey').value = ''
+        $('launchAx').checked = false
         connected(next)
         // Unlocking can reveal a different endpoint. Get fresh consent.
         if (unlock || next.defaultVisionSlot !== 'deepseek') return
@@ -146,9 +195,10 @@ export function createLaunch({ call, connected, settings, practice }) {
         brain,
         region: null,
         speed: 'fast',
-        incremental: true,
-        continuous: true,
-        prelocate: modelSlot === 'deepseek' && prelocate,
+        axTree,
+        incremental: !axTree,
+        continuous: !axTree,
+        prelocate: !axTree && modelSlot === 'deepseek' && prelocate,
         quick: true,
         fastClicks: false,
         taskReview: brain === 'single' && preferredTaskReview(),
@@ -162,6 +212,7 @@ export function createLaunch({ call, connected, settings, practice }) {
       update()
     }
   }
+  $('launchAx').onchange = () => update()
   $('launchKey').oninput = () => {
     $('launchError').hidden = true
     resetTest()
@@ -205,7 +256,7 @@ export function createLaunch({ call, connected, settings, practice }) {
   }
   function openSettings(slot, provider) {
     $('launchKey').value = ''
-    $('launchPrelocate').checked = false
+    $('launchPrelocate').checked = $('launchAx').checked = false
     resetTest()
     update()
     settings(slot, brain, provider)
@@ -217,7 +268,7 @@ export function createLaunch({ call, connected, settings, practice }) {
   return {
     show,
     refresh(next, voiceState) {
-      if (caps !== next) $('launchPrelocate').checked = false
+      if (caps !== next) $('launchPrelocate').checked = $('launchAx').checked = false
       caps = next
       update(voiceState)
     },

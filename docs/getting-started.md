@@ -48,7 +48,7 @@ From the practice canvas, click **Home** to return to the launch screen. The lau
 
 Keys last until you quit by default. If system encryption is available, you can choose to remember the key. Applying a new connection replaces any saved one. [Launch-time configuration](../.env.example)
 
-**Privacy** — Vision tasks share screenshots, commands, partial transcripts and recent actions with your provider. Enabling early location sends DeepSeek a screenshot when the mic opens. API fees may apply.
+**Privacy** — Vision tasks share screenshots, commands, partial transcripts and recent actions with your provider. Enabling early location sends DeepSeek a screenshot when the mic opens. On macOS in Single vision mode, opting into **Share visible control metadata (Accessibility)** for the current session also sends visible control names, parent context, roles, states and normalized geometry within the active workspace to the selected model endpoint; input values and password fields stay local, and each control click requires confirmation. Turning the toggle off, changing scope/model/connection, or setting `SKYDIVE_AX_TREE=0` stops accessibility collection. API fees may apply.
 
 <img src="media/launch-en.png" width="560" alt="Launch screen with Single, Dual, speech download and practice canvas">
 

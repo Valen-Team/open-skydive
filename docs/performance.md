@@ -259,6 +259,20 @@ The source comparison cuts median time by 56%. The second run preceded the packa
 
 Every desktop check takes a new screenshot. The reader keeps only one SHA-256 digest and its text boxes in memory for up to 3.5 seconds. A single changed byte, a language change or clearing memory forces new recognition. Capture time is excluded. These results do not predict reuse on moving pages or efficiency across a full task.
 
+## macOS accessibility hybrid planning (Single vision)
+
+On macOS, desktop **Single** vision sessions can opt in per session to share filtered visible control metadata (`uiControls`) alongside the masked screenshot. The toggle defaults to off, is never persisted across restarts, resets when switching scope, model, or connection, and can be force-disabled with `SKYDIVE_AX_TREE=0`.
+
+| Route | `uiControls` attached | Streaming + JSON fallback | Notes |
+| --- | --- | --- | --- |
+| Responses (`primary`, `alternate` non-`textOnly`) | Yes | Yes | Uses `desktop/vision.mjs` shared instructions and `requestText` |
+| Chat Completions (`chat`) | Yes | Yes | Uses `desktop/chat-vision.mjs` |
+| Anthropic (`anthropic`) | Yes | Yes | Uses `desktop/anthropic.mjs` |
+| DeepSeek regular vision (`deepseek`) | Yes | Yes | Covers both full and `directInstructions`; excludes `landmarks`, `indexDeepSeek`, and `reviewing` |
+| Valen bbox, OCR (`textOnly`), Dual, Canvas, voice prelocation, MCP | No | Unchanged | Keeps original protocol with zero AX reads |
+
+Each eligible round captures one fresh masked screenshot and runs one bounded (150 ms) Worker-thread AX snapshot with matching start/end window verification and padded screenshot mask back-projection. Clicking an AX target forces manual per-click approval, verifies fresh pixels after clearing preview, runs live AX `hitTest` at the actual settled pointer position before mouse-down, and verifies a relevant visual change after input (rejecting clock-only corner repaints). When permission is absent, the Worker times out, or a target is absent from `uiControls` (for example unlabeled icons or Chromium page bodies without AX trees), planning continues on the screenshot coordinate path. Live real-provider accuracy/token A/B comparisons remain separate from the local HTTP and synthetic verification suite.
+
 ---
 
 # Earlier checks in Open Skydive 0.3.0

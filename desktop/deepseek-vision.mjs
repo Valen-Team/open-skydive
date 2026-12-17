@@ -1,6 +1,6 @@
 import { parseResult } from '../src/actions.mjs'
 import { requestPlan } from './action-stream.mjs'
-import { instructions, requestText, reviewerInstructions, withScreenshotCoordinates } from './vision.mjs'
+import { instructions, requestText, reviewerInstructions, systemInstructions, withScreenshotCoordinates } from './vision.mjs'
 import { enforceVerification, verifyOnly, verifyPrompt, voiceDraft, voiceIntent } from './voice-intent.mjs'
 
 // Use a smaller action vocabulary only for a complete, bounded one-step
@@ -35,16 +35,26 @@ function query(task, indexing) {
     const alignment = ' Match the exact words inside a purple rectangle. Read the number attached to the top edge of that rectangle. Ignore separately outlined icons and partial matches.'
     return { prompt: task.streamTag ? prompt + alignment : prompt, text, limit: 40 }
   }
+  if (task.reviewing) return { prompt: reviewerInstructions, text: requestText(task), limit: 112 }
+  if (verifyOnly(task)) {
+    return {
+      prompt: instructions + '\n' + verifyPrompt,
+      text: requestText({ ...task, axContext: null }),
+      limit: 256,
+      verifying: true,
+    }
+  }
   const text = requestText(task)
-  if (task.reviewing) return { prompt: reviewerInstructions, text, limit: 112 }
-  if (verifyOnly(task))
-    return { prompt: instructions + '\n' + verifyPrompt, text, limit: 256, verifying: true }
   const direct =
     task.config.speed === 'fast' &&
     task.rounds === 1 &&
     !task.config.instructions &&
     (task.unit || voiceDraft(task.goal))
-  return { prompt: direct ? directInstructions : instructions, text, limit: direct ? 256 : 1400 }
+  return {
+    prompt: systemInstructions(direct ? directInstructions : instructions, task),
+    text,
+    limit: direct ? 256 : 1400,
+  }
 }
 
 // A tag is an opaque frame-local ID. The endpoint can never choose the
@@ -136,6 +146,7 @@ async function requestImage(config, task, image, signal, send, indexing) {
     }))
   } catch (e) {
     signal.throwIfAborted()
+    if (e?.message === '无障碍观测已失效') throw e
     throw Error(
       deadline.aborted || e?.name === 'TimeoutError' ? 'DeepSeek 请求超时' : 'DeepSeek 连接失败或响应无效',
     )

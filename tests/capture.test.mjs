@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { toPoint } from '../src/actions.mjs'
-import { viewport } from '../src/viewport.mjs'
-import { snapshot } from '../desktop/capture.mjs'
+import { maskScreenRect, viewport } from '../src/viewport.mjs'
+import { snapshot, snapshotWithMeta } from '../desktop/capture.mjs'
 import { textPlan } from '../desktop/text-model.mjs'
 import { withScreenshotCoordinates } from '../desktop/vision.mjs'
 
@@ -397,4 +397,59 @@ test('snapshot safely handles empty Windows multi-display display_id while rejec
     ),
     /主屏/,
   )
+})
+
+test('3A-2: maskScreenRect and snapshotWithMeta map padded masks back to screen DIPs across non-zero regions, fractional scaling, and moved panels', async () => {
+  // Exact 3A-2 scenario: 1440x900 display, 2880x1800 source, panel (200,20,500,164) -> mask [196,16,508,172] (bottom 188).
+  const display = { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 }, size: { width: 1440, height: 900 } }
+  const rawPanel = { x: 200, y: 20, width: 500, height: 164 }
+  assert.deepEqual(maskScreenRect({ display: display.bounds, region: null, panel: rawPanel }, 2880, 1800), {
+    x: 196,
+    y: 16,
+    width: 508,
+    height: 172,
+  })
+
+  // Non-zero display origin + non-zero region + fractional 1.75x scaling + panel moving during capture.
+  const disp2 = {
+    id: 2,
+    scaleFactor: 1.75,
+    bounds: { x: 100, y: 50, width: 1097, height: 617 },
+    size: { width: 1097, height: 617 },
+  }
+  const region = { x: 120, y: 80, width: 500, height: 400 }
+  const startPanel = { x: 260, y: 150, width: 200, height: 60 }
+  const endPanel = { x: 260, y: 240, width: 200, height: 60 }
+  let panelCalls = 0
+  const panel = { getBounds: () => (panelCalls++ === 0 ? startPanel : endPanel) }
+  const platform = {
+    desktopCapturer: {
+      async getSources({ thumbnailSize }) {
+        return [{ display_id: '2', thumbnail: mockFrame(thumbnailSize) }]
+      },
+    },
+    nativeImage: {
+      createFromBitmap: () => ({ toJPEG: () => Buffer.from('jpg') }),
+    },
+    screen: { getAllDisplays: () => [disp2] },
+  }
+  const res = await snapshotWithMeta(
+    platform,
+    { display: disp2, assertDisplay() {} },
+    panel,
+    region,
+    new AbortController().signal,
+  )
+  assert.equal(res.panelMoved, true)
+  assert.deepEqual(res.area, { x: 220, y: 130, width: 500, height: 400 })
+  // rawPanels preserves both unpadded panel bounds with endPanel last for Control.
+  assert.deepEqual(res.rawPanels, [startPanel, endPanel])
+  assert.equal(res.maskRects.length, 2)
+  // Both screen mask rects conservatively cover their respective raw panels.
+  for (let i = 0; i < 2; i++) {
+    const raw = res.rawPanels[i]
+    const m = res.maskRects[i]
+    assert.ok(m.x <= raw.x && m.y <= raw.y)
+    assert.ok(m.x + m.width >= raw.x + raw.width && m.y + m.height >= raw.y + raw.height)
+  }
 })

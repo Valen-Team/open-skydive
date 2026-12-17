@@ -1,5 +1,5 @@
 import { parseResult } from '../src/actions.mjs'
-import { instructions, requestText, reviewerInstructions, withScreenshotCoordinates } from './vision.mjs'
+import { instructions, requestText, reviewerInstructions, systemInstructions, withScreenshotCoordinates } from './vision.mjs'
 import { requestPlan } from './action-stream.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
 
@@ -62,7 +62,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   const headers = { 'Content-Type': 'application/json' }
   if (key) headers.Authorization = 'Bearer ' + key
   const shortReview = task.reviewing && isDeepSeekTextModel(model)
-  const prompt = task.reviewing ? reviewerInstructions : instructions
+  const prompt = task.reviewing ? reviewerInstructions : systemInstructions(instructions, task)
   const body = {
     model,
     temperature: 0,
@@ -94,6 +94,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
     ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'chat' }))
   } catch (e) {
     signal?.throwIfAborted()
+    if (e?.message === '无障碍观测已失效') throw e
     throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
   }
   signal?.throwIfAborted()
