@@ -598,7 +598,7 @@ function event(op, data) {
       break
     case 'transcript':
       if (data.final) clearVoiceHints()
-      if (micOn) field.placeholder = data.final ? t('正在聆听…') : data.text
+      if (micOn) field.placeholder = data.final ? t(data.hint && data.text ? data.text : '正在聆听…') : data.text
       break
     case 'voiceStage': {
       if (compactVoice && !['following', 'revising', 'checking'].includes(data)) {

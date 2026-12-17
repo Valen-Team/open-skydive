@@ -324,6 +324,7 @@ const translations = {
   '运行 npm run voice:install 安装中英语音包': 'Install local speech with npm run voice:install',
   '无法确认目标窗口，已取消输入': 'Could not confirm the target window. Input cancelled.',
   '指令不完整，请补充': 'The request is incomplete. Please say the full command.',
+  '请再说一遍，或输入完整指令': 'Say that again, or type the full command.',
   '界面已改变，请重新下令': 'The screen changed. Please repeat your command.',
   '已点击一次，无法确认结果，已阻止后续操作':
     'Clicked once. The result is unverified, so further actions were blocked.',
