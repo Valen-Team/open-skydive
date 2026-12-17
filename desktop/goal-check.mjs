@@ -4,7 +4,7 @@ import { choiceAnswer } from './decision-answer.mjs'
 import { selectModel } from './config.mjs'
 import { isJevModel, officialJev, requestJev } from './jev-decision.mjs'
 import { queryValen } from './valen-decision.mjs'
-import { ocrTarget, visibleOnly } from '../src/actions.mjs'
+import { observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
 
 const GOAL_CHECK_TIMEOUT_MS = 1500
 const GOAL_CHECK_MIN_PROBABILITY = 0.95
@@ -60,7 +60,9 @@ function awaitingSave({ goal, history, activity }, rows) {
   // A performed save and newly observed confirmation let the verifier start.
   // The planner can still evaluate any other form of confirmation.
   const last = history?.findLast((event) => !visibleOnly.has(event.name) && event.name !== 'move')
-  const saved = last?.key === 'primary+s' || (last?.name === 'click' && saveControl.test(last[ocrTarget]?.trim()))
+  const saved =
+    last?.key === 'primary+s' ||
+    (last?.name === 'click' && saveControl.test((last[ocrTarget] || last[observedLabel])?.trim()))
   return !saved || !before || rows.flat().some((text) => unsavedStatus.test(text)) ||
     ![...receipts].some((text) => !before.has(text))
 }

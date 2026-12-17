@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict'
+import { MAC_SETTINGS_URLS, runDoctor } from '../desktop/doctor.mjs'
 import { openPractice } from './launch-practice.mjs'
 
 // Exercise the renderer through the same IPC events as Electron. Stub media
 // before navigation so this check never asks for a microphone or screen.
 export async function checkIncrementalUI(browser, origin, lang) {
+  const doctorReport = await runDoctor({
+    platform: 'darwin',
+    nodeVersion: '22.14.0',
+    env: { PATH: '/usr/bin' },
+    config: null,
+    systemPreferences: {
+      isTrustedAccessibilityClient: () => false,
+      getMediaAccessStatus: (kind) => (kind === 'screen' ? 'granted' : 'denied'),
+    },
+    exec: async () => ({ stdout: 'List of available languages:\neng\n' }),
+    checkVoice: () => false,
+  })
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
   const errors = []
@@ -14,7 +27,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
       body: 'export async function openMic(){return true} export function endMic(){}',
     }),
   )
-  await page.addInitScript(() => {
+  await page.addInitScript((doctorReport) => {
     const fresh = new URLSearchParams(location.search).has('fresh')
     const empty = {
       settings: { mode: 'local', desktop: false, speed: 'normal' },
@@ -27,6 +40,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
       chat: { model: 'local-vision', endpoint: 'http://127.0.0.1:8080', local: true },
     }
     window.calls = []
+    window.openedSettings = []
+    let doctorLoads = 0
     window.sky = {
       listen(callback) {
         window.receive = callback
@@ -37,6 +52,30 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'boot' && fresh) return empty
         if (op === 'exit') return window.receive('configured', empty.settings)
         if (op === 'installVoice') return { voice: true }
+        if (op === 'doctor') {
+          doctorLoads++
+          if (doctorLoads > 1) {
+            return {
+              ok: false,
+              platform: 'darwin',
+              checks: [
+                { id: 'blank', label: 'Unsupported', status: 'warn', detail: 'n/a', fix: '   ' },
+                {
+                  id: 'escaped',
+                  label: 'Safety Check',
+                  status: 'missing',
+                  detail: 'missing',
+                  fix: '<img src=x onerror=alert(1)>',
+                },
+              ],
+            }
+          }
+          return doctorReport
+        }
+        if (op === 'openSettings') {
+          window.openedSettings.push(data)
+          return true
+        }
         if (op === 'boot' && location.search.includes('locked'))
           return { ...empty, connection: { source: 'locked' } }
         if (op === 'unlockConnection')
@@ -72,7 +111,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'selectRegion') return { width: 640, height: 480 }
       },
     }
-  })
+  }, doctorReport)
   const $ = (id) => page.locator('#' + id)
   const emit = (op, data) => page.evaluate(([op, data]) => window.receive(op, data), [op, data])
   const url = origin + '/ui/index.html?lang=' + lang
@@ -245,6 +284,12 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await previews.count(), 0)
   await $('mic').click()
   await page.waitForSelector('#mic[aria-pressed="true"]')
+  // The mic opens before the recognizer finishes loading. Stay busy until it reports ready.
+  assert.equal(await $('mic').getAttribute('aria-busy'), 'true')
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Preparing speech…' : '正在准备语音…')
+  await emit('voiceReady')
+  assert.equal(await $('mic').getAttribute('aria-busy'), 'false')
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Listening…' : '正在聆听…')
   await emit('transcript', { text: 'click Save', final: false })
   const stages = {
     following: lang === 'en' ? 'Listening for the next step' : '等待后半句',
@@ -259,6 +304,32 @@ export async function checkIncrementalUI(browser, origin, lang) {
   }
   await emit('voiceStage', '')
   assert(await $('voiceStage').isHidden())
+  const listening = lang === 'en' ? 'Listening…' : '正在聆听…'
+  const retryHint = lang === 'en' ? 'Say that again, or type the full command.' : '请再说一遍，或输入完整指令'
+  await emit('transcript', { text: '', final: true })
+  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  await emit('transcript', { text: 'click Save', final: false })
+  await emit('voiceStage', 'planning')
+  await emit('voicePreview', hint)
+  assert.equal(await $('prompt').getAttribute('placeholder'), 'click Save')
+  await emit('transcript', { text: 'click Save', final: true })
+  assert(await $('voiceStage').isHidden())
+  assert.equal(await previews.count(), 0)
+  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  await emit('voiceStage', 'planning')
+  await emit('voicePreview', hint)
+  await emit('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
+  assert(await $('voiceStage').isHidden())
+  assert.equal(await previews.count(), 0)
+  assert.equal(await $('prompt').getAttribute('placeholder'), retryHint)
+  await emit('transcript', { text: '', final: true, hint: true })
+  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  await emit('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
+  assert.equal(await $('prompt').getAttribute('placeholder'), retryHint)
+  await emit('transcript', { text: 'click Sunset', final: false })
+  assert.equal(await $('prompt').getAttribute('placeholder'), 'click Sunset')
+  await emit('transcript', { text: '', final: true })
+  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
   await emit('voicePreview', { name: 'clear' })
   await emit('voicePreview', mark)
   await emit('voicePreview', hint)
@@ -449,6 +520,42 @@ export async function checkIncrementalUI(browser, origin, lang) {
       () => !window.applied.prelocate && !window.applied.continuous && window.applied.incremental,
     ),
   )
+  await $('config').click()
+  await $('doctorBox').locator('summary').click()
+  const doctorItem = (id) => page.locator('#doctorList .doctorItem[data-check="' + id + '"]')
+  await doctorItem('speech').waitFor()
+  assert.equal(await page.locator('#doctorList .doctorItem').count(), doctorReport.checks.length)
+  const speechFix = doctorReport.checks.find((c) => c.id === 'speech').fix
+  assert.equal(await doctorItem('speech').locator('.doctorFix').textContent(), speechFix)
+  assert.equal(await doctorItem('speech').locator('button').count(), 0)
+  const accessFix = doctorReport.checks.find((c) => c.id === 'accessibility').fix
+  assert.equal(await doctorItem('accessibility').locator('.doctorFix').textContent(), accessFix)
+  const accessBtn = doctorItem('accessibility').locator('button')
+  assert.equal(await accessBtn.textContent(), lang === 'en' ? 'Open Settings' : '打开系统设置')
+  await accessBtn.click()
+  const micFix = doctorReport.checks.find((c) => c.id === 'microphone').fix
+  assert.equal(await doctorItem('microphone').locator('.doctorFix').textContent(), micFix)
+  await doctorItem('microphone').locator('button').click()
+  assert.deepEqual(await page.evaluate(() => window.openedSettings), [
+    MAC_SETTINGS_URLS.accessibility,
+    MAC_SETTINGS_URLS.microphone,
+  ])
+  assert.equal(await doctorItem('screen').locator('.doctorFix').count(), 0)
+  assert.equal(await doctorItem('screen').locator('button').count(), 0)
+  assert.equal(await doctorItem('tesseract').locator('.doctorFix').count(), 0)
+  assert.equal(await doctorItem('node').locator('.doctorFix').count(), 0)
+  const modelsFix = doctorReport.checks.find((c) => c.id === 'models').fix
+  assert.equal(await doctorItem('models').locator('.doctorFix').textContent(), modelsFix)
+  assert.equal(await $('settings').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+  await $('refreshDoctor').click()
+  await doctorItem('escaped').waitFor()
+  assert.equal(await page.locator('#doctorList .doctorItem').count(), 2)
+  assert.equal(await doctorItem('blank').locator('.doctorFix').count(), 0)
+  assert.equal(
+    await doctorItem('escaped').locator('.doctorFix').textContent(),
+    '<img src=x onerror=alert(1)>',
+  )
+  assert.equal(await doctorItem('escaped').locator('.doctorFix img').count(), 0)
   assert.deepEqual(errors, [])
   await page.close()
   console.log(lang, 'incremental speech consent, hints and canvas isolation OK')

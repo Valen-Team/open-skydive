@@ -577,3 +577,199 @@ test('captureNative forwards abort signal to readFile and always cleans up temp 
     assert.deepEqual(cleaned, ['/tmp/cap.jpg'])
   }
 })
+
+test('skydive_verify reports failed, verified, and uncertain outcomes without repeating desktop actions', async () => {
+  let fixed = false
+  const bridgeCalls = []
+  const server = createMcpServer({
+    bridge: {
+      observe: async () => {
+        bridgeCalls.push('observe')
+        return SAMPLE_IMG
+      },
+      act: async () => {
+        bridgeCalls.push('act')
+        throw Error('should never act during verify')
+      },
+      submit: async () => {
+        bridgeCalls.push('submit')
+        throw Error('should never submit during verify')
+      },
+      annotate: async () => {
+        bridgeCalls.push('annotate')
+        throw Error('should never annotate during verify')
+      },
+      stop: async () => {
+        bridgeCalls.push('stop')
+      },
+    },
+    ocr: {
+      scan: async () =>
+        fixed
+          ? [
+              { text: 'Filter: Active', x: 140, y: 80, width: 120, height: 24 },
+              { text: 'Task A · Active', x: 240, y: 180, width: 180, height: 24 },
+            ]
+          : [
+              { text: 'Filter: Active', x: 140, y: 80, width: 120, height: 24 },
+              { text: 'Task A · Draft', x: 240, y: 180, width: 180, height: 24 },
+              { text: 'Task B · Archived', x: 240, y: 220, width: 180, height: 24 },
+            ],
+      clear() {},
+    },
+    valen: {
+      ask: async ({ text, questions }) => {
+        const evidence = JSON.parse(text)
+        const rows = evidence.ocr.map((item) => item.text).join(' | ')
+        const mismatch = rows.includes('Draft') || rows.includes('Archived')
+        return {
+          model: 'valen-2b',
+          answers: [
+            {
+              name: questions[0].name,
+              type: 'choice',
+              choice: mismatch ? 'failed' : 'verified',
+              probabilities: mismatch
+                ? [
+                    { value: 'failed', probability: 0.94 },
+                    { value: 'verified', probability: 0.04 },
+                    { value: 'uncertain', probability: 0.02 },
+                  ]
+                : [
+                    { value: 'verified', probability: 0.96 },
+                    { value: 'failed', probability: 0.02 },
+                    { value: 'uncertain', probability: 0.02 },
+                  ],
+            },
+          ],
+        }
+      },
+      locate: async () => {
+        throw Error('should not locate')
+      },
+    },
+  })
+
+  const expected = 'Active filter is selected and only Active rows are shown'
+  const firstReply = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'skydive_verify', arguments: { expected, include_ocr: true } },
+  })
+  const first = JSON.parse(firstReply.result.content[0].text)
+  assert.equal(first.status, 'failed')
+  assert.match(first.explanation, /Mismatch.*Task A · Draft/)
+  assert.equal(first.source, 'bridge')
+  assert.equal(first.confidence, 0.94)
+  assert.deepEqual(bridgeCalls, ['observe'])
+
+  // After a coding agent fixes the filter, run the exact same check again.
+  fixed = true
+  const secondReply = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'skydive_verify', arguments: { expected, include_ocr: true } },
+  })
+  const second = JSON.parse(secondReply.result.content[0].text)
+  assert.equal(second.status, 'verified')
+  assert.match(second.explanation, /Verified.*Task A · Active/)
+  assert.equal(second.confidence, 0.96)
+  assert.deepEqual(bridgeCalls, ['observe', 'observe'])
+
+  // Low-confidence, explicit uncertain, or malformed choice distributions map to uncertain.
+  for (const answer of [
+    {
+      name: 'outcome',
+      type: 'choice',
+      choice: 'uncertain',
+      probabilities: [
+        { value: 'uncertain', probability: 0.7 },
+        { value: 'verified', probability: 0.2 },
+        { value: 'failed', probability: 0.1 },
+      ],
+      explanation: 'Modal covers the table rows.',
+    },
+    {
+      name: 'outcome',
+      type: 'choice',
+      choice: 'verified',
+      probabilities: [
+        { value: 'verified', probability: 0.55 },
+        { value: 'failed', probability: 0.25 },
+        { value: 'uncertain', probability: 0.2 },
+      ],
+      explanation: 'All rows match.',
+    },
+    {
+      name: 'outcome',
+      type: 'choice',
+      choice: 'verified',
+      probability: 0.99,
+      explanation: 'Scalar probability without distribution.',
+    },
+    {
+      name: 'outcome',
+      type: 'choice',
+      choice: 'verified',
+      probabilities: [{ value: 'verified', probability: '0.99' }],
+    },
+  ]) {
+    const uncertainServer = createMcpServer({
+      bridge: null,
+      capture: async () => SAMPLE_IMG,
+      valen: { ask: async () => ({ model: 'valen-2b', answers: [answer] }), locate: async () => ({}) },
+    })
+    const reply = await uncertainServer.runTool('skydive_verify', { expected })
+    const parsed = JSON.parse(reply.content[0].text)
+    assert.equal(parsed.status, 'uncertain')
+    if (answer.choice === 'uncertain' && answer.explanation) {
+      assert.equal(parsed.confidence, 0.7)
+      assert.equal(parsed.explanation, answer.explanation)
+    } else {
+      assert.equal(parsed.confidence, undefined)
+      assert.match(parsed.explanation, /Uncertain:/)
+    }
+  }
+
+  // Duplicate outcome answers fail closed to uncertain.
+  const dupServer = createMcpServer({
+    bridge: null,
+    capture: async () => SAMPLE_IMG,
+    valen: {
+      ask: async () => ({
+        model: 'valen-2b',
+        answers: [
+          {
+            name: 'outcome',
+            type: 'choice',
+            choice: 'verified',
+            probabilities: [
+              { value: 'verified', probability: 0.95 },
+              { value: 'failed', probability: 0.03 },
+              { value: 'uncertain', probability: 0.02 },
+            ],
+            explanation: 'Duplicate verified answer.',
+          },
+          {
+            name: 'outcome',
+            type: 'choice',
+            choice: 'failed',
+            probabilities: [
+              { value: 'failed', probability: 0.95 },
+              { value: 'verified', probability: 0.03 },
+              { value: 'uncertain', probability: 0.02 },
+            ],
+          },
+        ],
+      }),
+      locate: async () => ({}),
+    },
+  })
+  const dupReply = await dupServer.runTool('skydive_verify', { expected })
+  const dupParsed = JSON.parse(dupReply.content[0].text)
+  assert.equal(dupParsed.status, 'uncertain')
+  assert.equal(dupParsed.confidence, undefined)
+  assert.match(dupParsed.explanation, /Uncertain/)
+})

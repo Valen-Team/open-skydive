@@ -148,9 +148,9 @@ function scan(image, signal, language, mode, { exec = execFile, env = process.en
         env: tesseractEnv(env, platform, { LANG: 'C.UTF-8', OMP_THREAD_LIMIT: '1' }),
       },
       (err, out) => {
-        if (err)
-          return reject(Error('Local OCR unavailable. Install Tesseract and the configured language pack.'))
         try {
+          signal.throwIfAborted()
+          if (err) throw Error('Local OCR unavailable. Install Tesseract and the configured language pack.')
           resolve(readBoxes(out))
         } catch (e) {
           reject(e)

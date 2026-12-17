@@ -1,5 +1,5 @@
 import { choiceAnswer } from './decision-answer.mjs'
-import { canShareTaskApproval, ocrTarget } from '../src/actions.mjs'
+import { canShareTaskApproval, observedLabel, ocrTarget } from '../src/actions.mjs'
 import { matchingLabels } from './ocr.mjs'
 import { queryValen } from './valen-decision.mjs'
 import { voiceLabel } from './voice-intent.mjs'
@@ -124,7 +124,7 @@ export function routeSpeech(result, { justOpened, explicitRevision }) {
 export function actionEvidence(a) {
   return {
     type: a.name === 'key' ? 'press_key' : a.name,
-    target_id: a[ocrTarget] || null,
+    target_id: a[ocrTarget] || a[observedLabel] || null,
     ...(a.key && { value: a.key }),
     ...(a.x != null && { point: [a.x / 1000, a.y / 1000] }),
   }
@@ -357,7 +357,7 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
   review.preparedRisk = (action, scene) => {
     // Bind all fields used by checkRisk, not merely the name of the target.
     if (!prepared || earlySignal?.aborted || scene.frame !== frame || Object.keys(scene.state).length ||
-        action.name !== 'click' || action[ocrTarget] || action.key ||
+        action.name !== 'click' || action[ocrTarget] || action[observedLabel] || action.key ||
         action.x !== prepared.x || action.y !== prepared.y) return
     timing?.('riskReused', performance.now())
     return prepared.risk
@@ -373,7 +373,7 @@ export async function checkRisk(decide, { action, scene, signal, activity }) {
     input: {
       proposed_action: actionEvidence(action),
       current: scene.state,
-      control: scene.state.focusedTarget ?? action[ocrTarget] ?? null,
+      control: scene.state.focusedTarget ?? action[ocrTarget] ?? action[observedLabel] ?? null,
     },
     image: scene.frame,
     questions: [question],

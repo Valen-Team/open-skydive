@@ -516,6 +516,10 @@ p {
   animation-delay: -0.45s;
   height: 100%;
 }
+#mic[aria-busy='true'] .wave b {
+  animation-play-state: paused;
+  opacity: 0.45;
+}
 @keyframes wave {
   to {
     transform: scaleY(0.35);
@@ -835,6 +839,31 @@ input[type='checkbox'] {
 #modelSetup {
   user-select: text;
   overflow-wrap: anywhere;
+}
+.doctorItem {
+  padding: 4px 0;
+  font-size: 12px;
+}
+.doctorRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.doctorRow > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.doctorRow button {
+  flex: none;
+}
+.doctorFix {
+  margin-top: 2px;
+  padding-left: 14px;
+  color: var(--muted);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 #model,
 #scope {

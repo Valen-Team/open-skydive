@@ -22,6 +22,7 @@ let caps = {},
   settingsOpen = false
 let acting,
   micOn = false,
+  voiceReady = false,
   compactVoice = false,
   launch,
   desktopFromLaunch = false,
@@ -104,6 +105,8 @@ function refresh() {
   $('submit').hidden = active && !field.value.trim()
   $('submit').disabled = !field.value.trim()
   $('mic').setAttribute('aria-pressed', String(micOn))
+  // The recognizer can take seconds to load. Audio queues meanwhile, so say so.
+  $('mic').setAttribute('aria-busy', String(micOn && !voiceReady))
   $('mic').title = t(micOn ? '断开语音' : '开始说话')
   $('mic').querySelector('i').hidden = micOn
   $('mic').querySelector('.wave').hidden = !micOn
@@ -113,7 +116,9 @@ function refresh() {
   } else if (field.value) $('voiceStage').hidden = true
   field.placeholder = t(
     micOn
-      ? '正在聆听…'
+      ? voiceReady
+        ? '正在聆听…'
+        : '正在准备语音…'
       : active
         ? '输入新的指令以调整…'
         : cfg.desktop && cfg.mode === 'local' && cfg.guide
@@ -508,6 +513,7 @@ function acceptsVoiceHints() {
 function endListening() {
   endMic()
   micOn = false
+  voiceReady = false
   clearVoiceHints()
   $('mic').disabled = false
   refresh()
@@ -531,6 +537,7 @@ async function listen() {
   $('home').disabled = true
   try {
     const inStudio = studio.active
+    voiceReady = false
     const rate = await call('mic', inStudio ? 'studio' : true)
     if (settingsOpen || studio.active !== inStudio) return call('mic', false)
     if (rate && (await openMic(rate))) {
@@ -539,6 +546,7 @@ async function listen() {
         return call('mic', false)
       }
       micOn = true
+      if (inStudio) studio.status(t(voiceReady ? '正在聆听…' : '正在准备语音…'))
       refresh()
     }
   } catch (e) {
@@ -590,6 +598,11 @@ function event(op, data) {
     case 'endMic':
       endListening()
       break
+    case 'voiceReady':
+      voiceReady = true
+      if (studio.active && micOn) studio.status(t('正在聆听…'))
+      refresh()
+      break
     case 'studioTranscript':
       if (studio.active && micOn) {
         if (data.final) studio.submit(data.text)
@@ -598,7 +611,7 @@ function event(op, data) {
       break
     case 'transcript':
       if (data.final) clearVoiceHints()
-      if (micOn) field.placeholder = data.final ? t('正在聆听…') : data.text
+      if (micOn) field.placeholder = data.final ? t(data.hint && data.text ? data.text : '正在聆听…') : data.text
       break
     case 'voiceStage': {
       if (compactVoice && !['following', 'revising', 'checking'].includes(data)) {
@@ -1041,9 +1054,11 @@ if (native) {
       const data = await call('doctor')
       list.replaceChildren()
       for (const item of data.checks) {
+        const entry = document.createElement('div')
+        entry.className = 'doctorItem'
+        if (item.id) entry.dataset.check = item.id
         const row = document.createElement('div')
-        row.style.cssText =
-          'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;font-size:12px'
+        row.className = 'doctorRow'
         const left = document.createElement('span')
         const dot = item.status === 'ok' ? '● ' : item.status === 'warn' ? '◐ ' : '○ '
         left.textContent = dot + item.label + ': ' + item.detail
@@ -1056,7 +1071,15 @@ if (native) {
           btn.onclick = () => call('openSettings', item.settingsUrl).catch(report)
           row.append(btn)
         }
-        list.append(row)
+        entry.append(row)
+        const fix = typeof item.fix === 'string' ? item.fix.trim() : ''
+        if (item.status !== 'ok' && fix) {
+          const hint = document.createElement('div')
+          hint.className = 'doctorFix'
+          hint.textContent = fix
+          entry.append(hint)
+        }
+        list.append(entry)
       }
     } catch (e) {
       list.textContent = e.message || String(e)
