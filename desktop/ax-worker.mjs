@@ -45,6 +45,15 @@ export function runAxWorker(port, config = {}, createBackend = loadDefaultBacken
       return
     }
     if (closed) return
+    if (msg.type === 'warmup') {
+      try {
+        const reader = await ensureBackend()
+        if (!closed) port.postMessage({ type: 'ready', ok: Boolean(reader) })
+      } catch {
+        if (!closed) port.postMessage({ type: 'ready', ok: false })
+      }
+      return
+    }
     const { id, type, request = {} } = msg
     if (type !== 'snapshot' && type !== 'hitTest') return
 

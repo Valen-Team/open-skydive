@@ -378,3 +378,88 @@ test('recognize preserves abort and StalePlan reasons while keeping non-abort OC
     /Local OCR unavailable/,
   )
 })
+
+test('text planner handles fenced JSON edits, array content blocks, unique label punctuation, and optional-param fallback', async () => {
+  const labels = [
+    { text: 'Note Title:', x: 200, y: 120, width: 80, height: 20 },
+    { text: 'Event Name *', x: 200, y: 200, width: 90, height: 20 },
+    { text: '|Summary', x: 200, y: 280, width: 70, height: 20 },
+  ]
+  const targets = Object.fromEntries(labels.map((b, i) => ['t' + i, b]))
+
+  // Markdown-fenced edit JSON resolves cleanly instead of falling back to parseResult and failing on unknown action "edit".
+  const fencedEdit = '```json\n{"actions":[{"name":"edit","label":"Note Title","text":"Architecture v2"}]}\n```'
+  const resolved = resolveTextActions(fencedEdit, targets, undefined, labels)
+  assert.deepEqual(resolved, [
+    { name: 'click', x: 200, y: 120 },
+    { name: 'key', key: 'primary+a' },
+    { name: 'type', text: 'Architecture v2' },
+  ])
+
+  // Leading cursor pipe without space and trailing "*" also resolve uniquely.
+  const pipeResolved = resolveTextActions(
+    JSON.stringify({ actions: [{ name: 'edit', label: 'Summary', text: 'All green' }] }),
+    targets,
+    undefined,
+    labels,
+  )
+  assert.equal(pipeResolved[0].y, 280)
+
+  const starResolved = resolveTextActions(
+    JSON.stringify({ actions: [{ name: 'edit', label: 'Event Name', text: 'Q4' }] }),
+    targets,
+    undefined,
+    labels,
+  )
+  assert.equal(starResolved[0].y, 200)
+
+  // Duplicate punctuation-equivalent labels must still fail closed as ambiguous.
+  const dupLabels = [
+    { text: 'Name:', x: 200, y: 100, width: 60, height: 20 },
+    { text: 'Name *', x: 200, y: 200, width: 60, height: 20 },
+  ]
+  const dupTargets = Object.fromEntries(dupLabels.map((b, i) => ['t' + i, b]))
+  assert.throws(
+    () =>
+      resolveTextActions(
+        JSON.stringify({ actions: [{ name: 'edit', label: 'Name', text: 'Chris' }] }),
+        dupTargets,
+        undefined,
+        dupLabels,
+      ),
+    /找到多个相同的控件/,
+  )
+
+  // Array message content and single optional-parameter fallback on 400/422.
+  const bodies = []
+  const actions = await textPlan(
+    { responses: 'https://example.invalid/v1/responses', token: 'test', model: 'deepseek-v4.1-flash-1017' },
+    { goal: 'Set Note Title to Architecture v2', config: {}, memory: [], history: [] },
+    labels,
+    new AbortController().signal,
+    async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      bodies.push(parsed)
+      if (bodies.length === 1) {
+        return Response.json(
+          { error: { param: 'reasoning_effort', code: 'unsupported_parameter', message: 'Unknown parameter: reasoning_effort' } },
+          { status: 400 },
+        )
+      }
+      return Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: [{ type: 'text', text: fencedEdit }] },
+          },
+        ],
+      })
+    },
+  )
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[0].reasoning_effort, 'none')
+  assert.equal(bodies[1].reasoning_effort, undefined)
+  assert.equal(actions[0].name, 'click')
+  assert.equal(actions[0].y, 120)
+  assert.equal(actions[2].text, 'Architecture v2')
+})

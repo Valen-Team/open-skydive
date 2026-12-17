@@ -1383,3 +1383,94 @@ test('3A-2: snapshot excludes buttons overlapping padded screenshot maskRects wi
   assert.deepEqual(res.observation.scope.panels, [rawPanel])
   assert.equal(api.activeRefs, 0)
 })
+
+test('collector warmup preloads worker once, applies cold-start grace only to un-warmed default budgets, and worker reuses backend', async () => {
+  const sent = []
+  let spawns = 0
+  class WarmupWorker extends EventEmitter {
+    constructor() {
+      super()
+      spawns++
+    }
+    postMessage(msg) {
+      sent.push(msg)
+      if (msg.type === 'close') {
+        setImmediate(() => this.emit('exit', 0))
+        return
+      }
+      if (msg.type === 'warmup') {
+        setImmediate(() => this.emit('message', { type: 'ready', ok: true }))
+        return
+      }
+      setImmediate(() =>
+        this.emit('message', {
+          id: msg.id,
+          result: { ok: true, observation: { observationId: 'w-' + msg.id, candidates: [] }, stats: { elapsedMs: 2 } },
+        }),
+      )
+    }
+    terminate() {
+      this.emit('exit', 0)
+      return Promise.resolve(0)
+    }
+  }
+
+  // Linux never spawns on warmup.
+  const linux = createAxCollector({ platform: 'linux', WorkerType: WarmupWorker })
+  assert.equal(linux.warmup(), false)
+  assert.equal(spawns, 0)
+
+  // Un-warmed cold-start snapshot receives defaultBudgetMs + coldStartGraceMs when request.budgetMs is omitted.
+  const cold = createAxCollector({
+    platform: 'darwin',
+    WorkerType: WarmupWorker,
+    defaultBudgetMs: 150,
+    coldStartGraceMs: 350,
+  })
+  const rCold = await cold.snapshot({ pid: 10 })
+  assert.equal(rCold.ok, true)
+  assert.equal(sent.at(-1).request.budgetMs, 500)
+  assert.equal(cold.status().warmed, true)
+  // After first reply, default-budget snapshot returns to defaultBudgetMs.
+  const rWarm = await cold.snapshot({ pid: 10 })
+  assert.equal(rWarm.ok, true)
+  assert.equal(sent.at(-1).request.budgetMs, 150)
+  await cold.close()
+
+  // Explicit warmup marks worker warmed before the first snapshot.
+  const pre = createAxCollector({
+    platform: 'darwin',
+    WorkerType: WarmupWorker,
+    defaultBudgetMs: 150,
+    coldStartGraceMs: 350,
+  })
+  assert.equal(pre.warmup(), true)
+  assert.equal(pre.warmup(), false)
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(pre.status().warmed, true)
+  await pre.snapshot({ pid: 10 })
+  assert.equal(sent.at(-1).request.budgetMs, 150)
+  await pre.close()
+
+  // runAxWorker handles warmup once and reuses the initialized backend for snapshots.
+  const port = new EventEmitter()
+  const replies = []
+  port.postMessage = (m) => replies.push(m)
+  port.close = () => {}
+  let backendCreations = 0
+  runAxWorker(port, { platform: 'darwin' }, () => {
+    backendCreations++
+    return {
+      snapshot: () => ({ ok: true, observation: { candidates: [] }, stats: { elapsedMs: 1 } }),
+      close() {},
+    }
+  })
+  port.emit('message', { type: 'warmup' })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(replies[0], { type: 'ready', ok: true })
+  port.emit('message', { id: 1, type: 'snapshot', request: { budgetMs: 150, sentAt: Date.now() } })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(replies[1].result.ok, true)
+  assert.equal(backendCreations, 1)
+  port.emit('message', { type: 'close' })
+})

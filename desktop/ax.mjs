@@ -4,6 +4,7 @@ import { compareEvidence } from './capture.mjs'
 import { AX_VISION_SLOTS } from './native-route.mjs'
 
 const DEFAULT_BUDGET_MS = 150
+const COLD_START_GRACE_MS = 350
 const CLOSE_GRACE_MS = 300
 
 function sameRect(a, b) {
@@ -45,7 +46,7 @@ export async function captureDesktopSample({
   assertDisplay,
   getAxCollector,
   excludePid = process.pid,
-  budgetMs = DEFAULT_BUDGET_MS,
+  budgetMs,
 }) {
   if (!isEligibleAxPlan(task, provider)) {
     return recentImage(signal, compact)
@@ -74,7 +75,7 @@ export async function captureDesktopSample({
       maskRects: cap.maskRects,
       display: getDisplay(),
       excludePid,
-      budgetMs,
+      ...(budgetMs != null ? { budgetMs } : {}),
     },
     signal,
   )
@@ -166,6 +167,7 @@ export function createAxCollector({
   workerUrl = new URL('./ax-worker.mjs', import.meta.url),
   workerData = { platform },
   defaultBudgetMs = DEFAULT_BUDGET_MS,
+  coldStartGraceMs = COLD_START_GRACE_MS,
   now = () => performance.now(),
 } = {}) {
   let worker = null
@@ -174,6 +176,7 @@ export function createAxCollector({
   let nextId = 0
   let inFlight = null
   let stalled = false
+  let warmed = false
 
   function detachInFlight(entry) {
     if (!entry) return
@@ -194,6 +197,7 @@ export function createAxCollector({
     if (worker !== failedWorker) return
     worker = null
     stalled = false
+    warmed = false
     const active = inFlight
     inFlight = null
     if (active && !active.settled) {
@@ -207,10 +211,15 @@ export function createAxCollector({
     worker = w
     w.on('message', (msg) => {
       if (worker !== w || !msg || typeof msg !== 'object') return
+      if (msg.type === 'ready') {
+        if (msg.ok) warmed = true
+        return
+      }
       const active = inFlight
       if (!active || active.id !== msg.id) return
       inFlight = null
       stalled = false
+      warmed = true
       if (active.settled) {
         // Late response after timeout/abort: discard without overwriting current state.
         return
@@ -241,7 +250,10 @@ export function createAxCollector({
       })
     }
 
-    const budgetMs = Math.max(15, request.budgetMs ?? defaultBudgetMs)
+    const budgetMs = Math.max(
+      15,
+      request.budgetMs != null ? request.budgetMs : defaultBudgetMs + (warmed ? 0 : coldStartGraceMs),
+    )
     const startedAt = now()
     const sentAt = Date.now()
     const id = (nextId = (nextId + 1) >>> 0 || 1)
@@ -259,7 +271,6 @@ export function createAxCollector({
           stats: { elapsedMs: roundMs(now() - startedAt), budgetExceeded: true },
         })
       }, budgetMs)
-      entry.timer.unref?.()
 
       if (signal) {
         entry.onAbort = () => {
@@ -290,9 +301,19 @@ export function createAxCollector({
   }
 
   return {
+    warmup() {
+      if (closed || platform !== 'darwin' || worker) return false
+      try {
+        const w = ensureWorker()
+        w.postMessage({ type: 'warmup' })
+        return true
+      } catch {
+        return false
+      }
+    },
     snapshot: (request, signal) => dispatch('snapshot', request, signal),
     hitTest: (request, signal) => dispatch('hitTest', request, signal),
-    status: () => ({ active: Boolean(worker), busy: Boolean(inFlight), stalled, closed }),
+    status: () => ({ active: Boolean(worker), busy: Boolean(inFlight), stalled, warmed, closed }),
     close() {
       if (closePromise) return closePromise
       closed = true
