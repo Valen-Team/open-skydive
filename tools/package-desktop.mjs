@@ -73,7 +73,7 @@ function smokeTest() {
   const model = join(home, '.cache/open-skydive', modelName)
   mkdirSync(model, { recursive: true })
   for (const file of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'])
-    writeFileSync(join(model, file), '')
+    writeFileSync(join(model, file), 'x')
   execFileSync(join(bundle, 'install-voice'), [join(home, 'unused.tar.bz2')], {
     cwd: home,
     env: { HOME: home, PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH },

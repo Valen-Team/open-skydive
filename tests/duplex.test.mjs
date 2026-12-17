@@ -406,3 +406,69 @@ test('only the running clause can own its final speech hold', async () => {
   await run
   assert.deepEqual(clicks, ['click'])
 })
+
+test('a split correction submits only the replacement without continuous speech or a draft', () => {
+  const { turns, events } = setup()
+  turns.local('Select Completed, actually', true)
+  assert.deepEqual(events, ['takeover'])
+  turns.local('Active', true)
+  assert.deepEqual(events, ['takeover', 'clear', 'submit Select Active'])
+})
+
+test('a standalone no cancels a punctuated correction without a draft', () => {
+  const { turns, events } = setup()
+  turns.local('Click Sunset, actually,', true)
+  turns.local('No.', true)
+  assert.deepEqual(events, ['takeover', 'clear', 'stop'])
+})
+
+test('dual speech classifier pauses on an English or Chinese correction cue and cancels on stop or timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = []
+  let incomplete = 0
+  const turns = new SpeechTurns({
+    preview: { partial() {}, cancel() {} },
+    timing() {},
+    transcript() {},
+    prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+    classify: () => () => 'start',
+    incomplete: () => incomplete++,
+    submit: (text, route) => events.push([route ?? 'start', text]),
+    stop: () => events.push(['stop']),
+  })
+  turns.local('Click Sunset, actually', true)
+  assert.equal(events.length, 0)
+  turns.local('click Favorite', true)
+  await flush()
+  assert.deepEqual(events, [['start', 'click Favorite']])
+
+  events.length = 0
+  turns.local('Click Sunset, actually', true)
+  turns.local('nevermind', true)
+  await flush()
+  assert.equal(turns.current, null)
+  assert.deepEqual(events, [])
+  t.mock.timers.tick(1200)
+  assert.equal(incomplete, 0)
+
+  for (const cue of ['actually', 'actually,', 'correction']) {
+    turns.local('Click Sunset, ' + cue, true)
+    turns.local('no', true)
+    await flush()
+    assert.equal(turns.current, null)
+    assert.deepEqual(events, [])
+    t.mock.timers.tick(1200)
+    assert.equal(incomplete, 0)
+  }
+
+  turns.local('Select Completed, actually', true)
+  await flush()
+  assert.deepEqual(events, [])
+  turns.local('Active', true)
+  await flush()
+  assert.deepEqual(events, [['start', 'Select Active']])
+
+  turns.local('点击日落，不对', true)
+  t.mock.timers.tick(1200)
+  assert.equal(incomplete, 1)
+})

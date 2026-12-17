@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { loadConfig } from '../desktop/config.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from '../desktop/doctor.mjs'
 
@@ -162,4 +164,43 @@ test('runDoctor recognizes keyless private-network chat models as configured', a
   const models = report.checks.find((c) => c.id === 'models')
   assert.equal(models.status, 'ok')
   assert.match(models.detail, /Chat \(qwen2\.5vl @ http:\/\/192\.168\.1\.20:11434\)/)
+})
+
+test('doctor CLI --json prints only summary fields, hides credentials and keeps text output and exit codes', () => {
+  const script = fileURLToPath(new URL('../tools/doctor.mjs', import.meta.url))
+  const secrets = {
+    ANTHROPIC_API_KEY: 'top-secret-anthropic-key',
+    DEEPSEEK_API_KEY: 'top-secret-deepseek-key',
+    OPENAI_API_KEY: 'top-secret-openai-key',
+    VALEN_API_KEY: 'top-secret-valen-key',
+  }
+  const env = { PATH: process.env.PATH, ...secrets }
+  const text = spawnSync(process.execPath, [script], { encoding: 'utf8', env })
+  const json = spawnSync(process.execPath, [script, '--json'], { encoding: 'utf8', env })
+
+  assert.equal(text.error, undefined)
+  assert.equal(json.error, undefined)
+  assert.match(text.stdout, /^Open Skydive Doctor \(/)
+  assert.match(text.stdout, /^\[(OK|WARN|MISSING)\] /m)
+  assert.doesNotMatch(text.stdout, /"platform"/)
+
+  const output = JSON.parse(json.stdout)
+  assert.deepEqual(Object.keys(output).sort(), ['checks', 'ok', 'platform'])
+  assert.equal(output.platform, process.platform)
+  assert.equal(typeof output.ok, 'boolean')
+  assert.ok(Array.isArray(output.checks) && output.checks.length > 0)
+  for (const check of output.checks) {
+    assert.deepEqual(Object.keys(check).sort(), ['id', 'status'])
+    assert.equal(typeof check.id, 'string')
+    assert.match(check.status, /^(ok|warn|missing)$/)
+  }
+  assert.equal(output.ok, output.checks.every((c) => c.status !== 'missing'))
+  assert.equal(text.status, json.status)
+  assert.equal(json.status, output.ok ? 0 : 1)
+  for (const result of [text, json]) {
+    for (const secret of Object.values(secrets)) {
+      assert.doesNotMatch(result.stdout, new RegExp(secret))
+      assert.doesNotMatch(result.stderr, new RegExp(secret))
+    }
+  }
 })

@@ -17,12 +17,13 @@ try {
   for (const path of ['/.env', '/desktop/config.mjs', '/.git/config', '/package.json', '/%2e%2e/.env']) {
     assert.equal((await fetch(origin + path)).status, 404)
   }
-  for (const [url, lang, width, height] of [
+  const layouts = [
     [origin + '/ui/index.html', 'zh-CN', 1100, 800],
     [standalone, 'en', 1120, 820],
     [standalone, 'zh', 390, 844],
     [standalone, 'en', 390, 844],
-  ]) {
+  ]
+  async function checkLayout([url, lang, width, height]) {
     if (url.startsWith('file:') && !existsSync('out/open-skydive.html'))
       throw Error('Run npm run build:demo first')
     const page = await browser.newPage({ viewport: { width, height }, locale: lang })
@@ -142,7 +143,11 @@ try {
     console.log(lang, width, url === standalone ? 'standalone' : 'dev server', 'OK')
     await page.close()
   }
-  for (const lang of ['en', 'zh']) await checkIncrementalUI(browser, origin, lang)
+  await Promise.all([
+    ...layouts.map(checkLayout),
+    checkIncrementalUI(browser, origin, 'en'),
+    checkIncrementalUI(browser, origin, 'zh'),
+  ])
   assert.deepEqual(failures, [])
 } finally {
   await browser.close()
