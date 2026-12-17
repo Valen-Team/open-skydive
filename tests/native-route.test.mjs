@@ -3,7 +3,7 @@ import { devNull } from 'node:os'
 import test from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import { loadConfig, selectModel } from '../desktop/config.mjs'
-import { executionSettings, nativePlanner, visualReviewer } from '../desktop/native-route.mjs'
+import { executionSettings, nativePlanner, verifyScreenGoal, visualReviewer } from '../desktop/native-route.mjs'
 import { needsReview } from '../src/actions.mjs'
 import { canCountdown } from '../src/session.mjs'
 
@@ -51,20 +51,37 @@ test('Dual cannot bypass review even with early execution disabled or legacy fas
       { ...desktop, brain: 'dual', fastClicks: true, taskReview: true, countdown: true, prelocate: true, ...change },
       config,
     )
-    assert(!cfg.continuous && !cfg.prelocate && !cfg.fastClicks && !cfg.taskReview && !cfg.countdown)
+    assert(!cfg.continuous && !cfg.prelocate && !cfg.fastClicks && cfg.taskReview && !cfg.countdown)
     assert(needsReview(click, cfg))
     assert(!canCountdown(click, cfg))
   }
 })
 
-test('task approval is available alongside continuous speech settings for typed Single requests', () => {
+test('task approval is available alongside continuous speech settings in both modes', () => {
   assert.equal(executionSettings(desktop, config).taskReview, false)
-  const cfg = executionSettings({ ...desktop, taskReview: true }, config)
-  assert(cfg.taskReview && cfg.continuous)
-  const grouped = executionSettings({ ...desktop, taskReview: true, continuous: false, fastClicks: true }, config)
-  assert(grouped.taskReview && needsReview(click, grouped) && !canCountdown(click, grouped))
-  for (const change of [{ desktop: false }, { guide: true }, { taskReview: false }, { mode: 'local' }])
-    assert(!executionSettings({ ...desktop, taskReview: true, ...change }, config).taskReview)
+  for (const brain of ['single', 'dual']) {
+    const cfg = executionSettings({ ...desktop, brain, taskReview: true }, config, false, true)
+    assert(cfg.taskReview && cfg.continuous)
+    const grouped = executionSettings({ ...desktop, brain, taskReview: true, continuous: false, fastClicks: true }, config)
+    assert(grouped.taskReview && needsReview(click, grouped) && !canCountdown(click, grouped))
+    for (const change of [{ desktop: false }, { guide: true }, { taskReview: false }, { mode: 'local' }])
+      assert(!executionSettings({ ...desktop, brain, taskReview: true, ...change }, config).taskReview)
+  }
+})
+
+test('a second screenshot read accepts only an exact completion response and sees no action history', async () => {
+  for (const actions of [[{ name: 'done', text: 'complete' }], [done], [click, { name: 'done', text: 'complete' }]]) {
+    const confirmed = await verifyScreenGoal((request, frame) => {
+      assert(request.verifyingGoal)
+      assert.equal(request.goal, task.goal)
+      assert.equal(request.history, undefined)
+      assert.equal(request.onStreamAction, undefined)
+      assert.deepEqual(request.latestScreenText, [['Sunset selected']])
+      assert.equal(frame, image)
+      return actions
+    }, { ...task, history: [click] }, { frame: image, state: { ocrRows: [['Sunset selected']] } }, signal)
+    assert.equal(confirmed, actions.length === 1 && actions[0].text === 'complete')
+  }
 })
 
 test('advance capture needs explicit consent on a supported DeepSeek desktop', () => {

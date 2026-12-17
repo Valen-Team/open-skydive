@@ -106,6 +106,50 @@ test('MCP checks the full command before dispatch and preserves local OCR approv
   assert.equal(session.state.phase, 'done')
 })
 
+test('submitActions and submitLocalCommand invoke onAccepted only after validation and before interrupting', async () => {
+  const events = []
+  const { session, actions } = harness(
+    {
+      cancel: () => events.push('cancel'),
+      perform: (a) => {
+        events.push(`perform:${a.name}`)
+        actions.push(a)
+      },
+      locate: async ({ gesture, label }) => ({ ...click, name: gesture, [ocrTarget]: label }),
+    },
+    { desktop: true, mode: 'vision', quick: false, guide: true, localOcr: false },
+  )
+  const onAccepted = () => events.push('accepted')
+  const running = session.submitActions([{ name: 'wait', ms: 2000 }], 'active')
+  assert.equal(session.state.phase, 'running')
+  events.length = 0
+
+  for (const fn of [
+    () => session.submitActions([], 'empty', { onAccepted }),
+    () => session.submitActions([click], 'guide-block', { onAccepted }),
+    () => session.submitActions([{ name: 'click', target: 'c1', x: 10, y: 10 }], 'ax-block', { onAccepted }),
+    () => session.submitActions([{ name: 'done', text: 'early' }, { name: 'mark', x: 10, y: 10 }], 'order', { onAccepted }),
+    () => session.submitLocalCommand('   ', { onAccepted }),
+    () => session.submitLocalCommand('not a valid local command', { onAccepted }),
+    () => session.submitLocalCommand('scroll down', { onAccepted }),
+    () => session.submitLocalCommand('circle "Title"', { onAccepted }),
+  ]) {
+    assert.throws(fn)
+  }
+  assert.deepEqual(events, [])
+  assert.deepEqual(actions, [])
+  assert.equal(session.state.phase, 'running')
+
+  // Valid external submissions fire onAccepted before interrupt/cancel and before dispatch.
+  await session.submitActions([{ name: 'mark', x: 100, y: 200 }], 'ok', { onAccepted })
+  await running
+  assert.deepEqual(events.slice(0, 3), ['accepted', 'cancel', 'perform:mark'])
+
+  events.length = 0
+  await session.submitLocalCommand('mark 300,400', { onAccepted })
+  assert.deepEqual(events.slice(0, 3), ['accepted', 'cancel', 'perform:mark'])
+})
+
 test('coordinates, control characters and tool names form a closed protocol', () => {
   assert.deepEqual(action({ ...click, eval: 'bad' }), click)
   for (const bad of [
@@ -486,7 +530,7 @@ const taskReviewConfig = {
   speed: 'fast',
 }
 
-test('only consecutive keyboard edits share approval, even if an unflagged click keeps focus', async () => {
+for (const brain of ['single', 'dual']) test(brain + ' groups typing with its preceding click and reviews every click', async () => {
   const select = { name: 'key', key: 'primary+a' }
   const type = { name: 'type', text: 'trail map' }
   const tab = { name: 'key', key: 'tab' }
@@ -495,16 +539,17 @@ test('only consecutive keyboard edits share approval, even if an unflagged click
   const enter = { name: 'key', key: 'enter' }
   const flagged = { name: 'type', text: 'address', review: 'Check this target' }
   const plans = [[click, select, type], [tab], [other, second], [flagged], [enter], [done]]
-  const rechecked = []
+  const rechecked = [], verified = []
   const { session, actions, states } = harness({
     focusToken: () => 'browser',
     async plan(task) {
       await task.observeAfterInput(async () => String(task.rounds), String)
       task.recordEvidence({ id: task.rounds })
+      task.setReviewer((a) => verified.push(a.x))
       return plans[task.rounds - 1]
     },
     recheck: async (frame, a) => rechecked.push([frame.id, a.x]),
-  }, { ...taskReviewConfig, continuous: false, countdown: true })
+  }, { ...taskReviewConfig, brain, continuous: false, countdown: true })
   const reviewAfter = async (count) => {
     for (let i = 0; i < 100 && states.filter((s) => s.phase === 'review').length < count; i++)
       await new Promise((resolve) => setTimeout(resolve, 5))
@@ -515,32 +560,27 @@ test('only consecutive keyboard edits share approval, even if an unflagged click
   const work = session.submit('Filter the trails, open the routes tab, then apply the selection')
   try {
     await reviewAfter(1)
-    assert.equal(session.state.taskReview, undefined)
+    assert.equal(session.state.taskReview, true)
+    assert.equal(session.state.kind, 'click')
     assert.deepEqual(actions, [])
     session.review(session.state.id, true)
     await reviewAfter(2)
     assert.equal(session.state.taskReview, true)
-    assert.deepEqual(actions, [click])
-    session.review(session.state.id, true)
-    await reviewAfter(3)
-    assert.equal(session.state.taskReview, undefined)
+    assert.equal(session.state.kind, 'click')
     assert.deepEqual(actions, [click, select, type, tab])
     session.review(session.state.id, true)
-    await reviewAfter(4)
-    assert.equal(session.state.taskReview, true)
-    assert.deepEqual(actions, [click, select, type, tab, other])
-    session.review(session.state.id, true)
-    await reviewAfter(5)
+    await reviewAfter(3)
     assert.equal(session.state.review, flagged.review)
     assert.equal(session.state.taskReview, undefined)
     session.review(session.state.id, true)
-    await reviewAfter(6)
+    await reviewAfter(4)
     assert.equal(session.state.taskReview, undefined)
     assert.deepEqual(actions, [click, select, type, tab, other, second, flagged])
     session.review(session.state.id, true)
     await work
     assert.deepEqual(actions, [click, select, type, tab, other, second, flagged, enter])
     assert.deepEqual(rechecked, [[1, click.x], [3, other.x]])
+    assert.deepEqual(verified, brain === 'dual' ? [click.x, other.x] : [])
     assert.equal(session.state.phase, 'done')
   } finally {
     session.stop()
@@ -1387,4 +1427,56 @@ test('AX click rejection, StalePlan replan, missing evidence/recheck, Guide mode
     assert.throws(() => session.submitActions([bound]), /不支持无障碍目标/)
     assert.equal(actions.length, 0)
   }
+})
+
+test('protectedRects click does not start grouped keyboard approval or relax risk checks', async () => {
+  const assessedFlags = []
+  const { session, actions, states } = harness(
+    {
+      focusToken: () => 'winA',
+      plan(task) {
+        task.observe({ hash: 'h-' + task.rounds })
+        if (task.rounds === 1) {
+          task.recordObservation(
+            axObs('obs-prot-group', {
+              candidates: [],
+              bindings: {},
+              protectedRects: [{ rawRect: { x: 580, y: 280, width: 40, height: 40 } }],
+            }),
+          )
+          return [
+            { name: 'click', x: 500, y: 500 },
+            { name: 'type', text: 'secret' },
+          ]
+        }
+        return [done]
+      },
+      assessAction(a, _task, _signal, groupKeyboard) {
+        assessedFlags.push({ name: a.name, groupKeyboard })
+        return a
+      },
+      recordAction() {},
+      revalidatePlan: () => true,
+    },
+    { desktop: true, mode: 'vision', taskReview: true, fastDecision: true, countdown: true, quick: false },
+  )
+  const run = session.submit('Enter password')
+  await tick()
+  const reviews = () => states.filter((s) => s.phase === 'review')
+  assert.equal(reviews().length, 1)
+  assert.equal(reviews()[0].taskReview, undefined)
+  assert.equal(reviews()[0].countdownMs, 0)
+  session.review(reviews()[0].id, true)
+  for (let i = 0; i < 30 && reviews().length < 2; i++) await new Promise((r) => setTimeout(r, 10))
+  // The follow-up type must still require its own approval because the protected click did not grant approvedFocus.
+  assert.equal(reviews().length, 2)
+  assert.equal(actions.length, 1)
+  session.review(reviews()[1].id, true)
+  await run
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 2)
+  assert.deepEqual(assessedFlags, [
+    { name: 'click', groupKeyboard: false },
+    { name: 'type', groupKeyboard: true },
+  ])
 })

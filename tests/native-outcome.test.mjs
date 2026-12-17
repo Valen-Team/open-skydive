@@ -118,6 +118,23 @@ test('an unverified native outcome, even after a wait, cannot end the task succe
   assert.equal(requiresSave({ originalRequest: '保存草稿', revisions: ['只填内容，先别保存'] }), false)
 })
 
+test('a changed screen with an abstaining decision model can be confirmed by a second read', async () => {
+  const decide = async () => ({ choice: 'unknown', probability: 0.99 })
+  const result = await observe({ decide, fallback: async () => true })
+  assert.equal(result[0].name, 'done')
+  await assert.rejects(observe({ decide, fallback: async () => false }), /无法确认/)
+  for (const options of [
+    { task: { ...task, canVerifyGoal: () => false } },
+    { task: { ...task, goal: 'Save the draft' } },
+    { step: Promise.resolve('not_applied') },
+    { decide: async () => incomplete },
+  ]) {
+    await assert.rejects(observe({
+      decide, ...options, fallback: async () => assert.fail('An explicit failure or missing evidence cannot use fallback'),
+    }), /无法确认/)
+  }
+})
+
 test('no-input answers and the optional OCR verifier still allow the planner to respond', async () => {
   const answer = [{ name: 'done', text: 'Sunset is selected.' }]
   const question = { goal: 'Which palette is selected?', history: [], canVerifyGoal: () => false }

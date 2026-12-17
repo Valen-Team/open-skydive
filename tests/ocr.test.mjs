@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readBoxes, mergeBoxes, recognize, tesseractEnv } from '../desktop/ocr.mjs'
+import { createOcrReader, readBoxes, mergeBoxes, recognize, tesseractEnv } from '../desktop/ocr.mjs'
+import { StalePlan } from '../src/planning-turn.mjs'
 import { screenRows, resolveTextActions, textPlan } from '../desktop/text-model.mjs'
 
 const sample =
@@ -319,4 +320,61 @@ test('recognize spawns tesseract with windowsHide and sanitized env and guards n
     )
   }
   assert.equal(invoked, 0)
+})
+
+test('recognize preserves abort and StalePlan reasons while keeping non-abort OCR failures intact', async () => {
+  const abortingExec = (_file, _args, options, cb) => {
+    options.signal.addEventListener(
+      'abort',
+      () => {
+        const err = new Error('The operation was aborted', { cause: options.signal.reason })
+        err.name = 'AbortError'
+        err.code = 'ABORT_ERR'
+        cb(err)
+      },
+      { once: true },
+    )
+    return { stdin: { on() {}, end() {} } }
+  }
+
+  // 1. Default abort rejects with AbortError, not "Local OCR unavailable".
+  const ac = new AbortController()
+  const abortedRead = recognize('data:image/png;base64,AAAA', ac.signal, 'eng', { exec: abortingExec })
+  ac.abort()
+  await assert.rejects(abortedRead, { name: 'AbortError' })
+
+  // 2. StalePlan abort reason survives recognize() and createOcrReader().scan() verbatim.
+  const stale = new StalePlan('focus')
+  const turn = new AbortController()
+  const reader = createOcrReader((image, signal, lang) => recognize(image, signal, lang, { exec: abortingExec }))
+  const staleRead = reader.scan('data:image/png;base64,AAAA', turn.signal, 'eng')
+  turn.abort(stale)
+  await assert.rejects(staleRead, (err) => {
+    assert.equal(err, stale)
+    assert.ok(err instanceof StalePlan)
+    assert.equal(err.reason, 'focus')
+    return true
+  })
+
+  // 3. A callback completing with output after abort still rejects with signal.reason.
+  const late = new AbortController()
+  const lateCallbacks = []
+  const lateExec = (_file, _args, _options, cb) => {
+    lateCallbacks.push(cb)
+    return { stdin: { on() {}, end() {} } }
+  }
+  const lateRead = recognize('data:image/png;base64,AAAA', late.signal, 'eng', { exec: lateExec })
+  late.abort(new StalePlan('body'))
+  for (const cb of lateCallbacks) cb(null, sample)
+  await assert.rejects(lateRead, (err) => err instanceof StalePlan && err.reason === 'body')
+
+  // 4. Genuine tesseract failures on a live signal still report Local OCR unavailable.
+  const failingExec = (_file, _args, _options, cb) => {
+    queueMicrotask(() => cb(Object.assign(new Error('spawn tesseract ENOENT'), { code: 'ENOENT' })))
+    return { stdin: { on() {}, end() {} } }
+  }
+  await assert.rejects(
+    recognize('data:image/png;base64,AAAA', new AbortController().signal, 'eng', { exec: failingExec }),
+    /Local OCR unavailable/,
+  )
 })

@@ -7,7 +7,7 @@ const boundary = /\s*[,，。.]?\s*(?:然后再?|接着|随后|(?:\band\s+)?\bth
 // different addressee ("click Help, John"). Wait for the complete utterance.
 const uncertainContext = (parts) => parts.some((part) => /[,，:：]/u.test(part))
 const unsafe =
-  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|改为|改成|换成|换为|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
+  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|改成|改为|换成|换为|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
 const nextVerb =
   /^(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再|(?:please|click|circle|mark|scroll|select|switch|open|type|find|show|choose)\b)/i
 const strip = (s) =>
@@ -18,12 +18,34 @@ const strip = (s) =>
 const normalized = (s) => strip(s).replace(/\s+/g, ' ').toLowerCase()
 const changed = () => Error('指令已更改，请核对已执行的步骤')
 const uncertain = () => Error('无法确认后续步骤，请重新下令')
-const correctionMarker = /(?:\bactually\b|\bcorrection\b|改成|改为|换成|换为)/iu
+const correctionMarker =
+  /(?:\bactually\b|\bcorrection\b|不对\s*[，,。.!！]?\s*(?:改成|改为|换成|换为)|不对(?=[，,。.!！\s]|$|(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再))|改成|改为|换成|换为)/iu
 const reservation =
   /(?:没说|不要|不要了|不是|等我|先等|先不|还没|除非|假如|只要|等到|先停|再说|别|撤销|等会|不对|不想|当我|以后再)|\b(?:no|nope|only|when|once|after|provided|otherwise|but|pause|undo|hold on|never mind|nevermind|(?:did|do|does|should|could|would|ca|wo)n['’]?t)\b/iu
 
 export function vetoSpeech(text) {
   return unsafe.test(text) || reservation.test(text) || cancelled(text)
+}
+
+export function awaitingReplacement(text) {
+  if (typeof text !== 'string') return false
+  const phrase = strip(text)
+  const pieces = phrase.split(correctionMarker)
+  if (pieces.length !== 2) return false
+  const tail = pieces[1]
+    .trim()
+    .replace(/^[，,。.!！]\s*/, '')
+    .replace(/\s+instead[.!]?$/i, '')
+  if (cancelled(phrase) || vetoSpeech(tail) || (tail && !unfinished(tail))) return false
+  return !!amendSpeech(phrase).pending
+}
+
+// Check selection labels with the same restrictions as click labels. Keep the
+// spoken verb for the planner without adding new speculative click commands.
+function repairUnit(text) {
+  const goal = strip(text)
+  const unit = voiceUnit(goal.replace(/^(?:select |选择|选中)/i, 'click '))
+  return unit && { goal, gesture: unit.gesture }
 }
 
 // A self-repair only replaces the last explicit operation, never an already
@@ -34,16 +56,23 @@ export function amendSpeech(text) {
   if (pieces.length !== 2) return { text }
   const base = pieces[0]
     .trim()
-    .replace(/[，,。.!！]$/, '')
+    .replace(/(?:\.{3}|[，,。.!！…])$/, '')
     .trim()
   const suffix = pieces[1]
     .trim()
-    .replace(/^[,，]\s*/, '')
+    .replace(/^[，,。.!！]\s*/, '')
     .replace(/\s+instead[.!]?$/i, '')
   const parts = base.split(boundary)
-  const previous = voiceUnit(parts.at(-1))
-  if (!previous || parts.length > 8 || unsafe.test(base) || parts.some((p) => !voiceUnit(p))) return { text }
-  const replacement = voiceUnit(suffix)
+  const previous = repairUnit(parts.at(-1))
+  if (!previous || parts.length > 8 || unsafe.test(base) || parts.slice(0, -1).some((p) => !voiceUnit(p)))
+    return { text }
+  let replacement = repairUnit(suffix)
+  // A short label can inherit the last verb, but a new instruction cannot.
+  if (!replacement && /^[a-z\p{Script=Han}]+$/iu.test(strip(suffix)) &&
+      !nextVerb.test(suffix) && !consequential.test(suffix)) {
+    const verb = previous.goal.match(/^(?:click (?:on )?|select |点击|单击|点一下|选择|选中)/i)?.[0]
+    if (verb) replacement = repairUnit(verb + suffix)
+  }
   if (!replacement || replacement.gesture !== previous.gesture) return { text, pending: true, base }
   parts[parts.length - 1] = replacement.goal
   return { text: parts.join(/[\p{Script=Han}]/u.test(text) ? '，然后' : ' then '), revised: true }
@@ -146,8 +175,7 @@ export class VoiceFlow {
 
   // Only extend a recognized repair, never an arbitrary dictated suffix.
   awaitingReplacement(text) {
-    const phrase = strip(text)
-    return /(?:改成|改为|换成|换为)$/.test(phrase) && !!amendSpeech(phrase).pending
+    return !this.closed && !this.ended && awaitingReplacement(text)
   }
 
   canStart(unit) {

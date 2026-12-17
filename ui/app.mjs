@@ -22,6 +22,7 @@ let caps = {},
   settingsOpen = false
 let acting,
   micOn = false,
+  voiceReady = false,
   compactVoice = false,
   axReservedHeight = 0,
   launch,
@@ -105,6 +106,8 @@ function refresh() {
   $('submit').hidden = active && !field.value.trim()
   $('submit').disabled = !field.value.trim()
   $('mic').setAttribute('aria-pressed', String(micOn))
+  // The recognizer can take seconds to load. Audio queues meanwhile, so say so.
+  $('mic').setAttribute('aria-busy', String(micOn && !voiceReady))
   $('mic').title = t(micOn ? '断开语音' : '开始说话')
   $('mic').querySelector('i').hidden = micOn
   $('mic').querySelector('.wave').hidden = !micOn
@@ -114,7 +117,9 @@ function refresh() {
   } else if (field.value) $('voiceStage').hidden = true
   field.placeholder = t(
     micOn
-      ? '正在聆听…'
+      ? voiceReady
+        ? '正在聆听…'
+        : '正在准备语音…'
       : active
         ? '输入新的指令以调整…'
         : cfg.desktop && cfg.mode === 'local' && cfg.guide
@@ -173,7 +178,8 @@ function render(state) {
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
-    $('allow').textContent = t(state.taskReview ? '允许连续输入' : ms ? '立即执行' : '确认执行')
+    const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
+    $('allow').textContent = t(state.taskReview ? groupedLabel : ms ? '立即执行' : '确认执行')
     if (state.taskReview) {
       $('why').textContent = t('允许本条指令在当前应用连续输入文字和使用导航键。点击、提交和提示复核的动作需另行确认。')
     } else if (ms) {
@@ -393,7 +399,7 @@ function notice() {
   $('axNote').textContent = canAx
     ? axDisclosure(caps, { modelName: model?.model, endpoint: axEndpoint, area })
     : ''
-  $('taskReviewBox').hidden = !desktop || !model || dual || $('guide').checked
+  $('taskReviewBox').hidden = !desktop || !model || $('guide').checked
   const groupReview = !$('taskReviewBox').hidden && $('taskReview').checked
   $('fastClicks').disabled = dual || $('continuous').checked || groupReview
   if ($('fastClicks').disabled) $('fastClicks').checked = false
@@ -401,7 +407,7 @@ function notice() {
   const parts = []
   if (dual && !$('guide').checked) parts.push(dualDisclosure(mode !== 'valen' && caps.fastDecider))
   if (desktop && $('continuous').checked && !$('guide').checked) parts.push(t('边说边执行，点击需确认。'))
-  if (groupReview) parts.push(t('单脑文字任务可合并确认连续键盘输入。点击仍需逐次确认。'))
+  if (groupReview) parts.push(t('文字指令可合并确认连续输入。每次点击都需确认。'))
   if (desktop && $('guide').checked) parts.push(t('只在屏幕上标注，不点击或输入。1 秒内双按 Esc 退出。'))
   else if (desktop)
     parts.push(
@@ -592,6 +598,7 @@ function acceptsVoiceHints() {
 function endListening() {
   endMic()
   micOn = false
+  voiceReady = false
   clearVoiceHints()
   $('mic').disabled = false
   refresh()
@@ -615,6 +622,7 @@ async function listen() {
   $('home').disabled = true
   try {
     const inStudio = studio.active
+    voiceReady = false
     const rate = await call('mic', inStudio ? 'studio' : true)
     if (settingsOpen || studio.active !== inStudio) return call('mic', false)
     if (rate && (await openMic(rate))) {
@@ -623,6 +631,7 @@ async function listen() {
         return call('mic', false)
       }
       micOn = true
+      if (inStudio) studio.status(t(voiceReady ? '正在聆听…' : '正在准备语音…'))
       refresh()
     }
   } catch (e) {
@@ -674,6 +683,11 @@ function event(op, data) {
     case 'endMic':
       endListening()
       break
+    case 'voiceReady':
+      voiceReady = true
+      if (studio.active && micOn) studio.status(t('正在聆听…'))
+      refresh()
+      break
     case 'studioTranscript':
       if (studio.active && micOn) {
         if (data.final) studio.submit(data.text)
@@ -682,7 +696,7 @@ function event(op, data) {
       break
     case 'transcript':
       if (data.final) clearVoiceHints()
-      if (micOn) field.placeholder = data.final ? t('正在聆听…') : data.text
+      if (micOn) field.placeholder = data.final ? t(data.hint && data.text ? data.text : '正在聆听…') : data.text
       break
     case 'voiceStage': {
       if (compactVoice && !['following', 'revising', 'checking'].includes(data)) {
@@ -1132,9 +1146,11 @@ if (native) {
       const data = await call('doctor')
       list.replaceChildren()
       for (const item of data.checks) {
+        const entry = document.createElement('div')
+        entry.className = 'doctorItem'
+        if (item.id) entry.dataset.check = item.id
         const row = document.createElement('div')
-        row.style.cssText =
-          'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;font-size:12px'
+        row.className = 'doctorRow'
         const left = document.createElement('span')
         const dot = item.status === 'ok' ? '● ' : item.status === 'warn' ? '◐ ' : '○ '
         left.textContent = dot + item.label + ': ' + item.detail
@@ -1147,7 +1163,15 @@ if (native) {
           btn.onclick = () => call('openSettings', item.settingsUrl).catch(report)
           row.append(btn)
         }
-        list.append(row)
+        entry.append(row)
+        const fix = typeof item.fix === 'string' ? item.fix.trim() : ''
+        if (item.status !== 'ok' && fix) {
+          const hint = document.createElement('div')
+          hint.className = 'doctorFix'
+          hint.textContent = fix
+          entry.append(hint)
+        }
+        list.append(entry)
       }
     } catch (e) {
       list.textContent = e.message || String(e)

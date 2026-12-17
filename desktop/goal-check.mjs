@@ -4,7 +4,7 @@ import { choiceAnswer } from './decision-answer.mjs'
 import { selectModel } from './config.mjs'
 import { isJevModel, officialJev, requestJev } from './jev-decision.mjs'
 import { queryValen } from './valen-decision.mjs'
-import { ocrTarget, visibleOnly } from '../src/actions.mjs'
+import { observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
 
 const GOAL_CHECK_TIMEOUT_MS = 1500
 const GOAL_CHECK_MIN_PROBABILITY = 0.95
@@ -60,7 +60,9 @@ function awaitingSave({ goal, history, activity }, rows) {
   // A performed save and newly observed confirmation let the verifier start.
   // The planner can still evaluate any other form of confirmation.
   const last = history?.findLast((event) => !visibleOnly.has(event.name) && event.name !== 'move')
-  const saved = last?.key === 'primary+s' || (last?.name === 'click' && saveControl.test(last[ocrTarget]?.trim()))
+  const saved =
+    last?.key === 'primary+s' ||
+    (last?.name === 'click' && saveControl.test((last[ocrTarget] || last[observedLabel])?.trim()))
   return !saved || !before || rows.flat().some((text) => unsavedStatus.test(text)) ||
     ![...receipts].some((text) => !before.has(text))
 }
@@ -163,13 +165,18 @@ function finishes(actions) {
   return actions.at(-1)?.name === 'done' && actions.every((a) => visibleOnly.has(a.name) || a.name === 'move')
 }
 
-async function guardOutcome(actions, { step, effect, retry, retried }, status, plan, signal) {
+async function guardOutcome(actions, { step, effect, retry, retried }, status, plan, fallback, signal) {
   const failedStep = (await step) === 'not_applied'
   signal.throwIfAborted()
   if (!failedStep && !finishes(actions)) return actions
   const result = failedStep ? 'not_applied' : await status
   signal.throwIfAborted()
   if (result === 'complete') return actions
+  if (result === 'unknown' && fallback) {
+    const confirmed = await fallback(signal)
+    signal.throwIfAborted()
+    if (confirmed) return [{ name: 'done', text: '已复核当前界面，目标已完成' }]
+  }
   // Reconsider a contradicted proposal once. A second success claim on the
   // same frame cannot resolve the contradiction. Never replay the old action.
   if (result !== 'unknown' && !retried) {
@@ -186,7 +193,9 @@ async function guardOutcome(actions, { step, effect, retry, retried }, status, p
   throw Error('无法确认目标已完成，请核对当前界面')
 }
 
-export async function planWithGoalCheck({ verifier, task, visibleState, image, localCompletion, outcome, plan, signal, send = fetch }) {
+export async function planWithGoalCheck({
+  verifier, task, visibleState, image, localCompletion, outcome, plan, fallback, signal, send = fetch,
+}) {
   signal.throwIfAborted()
   const changed = task.canVerifyGoal?.()
   if (localCompletion === true && (changed || task.history?.length === 0))
@@ -196,6 +205,7 @@ export async function planWithGoalCheck({ verifier, task, visibleState, image, l
   const canCheck = localCompletion === undefined && changed && visibleState && !savePending &&
     JSON.stringify(evidence).length <= 4000
   if (!canCheck && !outcome) return plan(signal)
+  const confirm = canCheck && !requiresSave(task.goal) && fallback
 
   const planner = new AbortController()
   const check = new AbortController()
@@ -232,7 +242,7 @@ export async function planWithGoalCheck({ verifier, task, visibleState, image, l
           actions.length === 1 && !task.isStreamPrefix?.(actions) && !next.review &&
           ['click', 'scroll'].includes(next.name)
         const step = independent ? Promise.race([stepVote, nextTurn()]) : stepVote
-        actions = await guardOutcome(actions, { ...outcome, step }, status, plan, planSignal)
+        actions = await guardOutcome(actions, { ...outcome, step }, status, plan, confirm, planSignal)
       }
       planSignal.throwIfAborted()
       task.assertNextStep?.(actions[0])

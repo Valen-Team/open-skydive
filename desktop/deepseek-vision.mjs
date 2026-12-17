@@ -1,6 +1,6 @@
 import { parseResult } from '../src/actions.mjs'
 import { requestPlan } from './action-stream.mjs'
-import { instructions, requestText, reviewerInstructions, systemInstructions, withScreenshotCoordinates } from './vision.mjs'
+import { goalReviewInstructions, instructions, requestText, reviewerInstructions, systemInstructions, withScreenshotCoordinates } from './vision.mjs'
 import { enforceVerification, verifyOnly, verifyPrompt, voiceDraft, voiceIntent } from './voice-intent.mjs'
 
 // Use a smaller action vocabulary only for a complete, bounded one-step
@@ -35,6 +35,7 @@ function query(task, indexing) {
     const alignment = ' Match the exact words inside a purple rectangle. Read the number attached to the top edge of that rectangle. Ignore separately outlined icons and partial matches.'
     return { prompt: task.streamTag ? prompt + alignment : prompt, text, limit: 40 }
   }
+  if (task.verifyingGoal) return { prompt: goalReviewInstructions, text: requestText(task), limit: 128 }
   if (task.reviewing) return { prompt: reviewerInstructions, text: requestText(task), limit: 112 }
   if (verifyOnly(task)) {
     return {

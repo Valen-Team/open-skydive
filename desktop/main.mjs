@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { delay, isAxClick, ocrTarget } from '../src/actions.mjs'
-import { checkReplan, checkRisk, confirmListSelection, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, routeSpeech } from './dual-brain.mjs'
+import { delay, isAxClick, observedLabel, ocrTarget } from '../src/actions.mjs'
+import { checkReplan, checkRisk, confirmListSelection, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, riskReview, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
 import { speechEvidence, SpeechTurns } from './duplex.mjs'
@@ -22,13 +22,13 @@ import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTar
 import { captureDesktopSample, createAxCollector, observeDesktopFrame } from './ax.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
-import { VoiceFlow, literalClicks } from './voice-flow.mjs'
+import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control } from './control.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
-import { nativePlanner as createNativePlanner, supportsAxTree, visualReviewer } from './native-route.mjs'
+import { nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
 import { landmarks } from './landmarks.mjs'
 import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
@@ -37,6 +37,7 @@ import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
+import { sameWindowUrl, shortcutCandidates, shouldMinimizeOnClose } from './window-policy.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -169,6 +170,7 @@ async function observeFrame(task, signal, compact) {
     allowListUpdate: task.flow
       ? !task.flow.tail && task.flow.index < task.flow.units.length
       : task.history.length < (literal?.length ?? 0),
+    allowDistantChange: Boolean(control && task.config.fastDecision && !task.voice && !task.flow && !literal),
     earlyCheckWait: Boolean(task.config.fastDecision && (literal || task.flow?.sequence || task.flow?.started)),
     canRecordAx: () => Boolean(control && task.config.axTree && session.config.axTree && supportsAxTree()),
     async captureSample() {
@@ -450,7 +452,8 @@ async function decisionScene(task, frame, signal, tagged = false) {
   const save = requiresSave(task.goal)
   // A spoken sequence already binds every step to a fresh screenshot.
   // Do not rescan the first clause's label before each later step.
-  const shouldRead = control && !tagged && (save || (!task.flow?.sequence && !task.flow?.started && voiceLabel(task.goal)))
+  const shouldRead = control && !tagged &&
+    (save || task.distantChange || (!task.flow?.sequence && !task.flow?.started && voiceLabel(task.goal)))
   const readSignal = shouldRead && AbortSignal.any([signal, AbortSignal.timeout(700)])
   const labels = shouldRead ? await ocr.scan(frame, readSignal, config.ocrLang).catch(() => null) : null
   signal.throwIfAborted()
@@ -462,17 +465,23 @@ async function decisionScene(task, frame, signal, tagged = false) {
     hasAnnotations: controls.hasAnnotations,
     focusedTarget: controls.focusedTarget,
   } : {
-    ...(save && { ocrRows: labels?.length ? screenRows(labels).map((row) => row.map(([, text]) => text)) : [] }),
+    ...((save || labels?.length && task.distantChange) && {
+      ocrRows: screenRows(labels ?? []).map((row) => row.map(([, text]) => text)),
+    }),
   }
   return { frame, state, controls, labels, evidence: task.observedEvidence ?? visualEvidence(electron.nativeImage, frame) }
 }
 
-async function planNativeDual(task, scene, run, signal, retried = false) {
+async function planNativeDual(task, scene, native, signal, retried = false) {
   const previous = executedActions.get(task.activity)
   const effect = previous && expectedEffect(previous.action)
   const observation = effect && stepEvidence({ action: previous.action, effect, before: previous.scene, current: scene })
-  const plan = (requestSignal, stepFeedback) =>
-    run(stepFeedback ? { ...task, stepFeedback } : task, scene.frame, requestSignal)
+  const plan = (requestSignal, stepFeedback = task.stepFeedback) =>
+    task.streamActions(
+      (onStreamAction, generation) => native({ ...task, stepFeedback, onStreamAction }, scene.frame, generation),
+      requestSignal,
+      !!previous,
+    )
   const visibleState = {
     ...scene.state,
     ...(previous && { lastAction: previous.action.name }),
@@ -490,10 +499,13 @@ async function planNativeDual(task, scene, run, signal, retried = false) {
     decisionScenes.set(task.activity, updated)
     next.controls = updated.controls ?? undefined
     bindReview(next, frame)
-    return planNativeDual(next, updated, run, requestSignal, true)
+    return planNativeDual(next, updated, native, requestSignal, true)
   }
   return planWithGoalCheck({
     verifier: fastGoalVerifier, task, visibleState, image: scene.frame, plan, signal,
+    fallback: control && !task.voice && !task.flow
+      ? (requestSignal) => verifyScreenGoal(native, task, scene, requestSignal)
+      : undefined,
     outcome: previous && { observation, effect, retry, retried },
   })
 }
@@ -578,19 +590,20 @@ const host = {
     }
     throw new StalePlan('target')
   },
-  async assessAction(a, task, signal) {
+  async assessAction(a, task, signal, groupKeyboard) {
     const scene = decisionScenes.get(task.activity)
     if (!scene) throw Error('没有当前界面，已取消操作')
-    if (a.name === 'click' && scene.labels?.length) {
+    if (a.name === 'click' && !a[ocrTarget] && scene.labels?.length) {
       const matching = scene.labels.filter((b) =>
         Math.abs(a.x - b.x) <= b.width / 2 && Math.abs(a.y - b.y) <= b.height / 2,
       )
-      if (matching.length === 1) a[ocrTarget] = matching[0].text
+      if (matching.length === 1) a[observedLabel] = matching[0].text
     }
     const risk = await (task.reviewer?.preparedRisk?.(a, scene) ??
       checkRisk(fastDecider, { action: a, scene, signal, activity: task.activity }))
     signal.throwIfAborted()
-    if (risk !== 'low' && !a.review) a.review = fastProvider.name + (risk === 'needs_review' ? ' · 需确认' : ' · 风险待确认')
+    const reason = riskReview(a, risk, fastProvider.name, groupKeyboard)
+    if (reason) a.review = reason
     return a
   },
   async revalidatePlan(a, task, signal) {
@@ -796,12 +809,6 @@ const host = {
     }
     const inference = performance.now()
     const native = nativePlanner(task.config.modelSlot, provider)
-    const plan = (request, snapshot, requestSignal) =>
-      request.streamActions(
-        (onStreamAction, generation) => native({ ...request, onStreamAction }, snapshot, generation),
-        requestSignal,
-        !!scene && executedActions.has(task.activity),
-      )
     const axContext = control && task.config.axTree && !scene ? task.axContext : null
     const view = {
       ...task,
@@ -809,8 +816,11 @@ const host = {
       axContext: axContext ?? undefined,
     }
     const actions = scene
-      ? await planNativeDual(view, scene, plan, signal)
-      : await plan(view, frame, signal)
+      ? await planNativeDual(view, scene, native, signal)
+      : await task.streamActions(
+          (onStreamAction, generation) => native({ ...view, onStreamAction }, frame, generation),
+          signal,
+        )
     timing('inference', inference)
     return actions
   },
@@ -894,7 +904,7 @@ const turns = new SpeechTurns({
       if (!final) {
         // Debounce unstable ASR, keeping local previews and stopping signals
         // independent of the remote service.
-        if (unfinished(text) || cancelled(text)) return 'unknown'
+        if (unfinished(text) || cancelled(text) || awaitingReplacement(text)) return 'unknown'
         await delay(120, signal)
       }
       const input = speechEvidence({
@@ -979,7 +989,7 @@ const turns = new SpeechTurns({
     })
   },
   incomplete: (turn) => {
-    if (turn.assess) send('transcript', { text: '请再说一遍，或输入完整指令', final: true })
+    if (turn.assess) send('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
     else session.stop('指令不完整，请补充')
   },
   timing,
@@ -993,7 +1003,7 @@ const turns = new SpeechTurns({
     if (route === 'resume') return session.resume()
     if (route === 'unknown') {
       send('voiceStage', '')
-      send('transcript', { text: '请再说一遍，或输入完整指令', final: true })
+      send('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
       return
     }
     const draft = turns.current?.draft
@@ -1052,7 +1062,8 @@ function closeSession() {
     dispose()
     session.config = { ...defaults }
     send('configured', session.config)
-    win.hide()
+    if (shouldMinimizeOnClose(process.platform, shortcut, voiceShortcut)) win.minimize()
+    else win.hide()
   }
 }
 
@@ -1309,7 +1320,7 @@ function register() {
     !win.isDestroyed() &&
     e.sender === win.webContents &&
     e.senderFrame === win.webContents.mainFrame &&
-    e.senderFrame.url === winURL
+    sameWindowUrl(e.senderFrame.url, winURL)
   ipcMain.on('reply', (e, id, value) => {
     if (valid(e)) requests.get(id)?.(value)
   })
@@ -1502,15 +1513,16 @@ else app.whenReady().then(async () => {
   makeStudio()
   permissionHandlers()
   register()
-  for (const key of ['Control+Space', 'Control+Shift+Space']) {
+  const shortcuts = shortcutCandidates(process.platform)
+  for (const key of shortcuts.toggle) {
     if (
       globalShortcut.register(key, () => {
+        if (!win || win.isDestroyed() || selecting) return
         if (win.isVisible()) {
           closeSession()
-          win.hide()
+          if (win.isVisible()) win.hide()
         } else {
-          win.show()
-          win.focus()
+          revealWindow(win)
         }
       })
     ) {
@@ -1518,12 +1530,11 @@ else app.whenReady().then(async () => {
       break
     }
   }
-  for (const key of ['Alt+Space', 'Alt+Shift+Space']) {
+  for (const key of shortcuts.voice) {
     if (
       globalShortcut.register(key, () => {
         if (!win || win.isDestroyed() || selecting) return
-        if (!win.isVisible()) win.show()
-        win.focus()
+        revealWindow(win)
         send('voiceToggle')
       })
     ) {
@@ -1574,14 +1585,12 @@ else app.whenReady().then(async () => {
         },
         act: (actions, goal) => {
           if (!control) throw Error('请先开启桌面控制或桌面标注')
-          supersedeSpeech()
-          session.submitActions(actions, goal)
+          session.submitActions(actions, goal, { onAccepted: supersedeSpeech })
           return session.state
         },
         submit: (command) => {
           if (!control) throw Error('请先开启桌面控制或桌面标注')
-          supersedeSpeech()
-          session.submitLocalCommand(command)
+          session.submitLocalCommand(command, { onAccepted: supersedeSpeech })
           return session.state
         },
         stop: ({ clear }) => {

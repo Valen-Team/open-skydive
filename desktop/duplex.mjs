@@ -1,4 +1,5 @@
 import { cancelled, unfinished } from './voice-intent.mjs'
+import { amendSpeech, awaitingReplacement } from './voice-flow.mjs'
 
 // A stalled decoder must not keep an approved input queued indefinitely.
 // This is a watchdog, not a speech endpoint or permission to resume.
@@ -148,23 +149,31 @@ export class SpeechTurns {
       if (final) this.discardSegment = false
       return
     }
+    const raw = text
     const turn = this.current && !this.current.committed ? this.current : this.begin()
     clearTimeout(turn.wait)
     // A clear stop on the next ASR segment overrides a dangling "click" or "then".
-    if (turn.assess && localControl(text)) {
-      if (final) return this.finish(turn, text)
-      return this.partial(text, turn)
-    }
-    if (!turn.assess && turn.draft && final && cancelled(text.trim())) {
-      this.reset()
-      return this.stop()
+    if (turn.assess && localControl(raw)) {
+      if (final) return this.finish(turn, raw)
+      return this.partial(raw, turn)
     }
     if (turn.prefix) {
-      const gap = /[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text) ? ' ' : ''
+      const gap = /不对$/.test(turn.prefix) || (/[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text)) ? ' ' : ''
       text = turn.prefix + gap + text
     }
     if (!final) return this.partial(text, turn)
-    if (turn.draft && (unfinished(text) || turn.flow?.awaitingReplacement?.(text))) {
+    const declinedRepair = /^no[。.!！?？]*$/i.test(raw.trim()) && awaitingReplacement(turn.prefix)
+    if (
+      (turn.prefix || (turn.draft && !turn.assess)) &&
+      (declinedRepair || cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim())))
+    ) {
+      const started = !!turn.flow?.started
+      this.reset()
+      if (!turn.assess || started) return this.stop()
+      return
+    }
+    const waitingRepair = turn.flow ? turn.flow.awaitingReplacement(text) : awaitingReplacement(text)
+    if (waitingRepair || (turn.draft && unfinished(text))) {
       turn.prefix = text.replace(/[。.!！]$/, '')
       // The endpoint can revise the last partial. Retire its verdict and
       // debounce before waiting for the rest of the same utterance.
@@ -300,13 +309,15 @@ export class SpeechTurns {
   }
 
   commit(turn, text) {
-    turn.draft?.seal(text)
+    const edit = amendSpeech(text)
+    const revised = edit.revised ? edit.text : text
+    turn.draft?.seal(revised)
     this.preview.cancel()
     this.transcript('', true)
     this.timing('speechEndpoint', turn.start)
     turn.flow?.finish(text)
     if (turn.flow?.started || turn.flow?.closed) return
-    this.submit(text)
+    this.submit(turn.flow?.finalText ?? revised)
   }
 
   cancel(turn) {

@@ -97,6 +97,7 @@ export async function observeDesktopFrame({
   digest,
   describeFrame,
   allowListUpdate = false,
+  allowDistantChange = false,
   earlyCheckWait = false,
   fallbackCheck = null,
   canRecordAx = () => true,
@@ -112,12 +113,12 @@ export async function observeDesktopFrame({
       (task.flow || task.config.brain === 'dual' || axPrevious),
   )
   let evidence
-  let relevant = !checking
+  let change
   const unwrap = (sample) => (typeof sample === 'string' ? sample : sample.frame)
   const sample = await task.observeAfterInput(
     async () => {
       evidence = undefined
-      relevant = !checking
+      change = undefined
       task.targetUpdated = false
       return captureSample()
     },
@@ -126,16 +127,16 @@ export async function observeDesktopFrame({
       if (!checking) return true
       const frame = unwrap(s)
       evidence = describeFrame(frame)
-      const change = compare(task.priorEvidence, evidence, previous, { allowListUpdate })
-      relevant = change.relevant
+      change = compare(task.priorEvidence, evidence, previous, { allowListUpdate })
       task.targetUpdated = change.target
       if (earlyCheckWait && now() - task.inputAt < 100) return false
-      return relevant
+      return change.relevant
     },
   )
   const frame = unwrap(sample)
   const observation = typeof sample === 'string' ? null : sample.observation ?? null
-  if (checking && !relevant) {
+  task.distantChange = Boolean(change?.changed && !change.relevant && allowDistantChange)
+  if (checking && !change?.relevant && !task.distantChange) {
     if (!fallbackCheck || !fallbackCheck(evidence, previous)) {
       throw Error('未能确认目标变化，请检查屏幕')
     }

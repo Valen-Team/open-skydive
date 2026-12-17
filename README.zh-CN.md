@@ -76,7 +76,7 @@
 2. **选模式和共享范围**　建议先选 **单脑**。**双脑** 默认还会把工作区截图和语音转写发给 Valen，核对意图、点击位置和操作结果。共享前先关闭敏感窗口。点 **允许截图并开启桌面控制** 会共享整个主屏。也可以在设置里点 **框选工作区**，只共享选区。
 3. **下指令**　可以直接打字。想用语音，先下载约 134 MB 的中英文语音包，再点麦克风。让目标窗口获得焦点，先试试 `圈出搜索框`。
 
-**确认与接管**　单脑文字任务可选用[合并确认连续键盘输入](docs/getting-started.zh-CN.md#model-setup)，开启后点击仍需逐次确认。移动鼠标暂停。按一次 **Esc** 中断当前任务，一秒内按两次 **Esc** 退出桌面控制。
+**确认与接管**　单脑和双脑的文字指令都支持[合并确认连续键盘输入](docs/getting-started.zh-CN.md#model-setup)，默认关闭。开启后，每次点击仍需确认，可同时允许随后的一段键盘输入。移动鼠标暂停。按一次 **Esc** 中断当前任务，一秒内按两次 **Esc** 退出桌面控制。
 
 <a id="privacy"></a>
 
@@ -130,5 +130,8 @@ Open Skydive 是 [Valen Team](https://github.com/Valen-Team) 独立开发的 [Op
     <td align="center"><a href="https://github.com/FreeCodeBaby"><img src="https://github.com/FreeCodeBaby.png?size=128" width="64" height="64" alt="FreeCodeBaby"><br><sub><b>FreeCodeBaby</b></sub></a></td>
     <td align="center"><a href="https://github.com/o0stinger0o"><img src="https://github.com/o0stinger0o.png?size=128" width="64" height="64" alt="o0stinger0o"><br><sub><b>o0stinger0o</b></sub></a></td>
     <td align="center"><a href="https://github.com/cbbtoagi"><img src="https://github.com/cbbtoagi.png?size=128" width="64" height="64" alt="cbbtoagi"><br><sub><b>cbbtoagi</b></sub></a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/wenkangwei"><img src="https://github.com/wenkangwei.png?size=128" width="64" height="64" alt="wenkangwei"><br><sub><b>wenkangwei</b></sub></a></td>
   </tr>
 </table>

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { openWindows, readGuiFocus } from '../desktop/windows.mjs'
 import { keys } from '../src/actions.mjs'
 
-function fixture() {
+function fixture({ asyncTick = false } = {}) {
   const monitor = {
     point: { x: 20, y: 42 },
     getCursorScreenPoint() {
@@ -23,6 +23,7 @@ function fixture() {
     pid: process.pid + 1,
     held: new Set(),
     tick: 7,
+    clock: 1000,
     accepts: [],
   }
   const api = {
@@ -35,7 +36,7 @@ function fixture() {
     },
     cursor(x, y) {
       env.moves.push([x, y])
-      env.tick++
+      if (!asyncTick) env.tick++
       return true
     },
     lastInput: () => env.tick,
@@ -52,11 +53,11 @@ function fixture() {
           return [packet.readUInt32LE(20), packet.readInt32LE(16)]
         }),
       )
-      env.tick++
+      if (!asyncTick) env.tick++
       return env.accepts.shift() ?? n
     },
   }
-  const driver = openWindows({ screen: monitor }, null, api)
+  const driver = openWindows({ screen: monitor }, null, api, () => env.clock)
   return { env, monitor, driver, api }
 }
 
@@ -307,4 +308,81 @@ test('readGuiFocus resets the reused GUITHREADINFO buffer and cbSize before each
     { threadId: 0, cbSize: 72, zeroed: true },
     { threadId: 0, cbSize: 72, zeroed: true },
   ])
+})
+
+test('Windows does not consume unobserved hardware input when sending a shortcut', () => {
+  const { driver, env } = fixture()
+  driver.sample()
+  env.tick++
+  assert.throws(() => driver.key('enter'), /检测到手动按键/)
+  assert.equal(env.batches.length, 0)
+  assert.equal(driver.sample().typing, true)
+  assert.equal(driver.sample().typing, false)
+})
+
+test('Windows stops before the next text batch on hardware input between samples', async () => {
+  const { driver, env } = fixture()
+  driver.sample()
+  const typing = driver.type('123456789012second', new AbortController().signal)
+  env.tick++
+  await assert.rejects(typing, /检测到手动按键/)
+  assert.equal(env.batches.length, 1)
+  assert.equal(driver.sample().typing, true)
+})
+
+test('Windows preserves unobserved user input across move and wheel', () => {
+  const { driver, env } = fixture()
+  driver.sample()
+  env.tick++
+  driver.move({ x: 30, y: 40 })
+  assert.equal(driver.sample().typing, true)
+  assert.equal(driver.sample().typing, false)
+
+  env.tick++
+  driver.wheel(180)
+  assert.equal(driver.sample().typing, true)
+  assert.equal(driver.sample().typing, false)
+})
+
+test('Windows absorbs a delayed SendInput tick without masking later user input', async () => {
+  const { driver, env } = fixture({ asyncTick: true })
+  driver.sample()
+
+  // wheel() returns before the kernel RIT updates GetLastInputInfo.
+  driver.wheel(180)
+  env.clock += 4
+  assert.equal(driver.sample().typing, false)
+  env.clock += 12
+  env.tick++
+  assert.equal(driver.sample().typing, false)
+
+  // A subsequent real keystroke is still reported immediately.
+  env.clock += 8
+  env.tick++
+  assert.equal(driver.sample().typing, true)
+  assert.equal(driver.sample().typing, false)
+
+  // If the grace window expires without a delayed tick, later user input is reported.
+  driver.wheel(-180)
+  env.clock += 80
+  env.tick++
+  assert.equal(driver.sample().typing, true)
+
+  // Multi-batch typing tolerates a delayed RIT tick between chunks.
+  const pending = driver.type('123456789012ok', new AbortController().signal)
+  env.clock += 10
+  env.tick++
+  await pending
+  assert.equal(env.batches.length, 4)
+})
+
+test('Windows close is idempotent and suppresses release failures under UIPI', () => {
+  const { driver, env } = fixture()
+  driver.button('left', true)
+  env.accepts.push(0)
+  assert.doesNotThrow(() => driver.close())
+  assert.equal(env.batches.length, 2)
+  assert.deepEqual(env.batches[1], [[4, 0]])
+  assert.doesNotThrow(() => driver.close())
+  assert.equal(env.batches.length, 2)
 })

@@ -56,7 +56,7 @@ Keys last until you quit by default. If system encryption is available, you can 
 
 Start with **Single** to let one vision model plan the next step. Set the mode on the launch screen or under **Execution mode** in the controls.
 
-**Group keyboard approvals** is off by default. Enable it under **Speech and action options** for typed requests in **Single** mode. Choose **Allow typing** to approve consecutive text entry, Select All and navigation keys such as Tab or the arrow keys while the same app stays focused. Each click, Enter and any flagged action requires separate approval and ends the group. Switching apps, giving a new instruction or taking over also resets approval.
+**Group keyboard approvals** is off by default. You can turn it on under **Speech and action options** for typed requests in Single and Dual desktop modes. Choose **Allow typing** or **Confirm click and allow typing** to approve consecutive text entry, Select All and navigation keys such as Tab or the arrow keys while the same app stays focused. Each click, Enter and any flagged action has its own prompt. A new instruction, a focus change or taking over resets approval.
 
 **Dual** also sends workspace screenshots and speech transcripts to Valen 4B by default. It checks intent, targets, risk and visible results. A disagreement blocks the click. Desktop clicks still require your approval. Extra requests can add latency and cost.
 

@@ -11,7 +11,7 @@ import { buildDeciders, configureExecution } from '../desktop/decision-provider.
 import { nativePlanner } from '../desktop/native-route.mjs'
 import { makeFakeAxApi } from '../tools/ax-test-helpers.mjs'
 import { Session, defaults } from '../src/session.mjs'
-import { createAxContext, isAxClick, modelAction, ocrTarget, toPoint } from '../src/actions.mjs'
+import { createAxContext, isAxClick, modelAction, observedLabel, ocrTarget, toPoint } from '../src/actions.mjs'
 
 function harness(t, overrides = {}) {
   const display = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1000, height: 1000 } }
@@ -1301,4 +1301,23 @@ test('3F-2: cross-module HTTP E2E from configureExecution -> observeDesktopFrame
     assert.equal(out.httpRequests.length, 0)
     assert.equal(out.driverEvents.filter((e) => e[0] === 'wheel').length, 1)
   }
+})
+
+test('Control.perform skips verifyOcrClick for advisory observedLabel clicks', async (t) => {
+  let locateCalls = 0
+  const { state, control } = harness(t, {
+    callbacks: {
+      async locate() {
+        locateCalls++
+        return { name: 'click', x: 300, y: 300 }
+      },
+    },
+  })
+  await control.perform(
+    { name: 'click', x: 315, y: 300, [observedLabel]: 'Save' },
+    { guide: false, speed: 'fast' },
+    new AbortController().signal,
+  )
+  assert.equal(locateCalls, 0)
+  assert.equal(state.events.filter((e) => e[0] === 'button' && e[2] === true).length, 1)
 })

@@ -189,6 +189,147 @@ test('snapshot requests scaled HiDPI thumbnailSize and preserves full physical p
   }
 })
 
+test('snapshot rounds 125% fractional crops inward and keeps the floating panel masked', async () => {
+  const scale = 1.25
+  const display = {
+    id: 3,
+    scaleFactor: scale,
+    bounds: { x: 0, y: 0, width: 1536, height: 864 },
+    size: { width: 1536, height: 864 },
+  }
+  const region = { x: 101, y: 81, width: 402, height: 302 }
+  const panelBounds = [
+    { x: 101, y: 81, width: 41, height: 31 },
+    { x: 251, y: 181, width: 74, height: 42 },
+  ]
+  const pendingPanels = [...panelBounds]
+  const panel = { getBounds: () => pendingPanels.shift() ?? panelBounds.at(-1) }
+
+  const selLeft = region.x * scale
+  const selTop = region.y * scale
+  const selRight = (region.x + region.width) * scale
+  const selBottom = (region.y + region.height) * scale
+  const inPanel = (px, py) =>
+    panelBounds.some(
+      (b) =>
+        px + 1 > b.x * scale &&
+        px < (b.x + b.width) * scale &&
+        py + 1 > b.y * scale &&
+        py < (b.y + b.height) * scale,
+    )
+
+  let requestedSize,
+    croppedBounds,
+    resized,
+    encodedSize,
+    verifiedPixels = false
+  const frame = {
+    isEmpty: () => false,
+    getSize: () => requestedSize,
+    crop(bounds) {
+      croppedBounds = bounds
+      return {
+        resize(opts) {
+          resized = opts
+          return this
+        },
+        toBitmap() {
+          const buf = Buffer.alloc(bounds.width * bounds.height * 4)
+          for (let cy = 0; cy < bounds.height; cy++) {
+            const py = bounds.y + cy
+            for (let cx = 0; cx < bounds.width; cx++) {
+              const px = bounds.x + cx
+              const off = 4 * (cx + cy * bounds.width)
+              const insideSelection =
+                px >= selLeft && px + 1 <= selRight && py >= selTop && py + 1 <= selBottom
+              if (!insideSelection) {
+                buf[off] = 11
+                buf[off + 1] = 22
+                buf[off + 2] = 33
+                buf[off + 3] = 255
+              } else if (inPanel(px, py)) {
+                buf[off] = 200
+                buf[off + 1] = 100
+                buf[off + 2] = 50
+                buf[off + 3] = 255
+              } else {
+                buf[off] = 66
+                buf[off + 1] = 66
+                buf[off + 2] = 66
+                buf[off + 3] = 255
+              }
+            }
+          }
+          return buf
+        },
+      }
+    },
+  }
+
+  const platform = {
+    desktopCapturer: {
+      async getSources({ thumbnailSize }) {
+        requestedSize = thumbnailSize
+        return [{ display_id: '3', thumbnail: frame }]
+      },
+    },
+    nativeImage: {
+      createFromBitmap(pixels, size) {
+        encodedSize = size
+        let maskedPanelPixels = 0
+        let unmaskedSelectionPixels = 0
+        for (let cy = 0; cy < size.height; cy++) {
+          const py = croppedBounds.y + cy
+          for (let cx = 0; cx < size.width; cx++) {
+            const px = croppedBounds.x + cx
+            const off = 4 * (cx + cy * size.width)
+            const b = pixels[off]
+            const g = pixels[off + 1]
+            const r = pixels[off + 2]
+            const a = pixels[off + 3]
+            if (b === 11 && g === 22 && r === 33) {
+              assert.fail(`pixel (${px}, ${py}) leaked from outside the selection`)
+            }
+            if (b === 200 && g === 100 && r === 50) {
+              assert.fail(`panel pixel (${px}, ${py}) leaked past the mask`)
+            }
+            if (inPanel(px, py)) {
+              if (b !== 239 || g !== 233 || r !== 228 || a !== 255) {
+                assert.fail(`panel pixel (${px}, ${py}) must be masked with #e4e9ef`)
+              }
+              maskedPanelPixels++
+            } else if (b === 66 && g === 66 && r === 66 && a === 255) {
+              unmaskedSelectionPixels++
+            }
+          }
+        }
+        assert.ok(maskedPanelPixels > 0, 'expected floating panel pixels to be covered by the mask')
+        assert.ok(unmaskedSelectionPixels > 0, 'expected non-panel selection pixels to remain unmasked')
+        const cornerOff = 4 * (size.width - 1 + (size.height - 1) * size.width)
+        assert.deepEqual(
+          [pixels[cornerOff], pixels[cornerOff + 1], pixels[cornerOff + 2], pixels[cornerOff + 3]],
+          [66, 66, 66, 255],
+        )
+        verifiedPixels = true
+        return { toJPEG: () => Buffer.from('125-percent') }
+      },
+    },
+    screen: { getAllDisplays: () => [display] },
+  }
+
+  await snapshot(platform, { display, assertDisplay() {} }, panel, region, new AbortController().signal)
+
+  assert.deepEqual(requestedSize, { width: 1920, height: 1080 })
+  assert.deepEqual(croppedBounds, { x: 127, y: 102, width: 501, height: 376 })
+  assert.ok(croppedBounds.x >= selLeft, 'left edge must round inward')
+  assert.ok(croppedBounds.y >= selTop, 'top edge must round inward')
+  assert.ok(croppedBounds.x + croppedBounds.width <= selRight, 'right edge must round inward')
+  assert.ok(croppedBounds.y + croppedBounds.height <= selBottom, 'bottom edge must round inward')
+  assert.equal(resized, undefined, '125% crop <= 1440x960 should not downsample')
+  assert.deepEqual(encodedSize, { width: 501, height: 376 })
+  assert.equal(verifiedPixels, true)
+})
+
 test('snapshot caps huge 8K HiDPI captures uniformly while keeping aspect ratio and PR #52 dimensions accurate', async () => {
   const display8k = {
     id: 10,

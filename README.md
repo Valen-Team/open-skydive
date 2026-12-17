@@ -74,7 +74,7 @@ Open **♫ Moon Beat** from the installed practice canvas or [try the online can
 2. **Choose a mode and sharing area.** Start with **Single**. By default, **Dual** also shares workspace screenshots and transcripts with Valen to check intent, click targets and results. Close private windows before sharing. **Allow screenshots and desktop control** shares the entire primary display. Use **Select area** in settings to share a smaller area.
 3. **Give a command.** Type directly, or download the 134 MB speech pack and click the microphone. Focus the target window. Try `Circle the search box` first.
 
-**Review and take over.** In Single mode, you can opt into [grouped keyboard approvals](docs/getting-started.md#model-setup) for typed requests. Each click still needs approval in this mode. Move the pointer to pause. Press **Esc** once to interrupt or twice within a second to exit desktop control.
+**Review and take over.** In Single and Dual modes, you can [group keyboard approvals](docs/getting-started.md#model-setup) for typed requests. This is off by default. When enabled, each click still needs confirmation, which can also cover the typing that follows. Move the pointer to pause. Press **Esc** once to interrupt or twice within a second to exit desktop control.
 
 <a id="privacy"></a>
 
@@ -128,5 +128,8 @@ Thanks to everyone who writes code, improves the docs and tests desktop workflow
     <td align="center"><a href="https://github.com/FreeCodeBaby"><img src="https://github.com/FreeCodeBaby.png?size=128" width="64" height="64" alt="FreeCodeBaby"><br><sub><b>FreeCodeBaby</b></sub></a></td>
     <td align="center"><a href="https://github.com/o0stinger0o"><img src="https://github.com/o0stinger0o.png?size=128" width="64" height="64" alt="o0stinger0o"><br><sub><b>o0stinger0o</b></sub></a></td>
     <td align="center"><a href="https://github.com/cbbtoagi"><img src="https://github.com/cbbtoagi.png?size=128" width="64" height="64" alt="cbbtoagi"><br><sub><b>cbbtoagi</b></sub></a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/wenkangwei"><img src="https://github.com/wenkangwei.png?size=128" width="64" height="64" alt="wenkangwei"><br><sub><b>wenkangwei</b></sub></a></td>
   </tr>
 </table>

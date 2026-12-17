@@ -28,8 +28,24 @@ export function nativePlanner(slot, provider, screenshotSize) {
   if (!run || !provider || provider.textOnly) throw Error('所选模型不支持原生视觉')
   const usesCoordinates = slot === 'chat' || slot === 'deepseek'
   return (task, frame, signal) => {
-    const size = usesCoordinates && task.config.desktop && !task.landmarks && screenshotSize?.(frame)
+    const size = usesCoordinates && task.config.desktop && !task.landmarks && !task.verifyingGoal && screenshotSize?.(frame)
     return run(provider, size ? { ...task, screenshotSize: size } : task, frame, signal)
+  }
+}
+
+export async function verifyScreenGoal(plan, { goal, config, activity }, { frame, state }, signal) {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(4500)])
+  try {
+    // Read the screenshot independently of the action history and primary
+    // planner response, with no action stream or dispatch path.
+    const actions = await plan({
+      config, goal, activity, verifyingGoal: true, latestScreenText: state.ocrRows,
+    }, frame, limit)
+    limit.throwIfAborted()
+    return actions.length === 1 && actions[0].name === 'done' && actions[0].text === 'complete'
+  } catch {
+    signal.throwIfAborted()
+    return false
   }
 }
 
@@ -66,7 +82,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide),
     reviseGoal: !!(vision && !options.guide && (provider.textOnly || fastDecision)),
     fastClicks: desktop && !dual && options.fastClicks === true,
-    taskReview: desktop && vision && !dual && !options.guide && options.taskReview === true,
+    taskReview: desktop && vision && !options.guide && options.taskReview === true,
     countdown: !dual && options.countdown !== false,
   }
   settings.incremental = !axTree && vision && !settings.verifyGoal && (options.incremental ?? native) === true
