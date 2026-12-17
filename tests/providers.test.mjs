@@ -4,7 +4,7 @@ import { Readable } from 'node:stream'
 import { loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
 import { draftConfig } from '../desktop/setup.mjs'
 import { probeConnection } from '../desktop/probe.mjs'
-import { isLoopbackUrl, planChatVision } from '../desktop/chat-vision.mjs'
+import { isDeepSeekVisionModel, isLoopbackUrl, planChatVision } from '../desktop/chat-vision.mjs'
 import { ANTHROPIC_URL, planAnthropic } from '../desktop/anthropic.mjs'
 import { createAxContext, isAxClick, resolveAxBinding } from '../src/actions.mjs'
 
@@ -376,4 +376,151 @@ test('Chat and Anthropic vision paths forward uiControls and AX instructions in 
   assert.equal(antStreamed.length, 1)
   assert.equal(resolveAxBinding(antStreamed[0], axContext)?.id, 'c2')
   assert.equal(resolveAxBinding(antSse[0], axContext)?.id, 'c2')
+})
+
+test('DeepSeek compatible chat vision sends safe JSON/reasoning options, strips unsupported params, and recovers once from length truncation', async () => {
+  assert.equal(isDeepSeekVisionModel('deepseek-v4.1-flash-1017'), true)
+  assert.equal(isDeepSeekVisionModel('deepseek/deepseek-vl2'), true)
+  assert.equal(isDeepSeekVisionModel('deepseek-ai/DeepSeek-VL2'), true)
+  assert.equal(isDeepSeekVisionModel('qwen2.5vl'), false)
+  assert.equal(isDeepSeekVisionModel('gpt-6.2-sol'), false)
+  assert.equal(isDeepSeekVisionModel('my-deepseek-proxy'), false)
+
+  const dsProvider = {
+    chatUrl: 'http://127.0.0.1:8000/v1/chat/completions',
+    model: 'deepseek-v4.1-flash-1017',
+    chatKey: '',
+  }
+  const baseTask = { goal: 'Click Save', config: { desktop: true, speed: 'fast' }, history: [], memory: [], rounds: 1 }
+
+  // 1. Normal DeepSeek turn sends reasoning_effort: low and response_format: json_object,
+  //    and falls back cleanly when a strict gateway rejects optional parameters one at a time.
+  const sentBodies = []
+  const actions = await planChatVision(
+    dsProvider,
+    { ...baseTask, onStreamAction() {} },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      sentBodies.push(parsed)
+      if (sentBodies.length === 1) {
+        return Response.json(
+          { error: { param: 'reasoning_effort', code: 'unsupported_parameter', message: 'Unknown parameter: reasoning_effort' } },
+          { status: 400 },
+        )
+      }
+      if (sentBodies.length === 2) {
+        return Response.json(
+          { error: { param: 'response_format', code: 'unsupported_parameter', message: 'response_format is not supported' } },
+          { status: 422 },
+        )
+      }
+      return new Response(
+        'data: {"id":"1","choices":[{"index":0,"delta":{"content":"```json\\n{\\"actions\\":[{\\"name\\":\\"click\\",\\"x\\":400,\\"y\\":500}]}\\n```"}}]}\n\n' +
+          'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+          'data: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    },
+  )
+  assert.equal(sentBodies.length, 3)
+  assert.equal(sentBodies[0].reasoning_effort, 'low')
+  assert.deepEqual(sentBodies[0].response_format, { type: 'json_object' })
+  assert.equal(sentBodies[0].thinking, undefined)
+  assert.equal(sentBodies[1].reasoning_effort, undefined)
+  assert.deepEqual(sentBodies[1].response_format, { type: 'json_object' })
+  assert.equal(sentBodies[2].response_format, undefined)
+  assert.deepEqual(actions, [{ name: 'click', x: 400, y: 500 }])
+
+  // 2. Buffered or zero-candidate streamed finish_reason: length retries once with larger max_tokens,
+  //    but never retries if the second attempt is also truncated or if a candidate was already streamed.
+  const retryTokens = []
+  const recovered = await planChatVision(
+    dsProvider,
+    { ...baseTask, reviewing: true },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      retryTokens.push(parsed.max_tokens)
+      if (retryTokens.length === 1) {
+        return Response.json({ choices: [{ finish_reason: 'length', message: { content: '' } }] })
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '{"actions":[{"name":"mark","x":300,"y":400}]}' } }],
+      })
+    },
+  )
+  assert.equal(retryTokens.length, 2)
+  assert.ok(retryTokens[0] < 256)
+  assert.ok(retryTokens[1] >= 768)
+  assert.equal(recovered[0].name, 'mark')
+
+  const streamRetry = []
+  const streamRecovered = await planChatVision(
+    dsProvider,
+    { ...baseTask, onStreamAction() {} },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      const parsed = JSON.parse(init.body)
+      streamRetry.push({ stream: parsed.stream, max_tokens: parsed.max_tokens })
+      if (streamRetry.length === 1) {
+        return new Response(
+          'data: {"id":"1","choices":[{"index":0,"delta":{"content":""},"finish_reason":"length"}]}\n\n' +
+            'data: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '{"actions":[{"name":"click","x":120,"y":240}]}' } }],
+      })
+    },
+  )
+  assert.deepEqual(streamRetry, [
+    { stream: true, max_tokens: 1400 },
+    { stream: undefined, max_tokens: 2800 },
+  ])
+  assert.deepEqual(streamRecovered, [{ name: 'click', x: 120, y: 240 }])
+
+  // A stream that already emitted a candidate before truncating must fail without retrying.
+  let emittedTruncAttempts = 0
+  await assert.rejects(
+    planChatVision(
+      dsProvider,
+      { ...baseTask, onStreamAction() {} },
+      IMAGE,
+      new AbortController().signal,
+      async () => {
+        emittedTruncAttempts++
+        return new Response(
+          'data: {"id":"1","choices":[{"index":0,"delta":{"content":"{\\"actions\\":[{\\"name\\":\\"click\\",\\"x\\":120,\\"y\\":240}"}}]}\n\n' +
+            'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\n' +
+            'data: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      },
+    ),
+    /流式响应无效/,
+  )
+  assert.equal(emittedTruncAttempts, 1)
+
+  // Local streaming coordinate validation errors stay distinct from network failures.
+  await assert.rejects(
+    planChatVision(
+      dsProvider,
+      { ...baseTask, onStreamAction() {} },
+      IMAGE,
+      new AbortController().signal,
+      async () =>
+        new Response(
+          'data: {"id":"1","choices":[{"index":0,"delta":{"content":"{\\"actions\\":[{\\"name\\":\\"click\\",\\"x\\":1400,\\"y\\":240}]}"}}]}\n\n' +
+            'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+            'data: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        ),
+    ),
+    /超出范围/,
+  )
 })

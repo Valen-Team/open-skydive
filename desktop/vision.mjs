@@ -1,5 +1,5 @@
 import { keys, parseResult } from '../src/actions.mjs'
-import { requestPlan } from './action-stream.mjs'
+import { StreamError, requestPlan } from './action-stream.mjs'
 
 export const messagingInstructions = [
   'For a user-requested messaging task, use the current screen to search, open the conversation, read visible context, and enter the requested draft. Search fields and chat navigation are ordinary controls.',
@@ -15,7 +15,8 @@ export const instructions = [
   'Return ONLY valid minified JSON. Format {"actions":[{"name":"click","x":500,"y":320}]}.',
   'Use integer coordinates 0..1000 relative to the entire newest image. x from left, y from top. When practiceCanvasControls is available, use the exact control ID as target for a click or mark (sea=Sky, dusk=Sunset, forest=Forest, star=Favorite). Otherwise center on the visible target. Ignore the assistant panel.',
   'If currentRequest contains originalRequest and revisions, apply the revisions in order. Later revisions replace only conflicting requirements. Preserve the other requirements. Follow the requested step order.',
-  'Do one UI interaction per turn. If typing in a field, you may output up to THREE actions: click the field, optional primary+a, then type. Never fill multiple fields in the same response. Never retype the same value after a completed type unless a clearly visible value disagrees. Do not add done until the result is visible.',
+  'Do one UI interaction per turn. If typing in a field, you may output up to THREE actions: click the field, optional primary+a, then type. If you already clicked a text field in completedActions and it looks focused, emit primary+a (if replacing) and type directly without clicking it again. Never fill multiple fields in the same response. Never retype the same value after a completed type unless a clearly visible value disagrees. Do not add done until the result is visible.',
+  'For a native select or dropdown already focused after a click, use up/down and enter (or click a visible menu option) rather than clicking the closed box again.',
   'For toggles and seats, read the selected states and count before acting. Never click a selected target again unless asked to deselect it. Verify each requested change in the newest image. Report uncertainty if a change is missing. Do not repeat a drag or a click to check progress.',
   'Actions: move/click/doubleClick/rightClick {x,y}; drag {x,y,x2,y2}; scroll {dy,x,y} positive down, negative up, up to 1200 pixels; type {text} single line, max 500 chars; key {key} allowed ' +
     [...keys].join(',') +
@@ -138,10 +139,8 @@ export async function infer(config, task, image, signal, send = fetch) {
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
-    if (e.name === 'TimeoutError') throw Error('模型 45 秒内没有响应')
-    if (/^(?:模型流式响应无效|模型没有|流式动作|动作|每次必须|未知的动作|文字为空|不支持这个|结束动作|线条需要|滚动距离)/.test(e.message || ''))
-      throw e
-    throw Error('模型连接失败，请检查网络和基础地址')
+    if (e instanceof StreamError) throw Error(e.message)
+    throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
   }
   if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')
   signal.throwIfAborted()

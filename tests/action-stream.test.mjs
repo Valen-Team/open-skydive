@@ -632,3 +632,32 @@ test('streaming and plain JSON share one AX context, resolve same-name IDs, and 
   const rawC1 = JSON.stringify({ actions: [{ name: 'click', target: 'c1' }] })
   await assert.rejects(run(() => sse(event(rawC1, 'stop') + done), { axContext: dupCtx }))
 })
+
+test('streaming accepts matching markdown json fences across chunk splits and rejects unmatched fences', async () => {
+  for (const fenced of [
+    '```json\n' + body + '\n```',
+    '```JSON\r\n' + body + '\r\n```',
+    '```\n' + body + '\n```',
+  ]) {
+    const seen = []
+    const source = live()
+    const pending = run(() => source.response, { onStreamAction: (candidate) => seen.push(candidate) })
+    source.push(event(fenced.slice(0, 12)))
+    source.push(event(fenced.slice(12), 'stop') + done)
+    assert.deepEqual(await pending, [click])
+    assert.deepEqual(seen, [click])
+  }
+
+  for (const bad of [
+    '```json\n' + body,
+    body + '\n```',
+    '```json\n' + body + '\n```junk',
+    '```yaml\n' + body + '\n```',
+    'Sure!\n```json\n' + body + '\n```',
+  ]) {
+    await assert.rejects(
+      run(() => sse(event(bad, 'stop') + done)),
+      /响应无效/,
+    )
+  }
+})

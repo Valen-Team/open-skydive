@@ -27,6 +27,8 @@ test('a custom Chat Completions connection uses a built-in vision probe', async 
     assert.doesNotMatch(init.body, /private|secret|another-model/)
     const body = JSON.parse(init.body)
     assert.equal(body.model, input.model)
+    assert.deepEqual(body.thinking, { type: 'disabled' })
+    assert.equal(body.reasoning_effort, 'none')
     assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,/)
     return Response.json({
       choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }],
@@ -34,6 +36,35 @@ test('a custom Chat Completions connection uses a built-in vision probe', async 
   }
   assert.equal(await probeConnection(input, { send }), 'vision')
   assert.equal(await probeConnection(input, { send: async () => Response.json(chat) }), 'invalid')
+
+  // Fallback once without thinking/reasoning_effort if a custom DeepSeek gateway rejects them with 400/422.
+  const bodies = []
+  const fallbackSend = async (_url, init) => {
+    bodies.push(JSON.parse(init.body))
+    if (bodies.length === 1) return Response.json({ error: { message: 'unknown parameter' } }, { status: 400 })
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] })
+  }
+  assert.equal(await probeConnection(input, { send: fallbackSend }), 'vision')
+  assert.equal(bodies.length, 2)
+  assert.equal(bodies[1].thinking, undefined)
+  assert.equal(bodies[1].reasoning_effort, undefined)
+
+  // Non-DeepSeek custom chat models do not send DeepSeek-specific thinking parameters.
+  let qwenBody
+  assert.equal(
+    await probeConnection(
+      { ...draft, protocol: 'chat', model: 'qwen2.5vl' },
+      {
+        send: async (_url, init) => {
+          qwenBody = JSON.parse(init.body)
+          return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] })
+        },
+      },
+    ),
+    'vision',
+  )
+  assert.equal(qwenBody.thinking, undefined)
+  assert.equal(qwenBody.reasoning_effort, undefined)
 })
 
 test('a probe uses only the selected model, fixed text and draft credentials', async () => {

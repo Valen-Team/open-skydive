@@ -1,6 +1,7 @@
 import { draftConfig } from './setup.mjs'
 import { selectModel } from './config.mjs'
 import { ANTHROPIC_URL } from './anthropic.mjs'
+import { isDeepSeekVisionModel } from './chat-vision.mjs'
 
 // A blue square on a light background, generated for the probe.
 const testImage =
@@ -90,10 +91,12 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
       ],
     }
   } else if (customChat) {
+    const deepseekChat = isDeepSeekVisionModel(model)
     body = {
       model,
       temperature: 0,
       max_tokens: 512,
+      ...(deepseekChat ? { thinking: { type: 'disabled' }, reasoning_effort: 'none' } : {}),
       messages: [
         {
           role: 'user',
@@ -110,7 +113,7 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
     body = {
       model,
       messages: [{ role: 'user', content: prompt }],
-      ...(textOnly ? { thinking: { type: 'disabled' } } : {}),
+      ...(textOnly ? { thinking: { type: 'disabled' }, reasoning_effort: 'none' } : {}),
       max_tokens: 16,
     }
   } else {
@@ -124,13 +127,31 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
     const bearer = config.deepseekKey || config.chatKey || config.token
     if (bearer) headers.Authorization = 'Bearer ' + bearer
   }
-  const res = await send(endpoint, {
+  let res = await send(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
     redirect: 'error',
     signal,
   })
+  if (
+    !res.ok &&
+    (res.status === 400 || res.status === 422) &&
+    (customChat || textOnly) &&
+    (body.thinking || body.reasoning_effort)
+  ) {
+    await res.body?.cancel?.()
+    const fallback = { ...body }
+    delete fallback.thinking
+    delete fallback.reasoning_effort
+    res = await send(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(fallback),
+      redirect: 'error',
+      signal,
+    })
+  }
   if (!res.ok) {
     await res.body?.cancel()
     return failure(res.status, openai || deepseek || customChat)
