@@ -516,17 +516,17 @@ export class Session {
 
   // Only our local parser can create deferred OCR steps. Never send an external
   // command to the desktop's selected cloud planner or resume it after takeover.
-  submitLocalCommand(text) {
+  submitLocalCommand(text, { onAccepted } = {}) {
     if (typeof text !== 'string' || !text.trim() || text.length > 2500) {
       throw Error('请输入 1 到 2500 个字符')
     }
     const plan = planLocal(text.trim())
     // The last step is the local parser's completion marker.
     if (plan.length - 1 > 8) throw Error('每次必须提供 1 到 8 个动作')
-    return this.#startExternal(plan, text)
+    return this.#startExternal(plan, text, onAccepted)
   }
 
-  submitActions(list, goal = 'MCP action') {
+  submitActions(list, goal = 'MCP action', { onAccepted } = {}) {
     if (!Array.isArray(list) || !list.length || list.length > 8) {
       throw Error('每次必须提供 1 到 8 个动作')
     }
@@ -545,10 +545,10 @@ export class Session {
       throw Error('结束动作必须排在最后')
     }
     if (validated.at(-1).name !== 'done') validated.push({ name: 'done', text: '已完成' })
-    return this.#startExternal(validated, goal)
+    return this.#startExternal(validated, goal, onAccepted)
   }
 
-  #startExternal(pending, goal) {
+  #startExternal(pending, goal, onAccepted) {
     if (
       this.config.guide &&
       pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
@@ -558,6 +558,7 @@ export class Session {
     if (!this.config.localOcr && pending.some((a) => a.name === 'locate')) {
       throw Error('请在设置中启用本地文字定位')
     }
+    onAccepted?.()
     const prev = this.task
     this.interrupt()
     if (prev) this.remember(prev, '已被新指令打断')

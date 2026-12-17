@@ -106,6 +106,50 @@ test('MCP checks the full command before dispatch and preserves local OCR approv
   assert.equal(session.state.phase, 'done')
 })
 
+test('submitActions and submitLocalCommand invoke onAccepted only after validation and before interrupting', async () => {
+  const events = []
+  const { session, actions } = harness(
+    {
+      cancel: () => events.push('cancel'),
+      perform: (a) => {
+        events.push(`perform:${a.name}`)
+        actions.push(a)
+      },
+      locate: async ({ gesture, label }) => ({ ...click, name: gesture, [ocrTarget]: label }),
+    },
+    { desktop: true, mode: 'vision', quick: false, guide: true, localOcr: false },
+  )
+  const onAccepted = () => events.push('accepted')
+  const running = session.submitActions([{ name: 'wait', ms: 2000 }], 'active')
+  assert.equal(session.state.phase, 'running')
+  events.length = 0
+
+  for (const fn of [
+    () => session.submitActions([], 'empty', { onAccepted }),
+    () => session.submitActions([click], 'guide-block', { onAccepted }),
+    () => session.submitActions([{ name: 'click', target: 'c1', x: 10, y: 10 }], 'ax-block', { onAccepted }),
+    () => session.submitActions([{ name: 'done', text: 'early' }, { name: 'mark', x: 10, y: 10 }], 'order', { onAccepted }),
+    () => session.submitLocalCommand('   ', { onAccepted }),
+    () => session.submitLocalCommand('not a valid local command', { onAccepted }),
+    () => session.submitLocalCommand('scroll down', { onAccepted }),
+    () => session.submitLocalCommand('circle "Title"', { onAccepted }),
+  ]) {
+    assert.throws(fn)
+  }
+  assert.deepEqual(events, [])
+  assert.deepEqual(actions, [])
+  assert.equal(session.state.phase, 'running')
+
+  // Valid external submissions fire onAccepted before interrupt/cancel and before dispatch.
+  await session.submitActions([{ name: 'mark', x: 100, y: 200 }], 'ok', { onAccepted })
+  await running
+  assert.deepEqual(events.slice(0, 3), ['accepted', 'cancel', 'perform:mark'])
+
+  events.length = 0
+  await session.submitLocalCommand('mark 300,400', { onAccepted })
+  assert.deepEqual(events.slice(0, 3), ['accepted', 'cancel', 'perform:mark'])
+})
+
 test('coordinates, control characters and tool names form a closed protocol', () => {
   assert.deepEqual(action({ ...click, eval: 'bad' }), click)
   for (const bad of [

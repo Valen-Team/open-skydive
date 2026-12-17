@@ -15,46 +15,88 @@ function authorized(req, expected) {
   return timingSafeEqual(digest(header.slice(7)), expected)
 }
 
-function readJson(req) {
+export function readJson(req) {
   return new Promise((resolve, reject) => {
+    const abortError = () => {
+      const err = Error('Request aborted')
+      err.status = 400
+      return err
+    }
+    const tooLargeError = () => {
+      const err = Error('Request body too large')
+      err.status = 413
+      return err
+    }
+    let settled = false
     const chunks = []
     let size = 0
-    let failed = false
-    req.on('data', (chunk) => {
-      if (failed) return
-      size += chunk.length
+    const onError = (err) => finish(reject, err)
+    const onAbort = () => finish(reject, abortError())
+    const onClose = () => {
+      if (!req.complete) onAbort()
+    }
+    const onData = (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += buf.length
       if (size > MAX_BODY) {
-        failed = true
-        const err = Error('Request body too large')
-        err.status = 413
-        reject(err)
+        req.pause?.()
+        finish(reject, tooLargeError())
         return
       }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      if (failed) return
-      if (!chunks.length) return resolve({})
+      chunks.push(buf)
+    }
+    const onEnd = () => {
+      if (size === 0) return finish(resolve, {})
       try {
         const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return reject(Error('Expected a JSON object body'))
+          const err = Error('Expected a JSON object body')
+          err.status = 400
+          return finish(reject, err)
         }
-        resolve(parsed)
+        finish(resolve, parsed)
       } catch {
-        reject(Error('Invalid JSON body'))
+        const err = Error('Invalid JSON body')
+        err.status = 400
+        finish(reject, err)
       }
-    })
-    req.on('error', (err) => {
-      if (!failed) reject(err)
-    })
+    }
+    const cleanup = () => {
+      req.off?.('data', onData)
+      req.off?.('end', onEnd)
+      req.off?.('aborted', onAbort)
+      req.off?.('close', onClose)
+    }
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      fn(value)
+    }
+    req.on('error', onError)
+    if (req.aborted || (req.destroyed && !req.complete)) {
+      return finish(reject, abortError())
+    }
+    const contentLength = Number(req.headers?.['content-length'])
+    if (Number.isFinite(contentLength) && contentLength > MAX_BODY) {
+      req.pause?.()
+      return finish(reject, tooLargeError())
+    }
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('aborted', onAbort)
+    req.on('close', onClose)
   })
 }
 
-function send(res, status, payload) {
+function send(res, status, payload, headers = {}) {
   if (res.headersSent || res.destroyed) return
   const body = JSON.stringify(payload)
-  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+  res.writeHead(status, {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(body),
+    ...headers,
+  })
   res.end(body)
 }
 
@@ -91,7 +133,10 @@ export function startBridge({
       }
       if (req.method === 'POST' && path === '/v1/annotate') {
         const body = await readJson(req)
-        const raw = Array.isArray(body.actions) ? body.actions : [body.action ?? body]
+        if (body.actions !== undefined && !Array.isArray(body.actions)) {
+          return send(res, 400, { error: 'Expected actions to be an array' })
+        }
+        const raw = body.actions !== undefined ? body.actions : [body.action ?? body]
         if (!raw.length || raw.length > 8) return send(res, 400, { error: 'Expected 1 to 8 visual actions' })
         const list = raw.map(action)
         if (list.some((a) => !overlayActions.has(a.name))) {
@@ -123,7 +168,23 @@ export function startBridge({
       }
       return send(res, 404, { error: 'Not found' })
     } catch (e) {
-      return send(res, e?.status || 400, { error: e?.message || 'Bridge request failed' })
+      const status = e?.status || 400
+      if (status === 413) {
+        if (!res.headersSent && !res.destroyed) {
+          if (req.socket && !req.socket.destroyed) {
+            req.socket.once('close', () => {
+              if (!req.destroyed) req.destroy()
+            })
+          } else if (!req.destroyed) {
+            req.destroy()
+          }
+          return send(res, 413, { error: e?.message || 'Request body too large' }, { connection: 'close' })
+        }
+        if (!req.destroyed) req.destroy()
+        return
+      }
+      if (req.aborted || (req.destroyed && !req.complete)) return
+      return send(res, status, { error: e?.message || 'Bridge request failed' })
     }
   })
 

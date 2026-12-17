@@ -1545,14 +1545,12 @@ else app.whenReady().then(async () => {
         },
         act: (actions, goal) => {
           if (!control) throw Error('请先开启桌面控制或桌面标注')
-          supersedeSpeech()
-          session.submitActions(actions, goal)
+          session.submitActions(actions, goal, { onAccepted: supersedeSpeech })
           return session.state
         },
         submit: (command) => {
           if (!control) throw Error('请先开启桌面控制或桌面标注')
-          supersedeSpeech()
-          session.submitLocalCommand(command)
+          session.submitLocalCommand(command, { onAccepted: supersedeSpeech })
           return session.state
         },
         stop: ({ clear }) => {
