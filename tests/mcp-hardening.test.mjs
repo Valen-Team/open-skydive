@@ -606,3 +606,51 @@ test('startStdio still aborts draining work if output closes after stdin EOF', {
   output.destroy()
   await aborted.promise
 })
+
+test('skydive_verify validates expected, context, include_ocr, ocr_lang and model before capture or Valen call', async () => {
+  const calls = []
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => {
+      calls.push('capture')
+      return SAMPLE_IMG
+    },
+    ocr: {
+      scan: async () => {
+        calls.push('ocr')
+        return []
+      },
+      clear() {},
+    },
+    valen: {
+      ask: async () => {
+        calls.push('valen.ask')
+        return { answers: [] }
+      },
+      locate: async () => {
+        calls.push('valen.locate')
+        return {}
+      },
+    },
+  })
+
+  const cases = [
+    [{}, /expected must be a non-empty string/],
+    [{ expected: '' }, /expected must be a non-empty string/],
+    [{ expected: '   ' }, /expected must be a non-empty string/],
+    [{ expected: 42 }, /expected must be a non-empty string/],
+    [{ expected: 'Saved', context: 123 }, /context must be a string/],
+    [{ expected: 'Saved', include_ocr: 'true' }, /include_ocr must be a boolean/],
+    [{ expected: 'Saved', model: '' }, /model must be a non-empty string/],
+    [{ expected: 'Saved', model: 99 }, /model must be a non-empty string/],
+    [{ expected: 'Saved', ocr_lang: '../bad' }, /Invalid OCR language/],
+  ]
+
+  let id = 1
+  for (const [args, pattern] of cases) {
+    const reply = await callTool(server, id++, 'skydive_verify', args)
+    assert.equal(reply.result.isError, true)
+    assert.match(reply.result.content[0].text, pattern)
+  }
+  assert.deepEqual(calls, [])
+})

@@ -75,6 +75,7 @@ After either setup method, run `opencode mcp list` from the same project. Look f
 | `skydive_decide` | Asks 1–8 typed questions (`predicate`, `choice`, `score`, `bbox`) about the current screen in a single forward pass via **Valen-Decision**. |
 | `skydive_annotate` | Draws click-through visual overlays (`mark`, `arrow`, `draw`, `clear`) without clicking. Dry-run when standalone; live on screen when connected to the desktop bridge. |
 | `skydive_act` | Validates desktop actions (`click`, `doubleClick`, `rightClick`, `move`, `drag`, `scroll`, `type`, `key`, `wait`) or natural English/Chinese local commands (`command`). Runs in **dry-run** by default; set `live: true` with an active desktop bridge to execute through Open Skydive's approval gate and pointer takeover monitor. |
+| `skydive_verify` | Checks whether an `expected` outcome is visibly satisfied on the current screen (or supplied `image_path` / `image_url`), optionally using local OCR (`include_ocr: true`), and returns `verified`, `failed`, or `uncertain` with a short explanation without triggering any action. |
 | `skydive_stop` | Cancels pending MCP requests. When connected, stops the active desktop task and clears overlays through the bridge. |
 
 ## Live desktop bridge (annotations & approved control)
