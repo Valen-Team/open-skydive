@@ -40,6 +40,7 @@ const sources = {
     'goal-check.mjs',
     'incremental.mjs',
     'macos.mjs',
+    'macos-ax.mjs',
     'main.mjs',
     'ocr-comparison.mjs',
     'ocr.mjs',

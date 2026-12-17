@@ -33,6 +33,7 @@ import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
 import { planWithGoalCheck, requiresSave } from './goal-check.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
+import { assertAxAgreement, readMacAxControls } from './macos-ax.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
@@ -436,6 +437,14 @@ async function decisionScene(task, frame, signal, tagged = false) {
   const readSignal = shouldRead && AbortSignal.any([signal, AbortSignal.timeout(700)])
   const labels = shouldRead ? await ocr.scan(frame, readSignal, config.ocrLang).catch(() => null) : null
   signal.throwIfAborted()
+  const accessibleControls = control && process.platform === 'darwin'
+    ? readMacAxControls({
+        systemPreferences: electron.systemPreferences,
+        pid: control.target,
+        area: control.area,
+        panel: win.getBounds(),
+      })
+    : []
   const state = controls ? {
     theme: controls.themeLabel,
     themeNames: paletteNames[controls.selected],
@@ -446,7 +455,14 @@ async function decisionScene(task, frame, signal, tagged = false) {
   } : {
     ...(save && { ocrRows: labels?.length ? screenRows(labels).map((row) => row.map(([, text]) => text)) : [] }),
   }
-  return { frame, state, controls, labels, evidence: task.observedEvidence ?? visualEvidence(electron.nativeImage, frame) }
+  return {
+    frame,
+    state,
+    controls,
+    labels,
+    accessibleControls,
+    evidence: task.observedEvidence ?? visualEvidence(electron.nativeImage, frame),
+  }
 }
 
 async function planNativeDual(task, scene, run, signal, retried = false) {
@@ -562,6 +578,14 @@ const host = {
         Math.abs(a.x - b.x) <= b.width / 2 && Math.abs(a.y - b.y) <= b.height / 2,
       )
       if (matching.length === 1) a[ocrTarget] = matching[0].text
+    }
+    if (scene.accessibleControls?.length) {
+      assertAxAgreement({
+        action: a,
+        axControls: scene.accessibleControls,
+        ocrLabels: scene.labels,
+        evidence: scene.evidence,
+      })
     }
     const risk = await (task.reviewer?.preparedRisk?.(a, scene) ??
       checkRisk(fastDecider, { action: a, scene, signal, activity: task.activity }))
@@ -778,7 +802,21 @@ const host = {
         requestSignal,
         !!scene && executedActions.has(task.activity),
       )
-    const view = { ...task, controls: control ? undefined : (scene?.controls ?? geometry) }
+    const accessibleControls = scene?.accessibleControls?.length
+      ? scene.accessibleControls
+      : control && process.platform === 'darwin'
+        ? readMacAxControls({
+            systemPreferences: electron.systemPreferences,
+            pid: control.target,
+            area: control.area,
+            panel: win.getBounds(),
+          })
+        : []
+    const view = {
+      ...task,
+      controls: control ? undefined : (scene?.controls ?? geometry),
+      ...(accessibleControls.length && { accessibleControls }),
+    }
     const actions = scene
       ? await planNativeDual(view, scene, plan, signal)
       : await plan(view, frame, signal)
