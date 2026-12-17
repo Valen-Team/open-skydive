@@ -878,6 +878,7 @@ if (native) {
     const defaultModels = {
       anthropic: 'claude-sonnet-4-5',
       openrouter: 'anthropic/claude-sonnet-4.5',
+      opendesign: 'gpt-6-luna',
       ollama: 'qwen2.5vl',
       lmstudio: 'qwen2.5-vl-7b-instruct',
       proxy: 'deepseek-v4.1-flash',
@@ -902,15 +903,24 @@ if (native) {
     $('apiKey').required = !localChat
     $('apiKey').placeholder = openai ? 'sk-…' : localChat ? t('可选（本机无需密钥）') : t('输入新密钥')
     const officialVision = openai || provider === 'deepseek'
-    $('providerKeyHelp').hidden = !officialVision
-    if (officialVision) {
+    const hasKeyHelp = officialVision || provider === 'opendesign'
+    $('providerKeyHelp').hidden = !hasKeyHelp
+    if (hasKeyHelp) {
       $('apiKey').setAttribute('aria-describedby', 'providerKeyHint')
       $('providerKeyHint').textContent = t(
         openai
           ? '粘贴 OpenAI Platform 上创建的密钥本身（通常以 sk- 开头）。'
-          : '粘贴 DeepSeek 开放平台创建的 API 密钥。',
+          : provider === 'opendesign'
+            ? '粘贴 OpenDesign Go 控制台创建的 API 密钥（一把密钥调用 100+ 文本/视觉/多模态模型）。'
+            : '粘贴 DeepSeek 开放平台创建的 API 密钥。',
       )
-      $('createProviderKey').textContent = t(openai ? '创建 OpenAI API 密钥' : '创建 DeepSeek API 密钥')
+      $('createProviderKey').textContent = t(
+        openai
+          ? '创建 OpenAI API 密钥'
+          : provider === 'opendesign'
+            ? '获取 OpenDesign Go API 密钥'
+            : '创建 DeepSeek API 密钥',
+      )
     } else {
       $('apiKey').removeAttribute('aria-describedby')
     }

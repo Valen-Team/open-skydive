@@ -70,7 +70,7 @@
 
 ## 使用视觉模型
 
-1. **连接模型**　默认使用 DeepSeek 视觉，也可以点 **使用 OpenAI**，或到 **更多设置 → 模型连接** 填写兼容服务的地址、模型 ID 和密钥。[模型配置指南](docs/getting-started.zh-CN.md#model-setup)
+1. **连接模型**　默认使用 DeepSeek 视觉，也可以点 **使用 OpenAI**，或到 **更多设置 → 模型连接** 选择内置的 [OpenDesign Go](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_053&ref=81fa27500ad648e9ad3970d9712ccf76)（一把 Key 调用 100+ 文本/视觉/多模态模型）、OpenRouter、Anthropic 或填写兼容服务的地址、模型 ID 和密钥。[模型配置指南](docs/getting-started.zh-CN.md#model-setup)
 2. **选模式和共享范围**　建议先选 **单脑**。**双脑** 默认还会把工作区截图和语音转写发给 Valen，核对意图、点击位置和操作结果。共享前先关闭敏感窗口。点 **允许截图并开启桌面控制** 会共享整个主屏。也可以在设置里点 **框选工作区**，只共享选区。
 3. **下指令**　可以直接打字。想用语音，先下载约 134 MB 的中英文语音包，再点麦克风。让目标窗口获得焦点，先试试 `圈出搜索框`。
 

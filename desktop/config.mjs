@@ -44,16 +44,21 @@ export function loadConfig(file, env = process.env) {
   const anthropicModel = opts.ANTHROPIC_MODEL?.trim() || DEFAULT_ANTHROPIC_MODEL
   const customChat = Boolean(opts.CHAT_BASE_URL?.trim())
   const openrouterKey = opts.OPENROUTER_API_KEY?.trim() || ''
+  const opendesignKey = opts.OPENDESIGN_API_KEY?.trim() || ''
   const chatBase = customChat
     ? opts.CHAT_BASE_URL.trim()
     : openrouterKey
       ? 'https://openrouter.ai/api/v1'
-      : ''
+      : opendesignKey
+        ? 'https://amr-link.open-design.ai/v1'
+        : ''
   const chatUrl = chatBase ? endpoint(chatBase, 'chat/completions') : null
-  const chatKey = customChat ? opts.CHAT_API_KEY?.trim() || '' : openrouterKey
+  const chatKey = customChat ? opts.CHAT_API_KEY?.trim() || '' : openrouterKey || opendesignKey
   const chatModel = customChat
     ? opts.CHAT_MODEL?.trim() || 'qwen2.5vl'
-    : opts.OPENROUTER_MODEL?.trim() || 'anthropic/claude-sonnet-4.5'
+    : openrouterKey
+      ? opts.OPENROUTER_MODEL?.trim() || 'anthropic/claude-sonnet-4.5'
+      : opts.OPENDESIGN_MODEL?.trim() || 'gpt-6-luna'
   return {
     responses,
     ...profile(model),

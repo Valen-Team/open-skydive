@@ -160,6 +160,13 @@ test('OpenRouter and native Anthropic Claude send isolated credentials and parse
   assert.equal(selectModel(envCfg, 'chat').chatUrl.href, 'https://openrouter.ai/api/v1/chat/completions')
   assert.equal(selectModel(envCfg, 'chat').model, 'anthropic/claude-sonnet-4.5')
 
+  const odEnvCfg = loadConfig('/missing', { OPENDESIGN_API_KEY: 'od-env-key' })
+  assert.equal(selectModel(odEnvCfg, 'chat').chatUrl.href, 'https://amr-link.open-design.ai/v1/chat/completions')
+  assert.equal(selectModel(odEnvCfg, 'chat').model, 'gpt-6-luna')
+  const odDraft = draftConfig({ provider: 'opendesign', model: 'gpt-6-luna', token: 'od-secret' })
+  assert.equal(selectModel(odDraft, 'chat').chatUrl.href, 'https://amr-link.open-design.ai/v1/chat/completions')
+  assert.equal(selectModel(odDraft, 'chat').chatKey, 'od-secret')
+
   // CHAT_BASE_URL must never inherit OPENROUTER_API_KEY, and file://localhost is not loopback.
   assert.equal(isLoopbackUrl('file://localhost/etc/passwd'), false)
   const isolated = loadConfig('/missing', {

@@ -26,7 +26,7 @@ function proxyUrl(value) {
   return url.href
 }
 
-const PROVIDERS = ['openai', 'proxy', 'deepseek', 'anthropic', 'openrouter', 'ollama', 'lmstudio']
+const PROVIDERS = ['openai', 'proxy', 'deepseek', 'anthropic', 'openrouter', 'opendesign', 'ollama', 'lmstudio']
 const LOCAL_DEFAULTS = { ollama: 'http://127.0.0.1:11434/v1', lmstudio: 'http://127.0.0.1:1234/v1' }
 
 function connection(input) {
@@ -54,6 +54,9 @@ function connection(input) {
   if (provider === 'openrouter') {
     return { provider, token, model, alternate: '', baseUrl: 'https://openrouter.ai/api/v1' }
   }
+  if (provider === 'opendesign') {
+    return { provider, token, model, alternate: '', baseUrl: 'https://amr-link.open-design.ai/v1' }
+  }
   if (localProvider) {
     const url = proxyUrl(input.baseUrl || LOCAL_DEFAULTS[provider])
     if (!isLoopbackUrl(url)) throw Error(invalidUrl)
@@ -73,7 +76,7 @@ export function draftConfig(input, base = {}) {
   if (provider === 'deepseek') return loadConfig(devNull, { ...local, DEEPSEEK_API_KEY: token })
   if (provider === 'anthropic')
     return loadConfig(devNull, { ...local, ANTHROPIC_API_KEY: token, ANTHROPIC_MODEL: model })
-  if (provider === 'openrouter' || provider === 'ollama' || provider === 'lmstudio')
+  if (provider === 'openrouter' || provider === 'opendesign' || provider === 'ollama' || provider === 'lmstudio')
     return loadConfig(devNull, { ...local, CHAT_BASE_URL: baseUrl, CHAT_MODEL: model, CHAT_API_KEY: token })
   return loadConfig(devNull, {
     ...local,

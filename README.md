@@ -68,7 +68,7 @@ Open **♫ Moon Beat** from the installed practice canvas or [try the online can
 
 ## Use a vision model
 
-1. **Connect a model.** Start with the default DeepSeek Vision, choose **Use OpenAI**, or add a compatible endpoint in **More settings → Model connection**. [Model setup guide](docs/getting-started.md#model-setup)
+1. **Connect a model.** Start with the default DeepSeek Vision, choose **Use OpenAI**, or pick built-in providers such as [OpenDesign Go](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_053&ref=81fa27500ad648e9ad3970d9712ccf76) (100+ text, vision and multimodal models with one key), OpenRouter, Anthropic or a compatible endpoint in **More settings → Model connection**. [Model setup guide](docs/getting-started.md#model-setup)
 2. **Choose a mode and sharing area.** Start with **Single**. By default, **Dual** also shares workspace screenshots and transcripts with Valen to check intent, click targets and results. Close private windows before sharing. **Allow screenshots and desktop control** shares the entire primary display. Use **Select area** in settings to share a smaller area.
 3. **Give a command.** Type directly, or download the 134 MB speech pack and click the microphone. Focus the target window. Try `Circle the search box` first.
 

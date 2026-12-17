@@ -1283,6 +1283,11 @@ function register() {
         case 'openApiKeys':
           if (data === 'openai') await shell.openExternal('https://platform.openai.com/api-keys')
           if (data === 'deepseek') await shell.openExternal('https://platform.deepseek.com/api_keys')
+          if (data === 'opendesign') {
+            await shell.openExternal(
+              'https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_053&ref=81fa27500ad648e9ad3970d9712ccf76',
+            )
+          }
           break
         case 'reloadLanguage':
           if (control || selecting) return
