@@ -223,3 +223,30 @@ test('requestText forwards validationFeedback to the primary planner only, never
   const goalCheck = JSON.parse(requestText({ ...task, verifyingGoal: true, validationFeedback: feedback }))
   assert.equal(goalCheck.validationFeedback, undefined)
 })
+
+test('requestText keeps short history verbatim and compacts long histories cleanly for primary planning only', () => {
+  const shortHistory = Array.from({ length: 12 }, (_, i) => ({ name: 'click', x: 10 + i * 20, y: 100 }))
+  const shortReq = JSON.parse(requestText({ ...task, history: shortHistory, rounds: 13 }))
+  assert.equal(shortReq.completedActions.length, 12)
+  assert.equal(shortReq.earlierActionsSummary, undefined)
+  assert.equal(shortReq.totalCompletedActions, undefined)
+
+  const longHistory = Array.from({ length: 55 }, (_, i) =>
+    i % 2 === 0 ? { name: 'click', x: 50 + (i % 10) * 40, y: 200 } : { name: 'type', text: 'item-' + i },
+  )
+  const longReq = JSON.parse(requestText({ ...task, history: longHistory, rounds: 30 }))
+  assert.equal(longReq.completedActions.length, 12)
+  assert.deepEqual(longReq.completedActions, longHistory.slice(-12))
+  assert.equal(longReq.totalCompletedActions, 55)
+  // 55 - 12 = 43 older items -> capped to last 36 + 1 omitted notice = 37 entries.
+  assert.equal(longReq.earlierActionsSummary.length, 37)
+  assert.match(longReq.earlierActionsSummary[0], /\(7 earlier steps omitted\)/)
+  assert.match(longReq.earlierActionsSummary[1], /^8\. /)
+  assert.match(longReq.earlierActionsSummary.at(-1), /^43\. /)
+
+  // Reviewer and goal verifier must never receive earlierActionsSummary.
+  const reviewReq = JSON.parse(requestText({ ...task, reviewing: true, history: longHistory.slice(-4) }))
+  assert.equal(reviewReq.earlierActionsSummary, undefined)
+  const goalReq = JSON.parse(requestText({ ...task, verifyingGoal: true, history: longHistory }))
+  assert.equal(goalReq.earlierActionsSummary, undefined)
+})

@@ -414,6 +414,18 @@ export function t(text) {
   const anthropic = /^Anthropic 请求失败 \(HTTP (\d+)\)/.exec(text)
   if (anthropic)
     return 'Anthropic request failed (HTTP ' + anthropic[1] + '). Check the API key, access and quota.'
+  const roundPause = /^已完成 (\d+) 轮操作，请确认进度后点「继续执行」$/.exec(text)
+  if (roundPause)
+    return 'Completed ' + roundPause[1] + ' rounds. Check progress and click Resume to continue.'
+  const stepPause = /^已完成 (\d+) 步操作，请确认进度后点「继续执行」$/.exec(text)
+  if (stepPause)
+    return 'Completed ' + stepPause[1] + ' steps. Check progress and click Resume to continue.'
+  const roundCap = /^已达到 (\d+) 轮上限，请重新下令$/.exec(text)
+  if (roundCap)
+    return 'Reached the ' + roundCap[1] + '-round limit. Start a new command to continue.'
+  const stepCap = /^已达到 (\d+) 步上限，请重新下令$/.exec(text)
+  if (stepCap)
+    return 'Reached the ' + stepCap[1] + '-step limit. Start a new command to continue.'
   const verbs = {
     点击: 'Click',
     双击: 'Double-click',

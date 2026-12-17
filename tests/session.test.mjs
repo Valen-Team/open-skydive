@@ -2025,3 +2025,93 @@ test('local model-output validation errors self-correct once while HTTP/network 
     assert.match(seenErr?.message ?? '', /检测到连续重复的动作/)
   }
 })
+
+test('long-horizon tasks pause at round checkpoints, resume seamlessly on 继续/resume, and respect hard caps', async () => {
+  const actions = []
+  const states = []
+  const session = new Session(
+    {
+      plan({ rounds, observe }) {
+        observe({ hash: 'h-' + rounds })
+        if (rounds <= 3) return [{ name: 'click', x: 100 + rounds * 40, y: 200 }]
+        return [done]
+      },
+      perform: (a) => actions.push(a),
+    },
+    (s) => states.push(s),
+    { roundsPerCheckpoint: 2, maxRounds: 5 },
+  )
+  session.config = { ...session.config, mode: 'vision', speed: 'fast' }
+
+  await session.submit('Run multi-step workflow')
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(session.state.checkpoint, true)
+  assert.match(session.state.text, /已完成 2 轮操作/)
+  assert.equal(actions.length, 2)
+
+  // Resuming via natural language "继续" grants the next checkpoint window and preserves history.
+  await session.submit('继续')
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 3)
+
+  // Exceeding maxRounds still stops with a clean hard-cap error.
+  const cappedActions = []
+  const capped = new Session(
+    {
+      plan({ rounds, observe }) {
+        observe({ hash: 'h-' + rounds })
+        return [{ name: 'click', x: 50 + rounds * 30, y: 200 }]
+      },
+      perform: (a) => cappedActions.push(a),
+    },
+    () => {},
+    { roundsPerCheckpoint: 2, maxRounds: 4 },
+  )
+  capped.config = { ...capped.config, mode: 'vision', speed: 'fast' }
+  await capped.submit('Keep going')
+  assert.equal(capped.state.phase, 'paused')
+  await capped.resume()
+  assert.equal(capped.state.phase, 'error')
+  assert.match(capped.state.text, /已达到 4 轮上限/)
+  assert.equal(cappedActions.length, 4)
+})
+
+test('step checkpoints pause cleanly without replaying stale pending actions and enforce maxSteps', async () => {
+  const actions = []
+  let calls = 0
+  const session = new Session(
+    {
+      plan({ rounds, history, observe }) {
+        calls++
+        observe({ hash: 's-' + rounds })
+        if (history.length === 0) {
+          return [
+            { name: 'click', x: 100, y: 100 },
+            { name: 'key', key: 'primary+a' },
+            { name: 'type', text: 'stale-if-replayed' },
+          ]
+        }
+        if (history.length === 2) return [{ name: 'type', text: 'fresh-after-resume' }]
+        return [done]
+      },
+      perform: (a) => actions.push(a),
+    },
+    () => {},
+    { roundsPerCheckpoint: 10, maxRounds: 20, stepsPerCheckpoint: 2, maxSteps: 5 },
+  )
+  session.config = { ...session.config, mode: 'vision', speed: 'fast' }
+
+  await session.submit('Edit fields')
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(session.state.checkpoint, true)
+  assert.match(session.state.text, /已完成 2 步操作/)
+  assert.equal(actions.length, 2)
+  assert.equal(calls, 1)
+
+  // Resume must re-observe/re-plan rather than replaying the stale 3rd action from before the pause.
+  await session.resume()
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 3)
+  assert.equal(actions[2].text, 'fresh-after-resume')
+  assert.equal(calls, 3)
+})

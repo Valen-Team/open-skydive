@@ -21,6 +21,10 @@ import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { planLocal, withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
+export const ROUNDS_PER_CHECKPOINT = 20
+export const MAX_ROUNDS = 60
+export const STEPS_PER_CHECKPOINT = 60
+export const MAX_STEPS = 180
 
 export function canCountdown(a, config) {
   return (
@@ -475,10 +479,24 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
 // One owner of the actuator at a time. Every await that can outlive its request
 // is followed by an abort check, even for providers that ignore cancellation.
 export class Session {
-  constructor(host, publish, { countdownMs = COUNTDOWN_MS } = {}) {
+  constructor(
+    host,
+    publish,
+    {
+      countdownMs = COUNTDOWN_MS,
+      roundsPerCheckpoint = ROUNDS_PER_CHECKPOINT,
+      maxRounds = MAX_ROUNDS,
+      stepsPerCheckpoint = STEPS_PER_CHECKPOINT,
+      maxSteps = MAX_STEPS,
+    } = {},
+  ) {
     this.host = host
     this.publish = publish
     this.countdownMs = countdownMs
+    this.roundsPerCheckpoint = roundsPerCheckpoint
+    this.maxRounds = maxRounds
+    this.stepsPerCheckpoint = stepsPerCheckpoint
+    this.maxSteps = maxSteps
     this.config = { ...defaults }
     this.state = { phase: 'idle', text: '', step: 0 }
     this.memory = []
@@ -579,6 +597,15 @@ export class Session {
       if (clicks.has(this.task.inputInFlight)) return this.stop('点击已中断，请重新下令')
       return this.stop('操作已中断，请重新下令')
     }
+    if (this.task.checkpoint) {
+      if (this.task.rounds >= this.task.roundLimit) {
+        this.task.roundLimit = Math.min(this.maxRounds, this.task.roundLimit + this.roundsPerCheckpoint)
+      }
+      if (this.task.history.length >= this.task.stepLimit) {
+        this.task.stepLimit = Math.min(this.maxSteps, this.task.stepLimit + this.stepsPerCheckpoint)
+      }
+      this.task.checkpoint = null
+    }
     if (!this.task.local) this.task.pending = []
     return this.advance()
   }
@@ -666,6 +693,9 @@ export class Session {
       history: [],
       pending: [],
       rounds: 0,
+      roundLimit: this.roundsPerCheckpoint,
+      stepLimit: this.stepsPerCheckpoint,
+      checkpoint: null,
       local: this.config.mode === 'local' || !!navigation,
       ...(navigation && { navigation, external: true }),
     }
@@ -730,6 +760,9 @@ export class Session {
       history: [],
       pending,
       rounds: 1,
+      roundLimit: this.roundsPerCheckpoint,
+      stepLimit: this.stepsPerCheckpoint,
+      checkpoint: null,
       local: true,
       external: true,
     }
@@ -818,7 +851,17 @@ export class Session {
       }
       if (!task.pending.length) {
         const signal = parent
-        if (++task.rounds > 12) throw Error('达到 12 轮上限，请确认进度后再继续')
+        if (task.rounds >= this.maxRounds) throw Error('已达到 ' + this.maxRounds + ' 轮上限，请重新下令')
+        if (task.rounds >= task.roundLimit) {
+          task.checkpoint = 'rounds'
+          task.pending = []
+          this.interrupt()
+          this.update('paused', '已完成 ' + task.rounds + ' 轮操作，请确认进度后点「继续执行」', {
+            checkpoint: true,
+          })
+          return
+        }
+        task.rounds++
         this.update('thinking', task.revisions?.at(-1) ?? task.goal)
         signal.throwIfAborted()
         task.activity.route = 'local'
@@ -870,7 +913,16 @@ export class Session {
         this.controller = this.task = null
         return
       }
-      if (task.history.length >= 36) throw Error('已达到 36 步上限')
+      if (task.history.length >= this.maxSteps) throw Error('已达到 ' + this.maxSteps + ' 步上限，请重新下令')
+      if (task.history.length >= task.stepLimit) {
+        task.checkpoint = 'steps'
+        task.pending = []
+        this.interrupt()
+        this.update('paused', '已完成 ' + task.history.length + ' 步操作，请确认进度后点「继续执行」', {
+          checkpoint: true,
+        })
+        return
+      }
       const focus =
         cfg.desktop && !visibleOnly.has(a.name)
           ? task.local
