@@ -157,13 +157,20 @@ export class SpeechTurns {
       if (final) return this.finish(turn, raw)
       return this.partial(raw, turn)
     }
-    if (turn.draft && final && cancelled(raw.trim()) && (!turn.assess || turn.prefix)) {
-      this.reset()
-      return this.stop()
-    }
     if (turn.prefix) {
       const gap = /[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text) ? ' ' : ''
       text = turn.prefix + gap + text
+    }
+    if (
+      turn.draft &&
+      final &&
+      (cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim()))) &&
+      (!turn.assess || turn.prefix)
+    ) {
+      const started = !!turn.flow?.started
+      this.reset()
+      if (!turn.assess || started) return this.stop()
+      return
     }
     if (!final) return this.partial(text, turn)
     const waitingRepair = turn.flow ? turn.flow.awaitingReplacement(text) : awaitingReplacement(text)

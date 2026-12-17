@@ -431,7 +431,16 @@ test('dual speech classifier pauses on an English or Chinese correction cue and 
   turns.local('Click Sunset, actually', true)
   turns.local('nevermind', true)
   await flush()
-  assert.deepEqual(events, [['stop']])
+  assert.equal(turns.current, null)
+  assert.deepEqual(events, [])
+  t.mock.timers.tick(1200)
+  assert.equal(incomplete, 0)
+
+  turns.local('Click Sunset, actually', true)
+  turns.local('no', true)
+  await flush()
+  assert.equal(turns.current, null)
+  assert.deepEqual(events, [])
   t.mock.timers.tick(1200)
   assert.equal(incomplete, 0)
 

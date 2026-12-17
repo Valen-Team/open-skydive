@@ -19,7 +19,7 @@ const normalized = (s) => strip(s).replace(/\s+/g, ' ').toLowerCase()
 const changed = () => Error('指令已更改，请核对已执行的步骤')
 const uncertain = () => Error('无法确认后续步骤，请重新下令')
 const correctionMarker =
-  /(?:\bactually\b|\bcorrection\b|不对\s*[，,]?\s*(?:改成|改为|换成|换为)|不对(?=[，,\s]|$|(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再))|改成|改为|换成|换为)/iu
+  /(?:\bactually\b|\bcorrection\b|不对\s*[，,。.!！]?\s*(?:改成|改为|换成|换为)|不对(?=[，,。.!！\s]|$|(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再))|改成|改为|换成|换为)/iu
 const reservation =
   /(?:没说|不要|不要了|不是|等我|先等|先不|还没|除非|假如|只要|等到|先停|再说|别|撤销|等会|不对|不想|当我|以后再)|\b(?:no|nope|only|when|once|after|provided|otherwise|but|pause|undo|hold on|never mind|nevermind|(?:did|do|does|should|could|would|ca|wo)n['’]?t)\b/iu
 
@@ -34,9 +34,9 @@ export function awaitingReplacement(text) {
   if (pieces.length !== 2) return false
   const tail = pieces[1]
     .trim()
-    .replace(/^[,，]\s*/, '')
+    .replace(/^[，,。.!！]\s*/, '')
     .replace(/\s+instead[.!]?$/i, '')
-  if (cancelled(phrase) || vetoSpeech(tail) || voiceUnit(tail)) return false
+  if (cancelled(phrase) || vetoSpeech(tail) || (tail && !unfinished(tail))) return false
   return !!amendSpeech(phrase).pending
 }
 
@@ -52,7 +52,7 @@ export function amendSpeech(text) {
     .trim()
   const suffix = pieces[1]
     .trim()
-    .replace(/^[,，]\s*/, '')
+    .replace(/^[，,。.!！]\s*/, '')
     .replace(/\s+instead[.!]?$/i, '')
   const parts = base.split(boundary)
   const previous = voiceUnit(parts.at(-1))

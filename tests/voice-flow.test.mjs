@@ -811,14 +811,21 @@ test('bilingual correction cues await a replacement target and preserve only the
     'Click Sunset, actually, no',
     'Click Sunset, actually cancel',
     'Click Sunset, actually click Favorite',
+    'Click Sunset, actually Active',
+    'Click Sunset, actually open Settings',
+    'Click Sunset, actually type hello',
     '点击日落，不对，先别点',
     '点击日落，不对，点击收藏',
+    '点击日落，不对，打开设置',
+    '点击日落，改成收藏',
     '点击日落，然后点击森林，不对，换成点击收藏',
   ]) {
     assert.equal(awaitingReplacement(text), false, text)
   }
 
   assert.deepEqual(amendSpeech('点击日落，不对，点击收藏'), { text: '点击收藏', revised: true })
+  assert.deepEqual(amendSpeech('点击日落，不对。点击收藏'), { text: '点击收藏', revised: true })
+  assert.deepEqual(amendSpeech('点击日落，不对。换成点击收藏'), { text: '点击收藏', revised: true })
   assert.deepEqual(amendSpeech('点击日落，然后点击森林，不对，换成点击收藏'), {
     text: '点击日落，然后点击收藏',
     revised: true,
@@ -827,6 +834,11 @@ test('bilingual correction cues await a replacement target and preserve only the
     text: 'click Favorite',
     revised: true,
   })
+  assert.deepEqual(amendSpeech('Click Sunset, actually. Click Favorite'), {
+    text: 'Click Favorite',
+    revised: true,
+  })
+  assert.equal(amendSpeech('点击日落，然后点击森林，不对。').pending, true)
 })
 
 test('pauses after English and Chinese correction cues wait for the replacement, keep only the revised target, and cancel on stop or timeout', (t) => {
@@ -868,6 +880,62 @@ test('pauses after English and Chinese correction cues wait for the replacement,
     assert.equal(incomplete, 0)
   }
 
+  // Complete free-form replacements do not stall for 1.2s: without VoiceFlow they submit
+  // to the normal planner, and with VoiceFlow an incompatible repair fails closed immediately.
+  for (const [pauseText, followUp, expected] of [
+    ['Click Sunset, actually', 'Active', 'Click Sunset, actually Active'],
+    ['点击日落，不对', '打开设置', '点击日落，不对打开设置'],
+  ]) {
+    const submissions = []
+    let incomplete = 0
+    const plannerTurns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      incomplete: () => incomplete++,
+      submit: (text) => submissions.push(text),
+      stop() {},
+    })
+    plannerTurns.local(pauseText, true)
+    assert.equal(submissions.length, 0)
+    plannerTurns.local(followUp, true)
+    assert.deepEqual(submissions, [expected])
+    t.mock.timers.tick(1200)
+    assert.equal(incomplete, 0)
+
+    const flowSubmissions = []
+    let flowStops = 0
+    let flowIncomplete = 0
+    let flow
+    const flowTurns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      createFlow: () =>
+        (flow = new VoiceFlow({
+          config: deepseek,
+          start() {},
+          stop: () => flowStops++,
+          stage() {},
+          focus: () => 1,
+        })),
+      incomplete: () => flowIncomplete++,
+      submit: (text) => flowSubmissions.push(text),
+      stop: () => flowStops++,
+    })
+    flowTurns.local(pauseText, true)
+    flowTurns.local(followUp, true)
+    assert.equal(flow.closed, true)
+    assert.equal(flowStops, 1)
+    assert.deepEqual(flowSubmissions, [])
+    t.mock.timers.tick(1200)
+    assert.equal(flowIncomplete, 0)
+  }
+
   // Timeout cancels the pending target cleanly.
   for (const pauseText of [two + ', actually', '点击日落，不对']) {
     const submissions = []
@@ -900,7 +968,7 @@ test('pauses after English and Chinese correction cues wait for the replacement,
   }
 
   // Stop / cancellation during the wait cancels immediately.
-  for (const cancelWord of ['stop', '取消', 'nevermind', '算了']) {
+  for (const cancelWord of ['stop', '取消', 'nevermind', '算了', 'no']) {
     const events = []
     let flow
     const turns = new SpeechTurns({
