@@ -700,6 +700,14 @@ test('skydive_verify reports failed, verified, and uncertain outcomes without re
         { value: 'failed', probability: 0.25 },
         { value: 'uncertain', probability: 0.2 },
       ],
+      explanation: 'All rows match.',
+    },
+    {
+      name: 'outcome',
+      type: 'choice',
+      choice: 'verified',
+      probability: 0.99,
+      explanation: 'Scalar probability without distribution.',
     },
     {
       name: 'outcome',
@@ -716,7 +724,52 @@ test('skydive_verify reports failed, verified, and uncertain outcomes without re
     const reply = await uncertainServer.runTool('skydive_verify', { expected })
     const parsed = JSON.parse(reply.content[0].text)
     assert.equal(parsed.status, 'uncertain')
-    if (answer.explanation) assert.equal(parsed.explanation, answer.explanation)
-    else assert.match(parsed.explanation, /Uncertain/)
+    if (answer.choice === 'uncertain' && answer.explanation) {
+      assert.equal(parsed.confidence, 0.7)
+      assert.equal(parsed.explanation, answer.explanation)
+    } else {
+      assert.equal(parsed.confidence, undefined)
+      assert.match(parsed.explanation, /Uncertain:/)
+    }
   }
+
+  // Duplicate outcome answers fail closed to uncertain.
+  const dupServer = createMcpServer({
+    bridge: null,
+    capture: async () => SAMPLE_IMG,
+    valen: {
+      ask: async () => ({
+        model: 'valen-2b',
+        answers: [
+          {
+            name: 'outcome',
+            type: 'choice',
+            choice: 'verified',
+            probabilities: [
+              { value: 'verified', probability: 0.95 },
+              { value: 'failed', probability: 0.03 },
+              { value: 'uncertain', probability: 0.02 },
+            ],
+            explanation: 'Duplicate verified answer.',
+          },
+          {
+            name: 'outcome',
+            type: 'choice',
+            choice: 'failed',
+            probabilities: [
+              { value: 'failed', probability: 0.95 },
+              { value: 'verified', probability: 0.03 },
+              { value: 'uncertain', probability: 0.02 },
+            ],
+          },
+        ],
+      }),
+      locate: async () => ({}),
+    },
+  })
+  const dupReply = await dupServer.runTool('skydive_verify', { expected })
+  const dupParsed = JSON.parse(dupReply.content[0].text)
+  assert.equal(dupParsed.status, 'uncertain')
+  assert.equal(dupParsed.confidence, undefined)
+  assert.match(dupParsed.explanation, /Uncertain/)
 })

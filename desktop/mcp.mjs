@@ -353,29 +353,17 @@ function summarizeVerification(status, expected, confidence, ocrLabels, raw) {
 
 function interpretVerification(result, expected, ocrLabels) {
   const answers = Array.isArray(result?.answers) ? result.answers : []
-  const raw = answers.find((a) => a?.name === VERIFY_QUESTION.name)
-  let choice = 'uncertain'
-  let probability
-  if (Array.isArray(raw?.probabilities)) {
-    ;({ choice, probability } = choiceAnswer(answers, VERIFY_QUESTION))
-  } else if (
-    raw?.type === VERIFY_QUESTION.type &&
-    ['verified', 'failed', 'uncertain'].includes(raw.choice) &&
-    Number.isFinite(raw.probability) &&
-    raw.probability >= 0 &&
-    raw.probability <= 1
-  ) {
-    choice = raw.choice
-    probability = raw.probability
-  }
+  const { choice, probability } = choiceAnswer(answers, VERIFY_QUESTION)
   let status = 'uncertain'
   if (choice === 'verified' && Number.isFinite(probability) && probability >= VERIFY_VERIFIED_MIN_PROBABILITY) {
     status = 'verified'
   } else if (choice === 'failed' && Number.isFinite(probability) && probability >= VERIFY_FAILED_MIN_PROBABILITY) {
     status = 'failed'
   }
-  const explanation = summarizeVerification(status, expected, probability, ocrLabels, raw)
-  return { status, explanation, ...(Number.isFinite(probability) && { confidence: probability }) }
+  const confidence = choice === status && Number.isFinite(probability) ? probability : undefined
+  const raw = choice === status ? answers.find((a) => a?.name === VERIFY_QUESTION.name) : undefined
+  const explanation = summarizeVerification(status, expected, confidence, ocrLabels, raw)
+  return { status, explanation, ...(confidence !== undefined && { confidence }) }
 }
 
 function isPlainObject(value) {
