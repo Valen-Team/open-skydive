@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { delay, ocrTarget } from '../src/actions.mjs'
+import { delay, observedLabel, ocrTarget } from '../src/actions.mjs'
 import { checkReplan, checkRisk, confirmListSelection, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, riskReview, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
@@ -21,7 +21,7 @@ import { StalePlan } from '../src/planning-turn.mjs'
 import { snapshot, visualEvidence, compareEvidence, inspectTarget, selectionPanels, revalidateAction } from './capture.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
-import { VoiceFlow, literalClicks } from './voice-flow.mjs'
+import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control } from './control.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
@@ -36,6 +36,7 @@ import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
+import { sameWindowUrl, shortcutCandidates, shouldMinimizeOnClose } from './window-policy.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -569,11 +570,11 @@ const host = {
   async assessAction(a, task, signal, groupKeyboard) {
     const scene = decisionScenes.get(task.activity)
     if (!scene) throw Error('没有当前界面，已取消操作')
-    if (a.name === 'click' && scene.labels?.length) {
+    if (a.name === 'click' && !a[ocrTarget] && scene.labels?.length) {
       const matching = scene.labels.filter((b) =>
         Math.abs(a.x - b.x) <= b.width / 2 && Math.abs(a.y - b.y) <= b.height / 2,
       )
-      if (matching.length === 1) a[ocrTarget] = matching[0].text
+      if (matching.length === 1) a[observedLabel] = matching[0].text
     }
     const risk = await (task.reviewer?.preparedRisk?.(a, scene) ??
       checkRisk(fastDecider, { action: a, scene, signal, activity: task.activity }))
@@ -875,7 +876,7 @@ const turns = new SpeechTurns({
       if (!final) {
         // Debounce unstable ASR, keeping local previews and stopping signals
         // independent of the remote service.
-        if (unfinished(text) || cancelled(text)) return 'unknown'
+        if (unfinished(text) || cancelled(text) || awaitingReplacement(text)) return 'unknown'
         await delay(120, signal)
       }
       const input = speechEvidence({
@@ -960,7 +961,7 @@ const turns = new SpeechTurns({
     })
   },
   incomplete: (turn) => {
-    if (turn.assess) send('transcript', { text: '请再说一遍，或输入完整指令', final: true })
+    if (turn.assess) send('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
     else session.stop('指令不完整，请补充')
   },
   timing,
@@ -974,7 +975,7 @@ const turns = new SpeechTurns({
     if (route === 'resume') return session.resume()
     if (route === 'unknown') {
       send('voiceStage', '')
-      send('transcript', { text: '请再说一遍，或输入完整指令', final: true })
+      send('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
       return
     }
     const draft = turns.current?.draft
@@ -1029,7 +1030,8 @@ function closeSession() {
     dispose()
     session.config = { ...defaults }
     send('configured', session.config)
-    win.hide()
+    if (shouldMinimizeOnClose(process.platform, shortcut, voiceShortcut)) win.minimize()
+    else win.hide()
   }
 }
 
@@ -1280,7 +1282,7 @@ function register() {
     !win.isDestroyed() &&
     e.sender === win.webContents &&
     e.senderFrame === win.webContents.mainFrame &&
-    e.senderFrame.url === winURL
+    sameWindowUrl(e.senderFrame.url, winURL)
   ipcMain.on('reply', (e, id, value) => {
     if (valid(e)) requests.get(id)?.(value)
   })
@@ -1473,15 +1475,16 @@ else app.whenReady().then(async () => {
   makeStudio()
   permissionHandlers()
   register()
-  for (const key of ['Control+Space', 'Control+Shift+Space']) {
+  const shortcuts = shortcutCandidates(process.platform)
+  for (const key of shortcuts.toggle) {
     if (
       globalShortcut.register(key, () => {
+        if (!win || win.isDestroyed() || selecting) return
         if (win.isVisible()) {
           closeSession()
-          win.hide()
+          if (win.isVisible()) win.hide()
         } else {
-          win.show()
-          win.focus()
+          revealWindow(win)
         }
       })
     ) {
@@ -1489,12 +1492,11 @@ else app.whenReady().then(async () => {
       break
     }
   }
-  for (const key of ['Alt+Space', 'Alt+Shift+Space']) {
+  for (const key of shortcuts.voice) {
     if (
       globalShortcut.register(key, () => {
         if (!win || win.isDestroyed() || selecting) return
-        if (!win.isVisible()) win.show()
-        win.focus()
+        revealWindow(win)
         send('voiceToggle')
       })
     ) {

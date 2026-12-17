@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as flush } from 'node:timers/promises'
 import { SpeechTurns } from '../desktop/duplex.mjs'
-import { confirmListSelection, createDecider, decisionQuestion, decisionReviewer, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
+import { actionEvidence, checkRisk, confirmListSelection, createDecider, decisionQuestion, decisionReviewer, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
+import { action, observedLabel, sameAction } from '../src/actions.mjs'
 import { Session, defaults } from '../src/session.mjs'
 
 const { signal } = new AbortController()
@@ -442,4 +443,50 @@ test('a cancelled early read also revokes an in-flight visual fallback', async (
   assert.equal(visual.aborted, true)
   finish.resolve()
   await assert.rejects(result, /withdrawn/)
+})
+
+test('observedLabel feeds risk checks and invalidates unlabeled preparedRisk without marking an OCR click', async () => {
+  const labeled = action({ name: 'click', x: 250, y: 400, [observedLabel]: 'Save draft' })
+  assert.equal(labeled[observedLabel], 'Save draft')
+  assert.equal(sameAction(labeled, action({ name: 'click', x: 250, y: 400, [observedLabel]: 'Save draft' })), true)
+  assert.equal(sameAction(labeled, click), false)
+  assert.equal(sameAction(labeled, action({ name: 'click', x: 250, y: 400, [observedLabel]: 'Delete draft' })), false)
+  assert.equal(actionEvidence(labeled).target_id, 'Save draft')
+
+  let seen = null
+  const risk = await checkRisk(
+    async ({ input }) => {
+      seen = input
+      return [answer('risk', 'needs_review')]
+    },
+    { action: labeled, scene: { frame: 'frame', state: {} }, signal },
+  )
+  assert.equal(risk, 'needs_review')
+  assert.equal(seen.proposed_action.target_id, 'Save draft')
+  assert.equal(seen.control, 'Save draft')
+
+  const review = decisionReviewer(
+    async ({ questions }) => {
+      if (questions[0].name === 'risk') return [answer('risk', 'low')]
+      return [
+        {
+          name: 'target_bbox',
+          type: 'bbox',
+          confidence: 0.96,
+          bbox: [0.21, 0.38, 0.29, 0.42],
+          point: [0.25, 0.4],
+        },
+      ]
+    },
+    { goal: 'Click Save draft', unit: true, landmarks: [{ x: 250, y: 400 }] },
+    'frame',
+    null,
+    () => assert.fail('fallback not needed'),
+    undefined,
+    signal,
+  )
+  await flush()
+  await review(click, signal)
+  assert.equal(await review.preparedRisk(click, { frame: 'frame', state: {} }), 'low')
+  assert.equal(review.preparedRisk(labeled, { frame: 'frame', state: {} }), undefined)
 })

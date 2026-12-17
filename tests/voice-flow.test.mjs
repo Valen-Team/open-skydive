@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SpeechTurns } from '../desktop/duplex.mjs'
 import {
+  awaitingReplacement,
   literalClicks,
   VoiceFlow,
   amendSpeech,
@@ -791,4 +792,218 @@ test('losing a zero-valued focus token invalidates a pending lookup and blocks a
   assert.ok(lookup.aborted)
   await assert.rejects(flow.issueWhenReady(first, [click()], signal()), /更改/)
   assert.ok(!flow.issued)
+})
+
+test('bilingual correction cues await a replacement target and preserve only the revised target', (t) => {
+  for (const text of [
+    'Click Sunset, actually',
+    two + ' actually',
+    two + ' actually click',
+    two + ' correction, mark',
+    '点击日落，改为',
+    '点击日落，然后点击森林，换成点击',
+    '点击日落，不对',
+    '点击日落，然后点击森林，不对，换成',
+  ]) {
+    assert.equal(awaitingReplacement(text), true, text)
+  }
+  for (const text of [
+    'Click Sunset, actually, no',
+    'Click Sunset, actually cancel',
+    'Click Sunset, actually click Favorite',
+    'Click Sunset, actually Active',
+    'Click Sunset, actually open Settings',
+    'Click Sunset, actually type hello',
+    '点击日落，不对，先别点',
+    '点击日落，不对，点击收藏',
+    '点击日落，不对，打开设置',
+    '点击日落，改成收藏',
+    '点击日落，然后点击森林，不对，换成点击收藏',
+  ]) {
+    assert.equal(awaitingReplacement(text), false, text)
+  }
+
+  assert.deepEqual(amendSpeech('点击日落，不对，点击收藏'), { text: '点击收藏', revised: true })
+  assert.deepEqual(amendSpeech('点击日落，不对。点击收藏'), { text: '点击收藏', revised: true })
+  assert.deepEqual(amendSpeech('点击日落，不对。换成点击收藏'), { text: '点击收藏', revised: true })
+  assert.deepEqual(amendSpeech('点击日落，然后点击森林，不对，换成点击收藏'), {
+    text: '点击日落，然后点击收藏',
+    revised: true,
+  })
+  assert.deepEqual(amendSpeech('Click Sunset, actually click Favorite'), {
+    text: 'click Favorite',
+    revised: true,
+  })
+  assert.deepEqual(amendSpeech('Click Sunset, actually. Click Favorite'), {
+    text: 'Click Favorite',
+    revised: true,
+  })
+  assert.equal(amendSpeech('点击日落，然后点击森林，不对。').pending, true)
+  for (const suffix of ['open Settings', 'type hello', 'Delete', 'Save', 'if available'])
+    assert.equal(amendSpeech('Click Sunset, actually ' + suffix).pending, true, suffix)
+  assert.equal(voiceUnit('Select Completed'), null)
+})
+
+test('pauses after English and Chinese correction cues wait for the replacement, keep only the revised target, and cancel on stop or timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const [pauseText, followUp, expected] of [
+    [two + ', actually', 'click Favorite', 'Click Sunset then click Favorite'],
+    [two + ', actually click', 'Favorite', 'Click Sunset then click Favorite'],
+    [two + ', actually', 'Active', 'Click Sunset then click Active'],
+    ['Select Completed, actually', 'Active', 'Select Active'],
+    ['Select Completed … actually,', 'Active.', 'Select Active'],
+    ['Click Completed, actually', 'Active', 'Click Active'],
+    ['选择已完成，不对', '进行中', '选择进行中'],
+    ['点击已完成，改成', '进行中', '点击进行中'],
+    ['点击已完成，不对。', '进行中', '点击进行中'],
+    ['Click Sunset, actually', 'click Favorite', 'click Favorite'],
+    ['点击日落，然后点击森林，不对', '点击收藏', '点击日落，然后点击收藏'],
+    ['点击日落，不对', '换成点击收藏', '点击收藏'],
+  ]) {
+    const submissions = []
+    let incomplete = 0
+    const turns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      createFlow: () =>
+        new VoiceFlow({
+          config: deepseek,
+          start() {},
+          stop() {},
+          stage() {},
+          focus: () => 1,
+        }),
+      incomplete: () => incomplete++,
+      submit: (text) => submissions.push(text),
+      stop() {},
+    })
+    turns.local(pauseText, true)
+    assert.equal(submissions.length, 0)
+    assert.ok(turns.current)
+    t.mock.timers.tick(800)
+    assert.equal(incomplete, 0)
+    turns.local(followUp, true)
+    assert.deepEqual(submissions, [expected])
+    assert.equal(incomplete, 0)
+  }
+
+  // Complete free-form replacements do not stall for 1.2s: without VoiceFlow they submit
+  // to the normal planner, and with VoiceFlow an incompatible repair fails closed immediately.
+  for (const [pauseText, followUp, expected] of [
+    ['Click Sunset, actually', 'open Settings', 'Click Sunset, actually open Settings'],
+    ['点击日落，不对', '打开设置', '点击日落，不对 打开设置'],
+  ]) {
+    const submissions = []
+    let incomplete = 0
+    const plannerTurns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      incomplete: () => incomplete++,
+      submit: (text) => submissions.push(text),
+      stop() {},
+    })
+    plannerTurns.local(pauseText, true)
+    assert.equal(submissions.length, 0)
+    plannerTurns.local(followUp, true)
+    assert.deepEqual(submissions, [expected])
+    t.mock.timers.tick(1200)
+    assert.equal(incomplete, 0)
+
+    const flowSubmissions = []
+    let flowStops = 0
+    let flowIncomplete = 0
+    let flow
+    const flowTurns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      createFlow: () =>
+        (flow = new VoiceFlow({
+          config: deepseek,
+          start() {},
+          stop: () => flowStops++,
+          stage() {},
+          focus: () => 1,
+        })),
+      incomplete: () => flowIncomplete++,
+      submit: (text) => flowSubmissions.push(text),
+      stop: () => flowStops++,
+    })
+    flowTurns.local(pauseText, true)
+    flowTurns.local(followUp, true)
+    assert.equal(flow.closed, true)
+    assert.equal(flowStops, 1)
+    assert.deepEqual(flowSubmissions, [])
+    t.mock.timers.tick(1200)
+    assert.equal(flowIncomplete, 0)
+  }
+
+  // Timeout cancels the pending target cleanly.
+  for (const pauseText of [two + ', actually', '点击日落，不对']) {
+    const submissions = []
+    let incomplete = 0
+    let flow
+    const turns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      createFlow: () =>
+        (flow = new VoiceFlow({
+          config: deepseek,
+          start() {},
+          stop() {},
+          stage() {},
+          focus: () => 1,
+        })),
+      incomplete: () => incomplete++,
+      submit: (text) => submissions.push(text),
+      stop() {},
+    })
+    turns.local(pauseText, true)
+    t.mock.timers.tick(1200)
+    assert.equal(incomplete, 1)
+    assert.equal(flow.closed, true)
+    assert.equal(turns.current, null)
+    assert.deepEqual(submissions, [])
+  }
+
+  // Stop / cancellation during the wait cancels immediately.
+  for (const cancelWord of ['stop', '取消', 'nevermind', '算了', 'no']) {
+    const events = []
+    let flow
+    const turns = new SpeechTurns({
+      preview: { partial() {}, cancel() {} },
+      takeover() {},
+      transcript() {},
+      timing() {},
+      prepare: () => ({ partial() {}, seal() {}, cancel() {} }),
+      createFlow: () =>
+        (flow = new VoiceFlow({
+          config: deepseek,
+          start() {},
+          stop() {},
+          stage() {},
+          focus: () => 1,
+        })),
+      submit: (text) => events.push(['submit', text]),
+      stop: () => events.push(['stop']),
+    })
+    turns.local('Click Sunset, actually', true)
+    turns.local(cancelWord, true)
+    assert.equal(flow.closed, true)
+    assert.equal(turns.current, null)
+    assert.deepEqual(events, [['stop']])
+    t.mock.timers.tick(1200)
+    assert.deepEqual(events, [['stop']])
+  }
 })

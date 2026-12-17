@@ -5,7 +5,7 @@ import { Control } from '../desktop/control.mjs'
 import { createMacAxReader } from '../desktop/ax-macos.mjs'
 import { makeFakeAxApi } from '../tools/ax-test-helpers.mjs'
 import { Session, defaults } from '../src/session.mjs'
-import { createAxContext, modelAction, ocrTarget, toPoint } from '../src/actions.mjs'
+import { createAxContext, modelAction, observedLabel, ocrTarget, toPoint } from '../src/actions.mjs'
 
 function harness(t, overrides = {}) {
   const display = { id: 1, scaleFactor: 1, bounds: { x: 0, y: 0, width: 1000, height: 1000 } }
@@ -799,4 +799,23 @@ test('Control.perform runs verifyOcrClick before AX hitTest and cancels unconfir
     /受保护区域/,
   )
   assert.equal(prot.state.events.filter((e) => e[0] === 'button').length, 0)
+})
+
+test('Control.perform skips verifyOcrClick for advisory observedLabel clicks', async (t) => {
+  let locateCalls = 0
+  const { state, control } = harness(t, {
+    callbacks: {
+      async locate() {
+        locateCalls++
+        return { name: 'click', x: 300, y: 300 }
+      },
+    },
+  })
+  await control.perform(
+    { name: 'click', x: 315, y: 300, [observedLabel]: 'Save' },
+    { guide: false, speed: 'fast' },
+    new AbortController().signal,
+  )
+  assert.equal(locateCalls, 0)
+  assert.equal(state.events.filter((e) => e[0] === 'button' && e[2] === true).length, 1)
 })
