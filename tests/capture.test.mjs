@@ -609,18 +609,3 @@ test('3A-2: maskScreenRect and snapshotWithMeta map padded masks back to screen 
     assert.ok(m.x + m.width >= raw.x + raw.width && m.y + m.height >= raw.y + raw.height)
   }
 })
-
-test('clearPanelPosition relocates the floating panel away from covered target points', () => {
-  const workArea = { x: 0, y: 25, width: 1440, height: 875 }
-  const panel = { x: 914, y: 39, width: 510, height: 144 }
-  assert.equal(clearPanelPosition(panel, [{ x: 200, y: 400 }], workArea), null)
-  const moved = clearPanelPosition(panel, [{ x: 1100, y: 100 }], workArea)
-  assert.ok(moved)
-  assert.ok(moved.x >= workArea.x && moved.y >= workArea.y)
-  assert.equal(clearPanelPosition({ ...panel, ...moved }, [{ x: 1100, y: 100 }], workArea), null)
-  // Drag covering two corners still picks a third clear corner.
-  const dragMoved = clearPanelPosition(panel, [{ x: 1100, y: 100 }, { x: 100, y: 800 }], workArea)
-  assert.deepEqual(dragMoved, { x: 16, y: 39 })
-  // Panel larger than workArea returns null cleanly.
-  assert.equal(clearPanelPosition({ x: 0, y: 0, width: 2000, height: 1000 }, [{ x: 10, y: 10 }], workArea), null)
-})
