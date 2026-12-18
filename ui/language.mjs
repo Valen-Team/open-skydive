@@ -10,6 +10,8 @@ const translations = {
   '未观察到界面变化，无法确认操作结果，请检查屏幕':
     'No visible change detected. Check the screen to confirm the result.',
   请允许使用麦克风并重试: 'Allow microphone access and try again.',
+  麦克风: 'Microphone',
+  系统默认: 'System default',
   解锁已保存的连接: 'Unlock saved connection',
   请指定向上或向下滚动: 'Please specify scroll up or down.',
   滚动距离不能为负数: 'Use a positive scroll distance.',

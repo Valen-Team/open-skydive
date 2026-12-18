@@ -689,6 +689,10 @@ textarea {
   padding: 6px 9px;
   max-width: 63%;
 }
+select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 textarea {
   resize: vertical;
   display: block;

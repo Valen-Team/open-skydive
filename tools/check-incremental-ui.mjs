@@ -24,11 +24,60 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.route('**/ui/media.mjs', (route) =>
     route.fulfill({
       contentType: 'text/javascript',
-      body: 'export async function openMic(){return true} export function endMic(){}',
+      body: `
+        export async function listMicrophones() {
+          const devices = (await navigator.mediaDevices?.enumerateDevices?.()) || []
+          const seen = new Set()
+          const out = []
+          for (const d of devices) {
+            if (!d || d.kind !== 'audioinput') continue
+            const id = typeof d.deviceId === 'string' ? d.deviceId.trim() : ''
+            if (!id || id === 'default' || seen.has(id)) continue
+            seen.add(id)
+            out.push({ deviceId: id, label: typeof d.label === 'string' ? d.label.trim() : '' })
+          }
+          return out
+        }
+        export async function openMic(rate, options = {}) {
+          window.micOpens ??= []
+          const deviceId = typeof options?.deviceId === 'string' ? options.deviceId : ''
+          window.micOpens.push({ rate, deviceId })
+          if (window.mockMicFallback && deviceId) {
+            options.onFallback?.(deviceId, Object.assign(new Error('gone'), { name: 'OverconstrainedError' }))
+          }
+          return true
+        }
+        export function endMic() {}
+      `,
     }),
   )
   await page.addInitScript((doctorReport) => {
     const fresh = new URLSearchParams(location.search).has('fresh')
+    const deviceChangeListeners = []
+    window.mockMediaDevices = [
+      { kind: 'audioinput', deviceId: 'default', label: 'Default - Built-in Mic' },
+      { kind: 'audioinput', deviceId: 'usb-1', label: 'USB Studio Microphone (Very Long Hardware Descriptor 0x1234)' },
+      { kind: 'audioinput', deviceId: 'mic-2', label: '' },
+      { kind: 'audioinput', deviceId: 'xss-mic', label: '<img src=x onerror=alert(1)>' },
+      { kind: 'audiooutput', deviceId: 'spk-1', label: 'Speakers' },
+      { kind: 'videoinput', deviceId: 'cam-1', label: 'Camera' },
+    ]
+    window.dispatchDeviceChange = () => {
+      for (const fn of deviceChangeListeners) fn()
+    }
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        enumerateDevices: async () => window.mockMediaDevices,
+        addEventListener(type, fn) {
+          if (type === 'devicechange') deviceChangeListeners.push(fn)
+        },
+        removeEventListener(type, fn) {
+          const idx = deviceChangeListeners.indexOf(fn)
+          if (idx >= 0) deviceChangeListeners.splice(idx, 1)
+        },
+      },
+    })
     const empty = {
       settings: { mode: 'local', desktop: false, speed: 'normal' },
       connection: { source: 'default', canPersist: true },
@@ -760,6 +809,72 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await page.evaluate(() => window.applied.autoOrdinary), false)
   assert.equal(await page.evaluate(() => localStorage.getItem('autoOrdinary')), 'on')
   await page.evaluate(() => localStorage.removeItem('autoOrdinary'))
+
+  // F7: Microphone device picker inside #advanced (enumeration, localization, persistence, devicechange, fallback).
+  await page.goto(url)
+  await openPractice(page)
+  await $('config').click()
+  assert(await $('micDeviceBox').isVisible())
+  assert.equal(
+    await page.locator('label[for="micDevice"]').textContent(),
+    lang === 'en' ? 'Microphone' : '麦克风',
+  )
+  await page.waitForFunction(() => document.querySelectorAll('#micDevice option').length === 4)
+  const micOptions = await $('micDevice').evaluate((el) =>
+    [...el.options].map((opt) => ({ value: opt.value, text: opt.textContent })),
+  )
+  assert.deepEqual(micOptions, [
+    { value: '', text: lang === 'en' ? 'System default' : '系统默认' },
+    { value: 'usb-1', text: 'USB Studio Microphone (Very Long Hardware Descriptor 0x1234)' },
+    { value: 'mic-2', text: lang === 'en' ? 'Microphone 2' : '麦克风 2' },
+    { value: 'xss-mic', text: '<img src=x onerror=alert(1)>' },
+  ])
+  assert.equal(await page.locator('#micDevice img').count(), 0)
+  assert.equal(await $('settings').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+  await $('micDevice').selectOption('usb-1')
+  assert.equal(await page.evaluate(() => localStorage.getItem('micDeviceId')), 'usb-1')
+  await $('closeSettings').click()
+  await $('mic').click()
+  await page.waitForSelector('#mic[aria-pressed="true"]')
+  assert.deepEqual(await page.evaluate(() => window.micOpens.at(-1)), { rate: 16000, deviceId: 'usb-1' })
+  await emit('endMic')
+
+  // Reloading preserves the chosen microphone and devicechange updates options live.
+  await page.goto(url)
+  await openPractice(page)
+  await $('config').click()
+  await page.waitForFunction(() => document.querySelector('#micDevice').value === 'usb-1')
+  await page.evaluate(() => {
+    window.mockMediaDevices = [
+      { kind: 'audioinput', deviceId: 'usb-1', label: 'USB Studio Microphone (Very Long Hardware Descriptor 0x1234)' },
+      { kind: 'audioinput', deviceId: 'bt-headset', label: 'Bluetooth Headset' },
+    ]
+    window.dispatchDeviceChange()
+  })
+  await page.waitForFunction(() =>
+    [...document.querySelector('#micDevice').options].some((o) => o.value === 'bt-headset'),
+  )
+  assert.equal(await $('micDevice').inputValue(), 'usb-1')
+  await $('closeSettings').click()
+
+  // Unavailable saved device triggers fallback to default audio and clears saved micDeviceId.
+  await page.evaluate(() => {
+    window.mockMicFallback = true
+  })
+  await $('mic').click()
+  await page.waitForSelector('#mic[aria-pressed="true"]')
+  assert.deepEqual(await page.evaluate(() => window.micOpens.at(-1)), { rate: 16000, deviceId: 'usb-1' })
+  assert.equal(await page.evaluate(() => localStorage.getItem('micDeviceId')), null)
+  assert.equal(await $('micDevice').inputValue(), '')
+  await emit('endMic')
+  await page.evaluate(() => {
+    window.mockMicFallback = false
+  })
+  await $('mic').click()
+  await page.waitForSelector('#mic[aria-pressed="true"]')
+  assert.deepEqual(await page.evaluate(() => window.micOpens.at(-1)), { rate: 16000, deviceId: '' })
+  await emit('endMic')
+
   assert.deepEqual(errors, [])
   await page.close()
   console.log(lang, 'incremental speech consent, hints and canvas isolation OK')

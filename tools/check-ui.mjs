@@ -126,6 +126,7 @@ try {
     await wait('idle')
     assert.equal(await $('.poster').getAttribute('data-theme'), 'forest')
     await $('#config').click()
+    assert(await $('#micDeviceBox').isHidden())
     await $('#guide').check()
     await $('#apply').click()
     await $('#prompt').fill('use sunset')

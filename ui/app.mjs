@@ -8,7 +8,7 @@ import { icons } from './icons.mjs'
 import { ink } from './ink.mjs'
 import { anchors, bounds, canvasControls, perform, setupLab, cancelLab } from './lab.mjs'
 import { createLaunch, preferredAutoOrdinary, preferredBrain, preferredTaskReview, dualDisclosure, axDisclosure, axSlotSupported } from './launch.mjs'
-import { openMic, endMic } from './media.mjs'
+import { openMic, endMic, listMicrophones } from './media.mjs'
 
 const $ = (id) => document.getElementById(id)
 const field = $('prompt')
@@ -20,8 +20,25 @@ let caps = {},
   reviewId,
   region = null,
   settingsOpen = false
+const MIC_DEVICE_KEY = 'micDeviceId'
+function readSavedMicDeviceId() {
+  try {
+    const value = localStorage.getItem(MIC_DEVICE_KEY)
+    return typeof value === 'string' && value.trim() && value.trim() !== 'default' ? value.trim() : ''
+  } catch {
+    return ''
+  }
+}
+function saveMicDeviceId(id) {
+  try {
+    if (id) localStorage.setItem(MIC_DEVICE_KEY, id)
+    else localStorage.removeItem(MIC_DEVICE_KEY)
+  } catch {}
+}
 let acting,
   micOn = false,
+  micDeviceId = native ? readSavedMicDeviceId() : '',
+  micListRun = 0,
   voiceReady = false,
   retryHint = '',
   compactVoice = false,
@@ -379,6 +396,7 @@ function notice() {
   const area = desktop ? (region ? (en ? 'the selection' : '所选区域') : t('整个主屏')) : t('练习画布')
   $('quickBox').hidden = !desktop
   $('voiceBox').hidden = !native
+  $('micDeviceBox').hidden = !native
   $('voiceNote').hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   $('ocrBox').hidden = !desktop || mode !== 'local'
   $('regionBox').hidden = !desktop
@@ -586,6 +604,7 @@ function showSettings(desktop = cfg.desktop) {
   $('continuous').checked = cfg.continuous === true && vision
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
   notice()
+  refreshMicDevices()
 }
 function closeSettings() {
   settingsOpen = false
@@ -630,6 +649,20 @@ function endListening() {
   refresh()
 }
 
+async function refreshMicDevices() {
+  if (!native) return
+  const run = ++micListRun
+  const devices = await listMicrophones()
+  if (run !== micListRun) return
+  const select = $('micDevice')
+  const options = [new Option(t('系统默认'), '')]
+  devices.forEach((device, index) => {
+    options.push(new Option(device.label || `${t('麦克风')} ${index + 1}`, device.deviceId))
+  })
+  select.replaceChildren(...options)
+  select.value = micDeviceId && devices.some((d) => d.deviceId === micDeviceId) ? micDeviceId : ''
+}
+
 function openSpeechSetup() {
   if (!settingsOpen) showSettings()
   $('voiceBox').scrollIntoView({ block: 'center' })
@@ -651,12 +684,23 @@ async function listen() {
     voiceReady = false
     const rate = await call('mic', inStudio ? 'studio' : true)
     if (settingsOpen || studio.active !== inStudio) return call('mic', false)
-    if (rate && (await openMic(rate))) {
+    if (
+      rate &&
+      (await openMic(rate, {
+        deviceId: micDeviceId,
+        onFallback() {
+          micDeviceId = ''
+          saveMicDeviceId('')
+          $('micDevice').value = ''
+        },
+      }))
+    ) {
       if (settingsOpen || studio.active !== inStudio) {
         endMic()
         return call('mic', false)
       }
       micOn = true
+      refreshMicDevices()
       if (inStudio) studio.status(t(voiceReady ? '正在聆听…' : '正在准备语音…'))
       refresh()
     }
@@ -1281,6 +1325,15 @@ if (native) {
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
   $('setupVoice').onclick = openSpeechSetup
+  $('micDevice').onchange = () => {
+    micDeviceId = $('micDevice').value
+    saveMicDeviceId(micDeviceId)
+  }
+  $('advanced').ontoggle = () => {
+    if ($('advanced').open) refreshMicDevices()
+  }
+  navigator.mediaDevices?.addEventListener?.('devicechange', refreshMicDevices)
+  refreshMicDevices()
   $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
     voiceState = 'loading'
     refreshVoice()
