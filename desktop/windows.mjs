@@ -3,10 +3,59 @@ import { delay, keys } from '../src/actions.mjs'
 
 const GUI_THREAD_INFO_SIZE = 72 // Win64 GUITHREADINFO
 
+export const SM_XVIRTUALSCREEN = 76
+export const SM_YVIRTUALSCREEN = 77
+export const SM_CXVIRTUALSCREEN = 78
+export const SM_CYVIRTUALSCREEN = 79
+
 export function readGuiFocus(guiThread, gui = Buffer.alloc(GUI_THREAD_INFO_SIZE)) {
   gui.fill(0)
   gui.writeUInt32LE(GUI_THREAD_INFO_SIZE, 0)
   return guiThread(0, gui) ? gui.readBigUInt64LE(16) : null
+}
+
+export function readVirtualScreen(metric) {
+  if (typeof metric !== 'function') return null
+  const left = metric(SM_XVIRTUALSCREEN)
+  const top = metric(SM_YVIRTUALSCREEN)
+  const width = metric(SM_CXVIRTUALSCREEN)
+  const height = metric(SM_CYVIRTUALSCREEN)
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null
+  }
+  return { left, top, width, height }
+}
+
+function clampNormalized(value) {
+  return Math.max(0, Math.min(65535, Math.round(value)))
+}
+
+export function virtualMousePoint(x, y, bounds) {
+  if (!bounds || !Number.isFinite(x) || !Number.isFinite(y)) return null
+  const left = bounds.left ?? bounds.x
+  const top = bounds.top ?? bounds.y
+  const { width, height } = bounds
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null
+  }
+  return {
+    dx: width <= 1 ? 0 : clampNormalized(((x - left) * 65535) / (width - 1)),
+    dy: height <= 1 ? 0 : clampNormalized(((y - top) * 65535) / (height - 1)),
+  }
 }
 
 // Bind only when opening desktop control on Windows. The practice canvas and
@@ -27,6 +76,7 @@ function user32() {
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
+    metric: lib.func('int GetSystemMetrics(int)'),
     send: lib.func('uint32_t SendInput(uint32_t, const void *, int)'),
     owner(hwnd) {
       const pid = [0]
@@ -64,12 +114,16 @@ const modifiers = [vk.shift, vk.primary, 0x12, 0x5b, 0x5c]
 const KEY_UP = 2,
   UNICODE = 4,
   EXTENDED_KEY = 1
-const LEFT_DOWN = 2,
+const MOUSE_MOVE = 1,
+  LEFT_DOWN = 2,
   LEFT_UP = 4,
   RIGHT_DOWN = 8,
   RIGHT_UP = 16,
   WHEEL = 0x800,
-  HWHEEL = 0x1000
+  HWHEEL = 0x1000,
+  VIRTUAL_DESK = 0x4000,
+  ABSOLUTE = 0x8000
+const MOVE_VIRTUAL = MOUSE_MOVE | ABSOLUTE | VIRTUAL_DESK
 const inputError = 'Windows 未接受输入，请检查窗口和权限'
 const SYNTHETIC_GRACE_MS = 50
 
@@ -85,8 +139,10 @@ function keyboard(code, flags = 0, scan = 0) {
   return packet
 }
 
-function mouse(flags, delta = 0) {
+function mouse(flags, delta = 0, dx = 0, dy = 0) {
   const packet = Buffer.alloc(INPUT_SIZE)
+  packet.writeInt32LE(dx, 8)
+  packet.writeInt32LE(dy, 12)
   packet.writeInt32LE(delta, 16)
   packet.writeUInt32LE(flags, 20)
   return packet
@@ -201,12 +257,20 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
       last = tick
       return { ...previous, typing }
     },
-    move(pos) {
+    move(pos, _dragging = false) {
       available()
+      const { x, y } = screen.dipToScreenPoint(pos)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error(inputError)
+      const mapped = virtualMousePoint(x, y, readVirtualScreen(api.metric))
+      if (mapped) {
+        // SendInput absolute virtual-desktop events cross mixed-DPI monitors
+        // cleanly and deliver real mouse-move input while dragging.
+        send([mouse(MOVE_VIRTUAL, 0, mapped.dx, mapped.dy)], 'mouse')
+        return
+      }
+      if (typeof api.cursor !== 'function') throw Error(inputError)
       const before = api.lastInput()
       const unobserved = before !== last && !consumeSynthetic(before)
-      // The controller holds the mouse button through the full drag motion.
-      const { x, y } = screen.dipToScreenPoint(pos)
       if (!api.cursor(x, y)) throw Error(inputError)
       if (!unobserved) {
         const after = api.lastInput()

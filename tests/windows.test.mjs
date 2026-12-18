@@ -2,22 +2,42 @@
 // on Windows. No test reads the real keyboard, moves a cursor or opens a window.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { openWindows, readGuiFocus } from '../desktop/windows.mjs'
+import {
+  SM_CXVIRTUALSCREEN,
+  SM_CYVIRTUALSCREEN,
+  SM_XVIRTUALSCREEN,
+  SM_YVIRTUALSCREEN,
+  openWindows,
+  readGuiFocus,
+  readVirtualScreen,
+  virtualMousePoint,
+} from '../desktop/windows.mjs'
 import { keys } from '../src/actions.mjs'
 
-function fixture({ asyncTick = false } = {}) {
+const MOVE_VIRTUAL = 0x0001 | 0x4000 | 0x8000
+
+function fixture({
+  asyncTick = false,
+  virtualScreen = { left: 0, top: 0, width: 1920, height: 1080 },
+  withMetric = true,
+  dipToScreenPoint,
+} = {}) {
   const monitor = {
     point: { x: 20, y: 42 },
     getCursorScreenPoint() {
       return { ...this.point }
     },
-    dipToScreenPoint({ x, y }) {
-      return { x: Math.round(x * 1.5), y: Math.round(y * 1.5) }
-    },
+    dipToScreenPoint:
+      dipToScreenPoint ??
+      (({ x, y }) => ({
+        x: Math.round(x * 1.5),
+        y: Math.round(y * 1.5),
+      })),
   }
   const env = {
     batches: [],
     moves: [],
+    virtualScreen,
     focused: 101n,
     active: 5n,
     pid: process.pid + 1,
@@ -39,6 +59,17 @@ function fixture({ asyncTick = false } = {}) {
       if (!asyncTick) env.tick++
       return true
     },
+    ...(withMetric
+      ? {
+          metric(index) {
+            if (index === SM_XVIRTUALSCREEN) return env.virtualScreen.left
+            if (index === SM_YVIRTUALSCREEN) return env.virtualScreen.top
+            if (index === SM_CXVIRTUALSCREEN) return env.virtualScreen.width
+            if (index === SM_CYVIRTUALSCREEN) return env.virtualScreen.height
+            return 0
+          },
+        }
+      : {}),
     lastInput: () => env.tick,
     state: (key) => (env.held.has(key) ? -32768 : 0),
     send(n, data, size) {
@@ -50,7 +81,14 @@ function fixture({ asyncTick = false } = {}) {
           if (packet.readUInt32LE() === 1)
             return [packet.readUInt16LE(8), packet.readUInt16LE(10), packet.readUInt32LE(12)]
           assert.equal(packet.readUInt32LE(), 0)
-          return [packet.readUInt32LE(20), packet.readInt32LE(16)]
+          const flags = packet.readUInt32LE(20)
+          if (flags & 1) {
+            assert.equal(packet.readInt32LE(16), 0)
+            return [flags, packet.readInt32LE(8), packet.readInt32LE(12)]
+          }
+          assert.equal(packet.readInt32LE(8), 0)
+          assert.equal(packet.readInt32LE(12), 0)
+          return [flags, packet.readInt32LE(16)]
         }),
       )
       if (!asyncTick) env.tick++
@@ -61,7 +99,7 @@ function fixture({ asyncTick = false } = {}) {
   return { env, monitor, driver, api }
 }
 
-test('Win64 mouse coordinates use the Electron display conversion, including during drags', () => {
+test('Win64 mouse coordinates use SendInput virtual-desktop normalization, including during drags', () => {
   const { env, driver } = fixture()
   driver.button('left', true)
   driver.move({ x: 50, y: 120 }, true)
@@ -72,9 +110,10 @@ test('Win64 mouse coordinates use the Electron display conversion, including dur
   driver.wheel(-1)
   driver.wheel(0, 180)
   driver.wheel(0, -90)
-  assert.deepEqual(env.moves, [[75, 180]])
+  assert.deepEqual(env.moves, [])
   assert.deepEqual(env.batches.flat(), [
     [2, 0],
+    [MOVE_VIRTUAL, Math.round((75 * 65535) / 1919), Math.round((180 * 65535) / 1079)],
     [4, 0],
     [8, 0],
     [16, 0],
@@ -397,4 +436,154 @@ test('Windows close is idempotent and suppresses release failures under UIPI', (
   assert.deepEqual(env.batches[1], [[4, 0]])
   assert.doesNotThrow(() => driver.close())
   assert.equal(env.batches.length, 2)
+})
+
+test('virtualMousePoint normalizes primary, negative-origin, mixed-DPI, clamped and degenerate bounds', () => {
+  const primary = { left: 0, top: 0, width: 1920, height: 1080 }
+  assert.deepEqual(virtualMousePoint(0, 0, primary), { dx: 0, dy: 0 })
+  assert.deepEqual(virtualMousePoint(1919, 1079, primary), { dx: 65535, dy: 65535 })
+  assert.deepEqual(virtualMousePoint(75, 180, primary), {
+    dx: Math.round((75 * 65535) / 1919),
+    dy: Math.round((180 * 65535) / 1079),
+  })
+
+  // Secondary monitor positioned to the left and above primary (negative virtual origin).
+  const negativeOrigin = { left: -1920, top: -1080, width: 3840, height: 2160 }
+  assert.deepEqual(virtualMousePoint(-1920, -1080, negativeOrigin), { dx: 0, dy: 0 })
+  assert.deepEqual(virtualMousePoint(0, 0, negativeOrigin), {
+    dx: Math.round((1920 * 65535) / 3839),
+    dy: Math.round((1080 * 65535) / 2159),
+  })
+  assert.deepEqual(virtualMousePoint(1919, 1079, negativeOrigin), { dx: 65535, dy: 65535 })
+
+  // Mixed-DPI layout: 2560x1440@100% to the left and slightly above 1920x1080@150%.
+  const mixedDpi = { left: -2560, top: -360, width: 4480, height: 1440 }
+  assert.deepEqual(virtualMousePoint(-1280, -180, mixedDpi), {
+    dx: Math.round((1280 * 65535) / 4479),
+    dy: Math.round((180 * 65535) / 1439),
+  })
+  assert.deepEqual(virtualMousePoint(960, 540, mixedDpi), {
+    dx: Math.round((3520 * 65535) / 4479),
+    dy: Math.round((900 * 65535) / 1439),
+  })
+
+  // Electron-style { x, y, width, height } rect bounds also work.
+  assert.deepEqual(virtualMousePoint(-1920, -1080, { x: -1920, y: -1080, width: 3840, height: 2160 }), {
+    dx: 0,
+    dy: 0,
+  })
+
+  // Out-of-bounds coordinates clamp cleanly to [0, 65535].
+  assert.deepEqual(virtualMousePoint(-5000, -5000, negativeOrigin), { dx: 0, dy: 0 })
+  assert.deepEqual(virtualMousePoint(9999, 9999, negativeOrigin), { dx: 65535, dy: 65535 })
+
+  // Degenerate 1px dimensions avoid division by zero and map safely to 0.
+  assert.deepEqual(virtualMousePoint(10, 50, { left: 10, top: 0, width: 1, height: 101 }), { dx: 0, dy: 32768 })
+  assert.deepEqual(virtualMousePoint(50, 20, { left: 0, top: 20, width: 101, height: 1 }), { dx: 32768, dy: 0 })
+  assert.deepEqual(virtualMousePoint(0, 0, { left: 0, top: 0, width: 1, height: 1 }), { dx: 0, dy: 0 })
+
+  // Invalid dimensions or non-finite inputs return null.
+  assert.equal(virtualMousePoint(10, 10, null), null)
+  assert.equal(virtualMousePoint(10, 10, { left: 0, top: 0, width: 0, height: 1080 }), null)
+  assert.equal(virtualMousePoint(10, 10, { left: 0, top: 0, width: 1920, height: -1 }), null)
+  assert.equal(virtualMousePoint(NaN, 10, primary), null)
+  assert.equal(virtualMousePoint(10, Infinity, primary), null)
+})
+
+test('readVirtualScreen queries GetSystemMetrics virtual desktop indices and rejects invalid bounds', () => {
+  const seen = []
+  const bounds = readVirtualScreen((index) => {
+    seen.push(index)
+    return {
+      [SM_XVIRTUALSCREEN]: -1920,
+      [SM_YVIRTUALSCREEN]: -360,
+      [SM_CXVIRTUALSCREEN]: 3840,
+      [SM_CYVIRTUALSCREEN]: 1440,
+    }[index]
+  })
+  assert.deepEqual(seen, [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN])
+  assert.deepEqual(bounds, { left: -1920, top: -360, width: 3840, height: 1440 })
+  assert.equal(readVirtualScreen(null), null)
+  assert.equal(readVirtualScreen(() => 0), null)
+  assert.equal(readVirtualScreen(() => NaN), null)
+})
+
+test('Windows move and drag handle mixed-DPI monitors with negative virtual screen offsets via SendInput', () => {
+  // Left monitor: 2560x1440@100% at (-2560, -360). Primary monitor: 1920x1080@150% at (0, 0).
+  const virtualScreen = { left: -2560, top: -360, width: 4480, height: 1440 }
+  const { driver, env } = fixture({
+    virtualScreen,
+    dipToScreenPoint: ({ x, y }) =>
+      x < 0 ? { x: Math.round(x), y: Math.round(y) } : { x: Math.round(x * 1.5), y: Math.round(y * 1.5) },
+  })
+
+  driver.move({ x: -1280, y: -180 }, false)
+  driver.button('left', true)
+  driver.move({ x: -100, y: 0 }, true)
+  driver.move({ x: 640, y: 360 }, true)
+  driver.button('left', false)
+
+  assert.deepEqual(env.moves, [])
+  assert.deepEqual(env.batches.flat(), [
+    [MOVE_VIRTUAL, Math.round((1280 * 65535) / 4479), Math.round((180 * 65535) / 1439)],
+    [2, 0],
+    [MOVE_VIRTUAL, Math.round((2460 * 65535) / 4479), Math.round((360 * 65535) / 1439)],
+    [MOVE_VIRTUAL, Math.round((3520 * 65535) / 4479), Math.round((900 * 65535) / 1439)],
+    [4, 0],
+  ])
+
+  // SendInput rejection during drag throws without clearing the held button state.
+  driver.button('left', true)
+  env.accepts.push(0)
+  assert.throws(() => driver.move({ x: 200, y: 200 }, true), /Windows/)
+  driver.button('left', false)
+  assert.deepEqual(env.batches.at(-1), [[4, 0]])
+})
+
+test('Windows absorbs delayed SendInput ticks from move and drag without false user takeover', () => {
+  const { driver, env } = fixture({ asyncTick: true })
+  driver.sample()
+
+  // Move returns before the kernel RIT updates GetLastInputInfo, even when DIP position stays unchanged.
+  driver.move({ x: 20, y: 42 }, false)
+  env.clock += 5
+  assert.equal(driver.sample().typing, false)
+  env.clock += 10
+  env.tick++
+  assert.equal(driver.sample().typing, false)
+
+  // Dragging sends SendInput moves whose delayed RIT ticks are also absorbed.
+  driver.button('left', true)
+  driver.move({ x: 50, y: 80 }, true)
+  env.clock += 12
+  env.tick++
+  assert.equal(driver.sample().typing, false)
+  driver.button('left', false)
+  env.clock += 10
+  env.tick++
+  assert.equal(driver.sample().typing, false)
+
+  // A subsequent real keystroke is still reported immediately.
+  env.clock += 8
+  env.tick++
+  assert.equal(driver.sample().typing, true)
+  assert.equal(driver.sample().typing, false)
+})
+
+test('Windows move falls back to SetCursorPos when virtual screen metrics are unavailable or invalid', () => {
+  const missingMetric = fixture({ withMetric: false })
+  missingMetric.driver.move({ x: 50, y: 120 }, true)
+  assert.deepEqual(missingMetric.env.moves, [[75, 180]])
+  assert.deepEqual(missingMetric.env.batches, [])
+
+  const invalidBounds = fixture({ virtualScreen: { left: 0, top: 0, width: 0, height: 0 } })
+  invalidBounds.driver.move({ x: 40, y: 60 }, false)
+  assert.deepEqual(invalidBounds.env.moves, [[60, 90]])
+  assert.deepEqual(invalidBounds.env.batches, [])
+
+  // Non-finite converted coordinates fail closed without falling back to SetCursorPos.
+  const badPoint = fixture({ dipToScreenPoint: () => ({ x: NaN, y: 10 }) })
+  assert.throws(() => badPoint.driver.move({ x: 10, y: 10 }), /Windows/)
+  assert.deepEqual(badPoint.env.moves, [])
+  assert.deepEqual(badPoint.env.batches, [])
 })
