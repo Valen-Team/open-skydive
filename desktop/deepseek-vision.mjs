@@ -1,5 +1,5 @@
 import { parseResult } from '../src/actions.mjs'
-import { requestPlan } from './action-stream.mjs'
+import { requestPlan, StreamError } from './action-stream.mjs'
 import { goalReviewInstructions, instructions, messagingInstructions, requestText, reviewerInstructions, systemInstructions, withScreenshotCoordinates } from './vision.mjs'
 import { enforceVerification, verifyOnly, verifyPrompt, voiceDraft, voiceIntent } from './voice-intent.mjs'
 
@@ -149,6 +149,7 @@ async function requestImage(config, task, image, signal, send, indexing) {
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
+    if (e instanceof StreamError) throw Error(e.message)
     throw Error(
       deadline.aborted || e?.name === 'TimeoutError' ? 'DeepSeek 请求超时' : 'DeepSeek 连接失败或响应无效',
     )

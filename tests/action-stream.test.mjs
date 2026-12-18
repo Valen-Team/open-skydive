@@ -5,7 +5,7 @@ import { planChatVision } from '../desktop/chat-vision.mjs'
 import { planAnthropic } from '../desktop/anthropic.mjs'
 import { infer } from '../desktop/vision.mjs'
 import { Activity } from '../src/activity.mjs'
-import { createAxContext, isAxClick, resolveAxBinding, sameAction } from '../src/actions.mjs'
+import { createAxContext, isAxClick, isModelOutputError, resolveAxBinding, sameAction } from '../src/actions.mjs'
 
 const config = { deepseekKey: 'key-must-stay-private' }
 const image = 'data:image/jpeg;base64,AAAA'
@@ -133,22 +133,23 @@ test('a replayed SSE event is ignored, a gap, conflicting replay or switched req
 
 test('stream errors, invalid plans and partial successes cannot become inputs or trigger retries', async () => {
   const finished = event(body, 'stop')
-  for (const wire of [
-    event(body) + done,
-    finished,
-    finished + finished + done,
-    event(body, 'length') + done,
-    event(first, 'stop') + done,
-    event(body + 'junk', 'stop') + done,
-    event(body.slice(0, -1) + ',"actions":[]}', 'stop') + done,
-    event('{"actions":[{"name":"click","x":2000,"y":1}]}', 'stop') + done,
-    event(JSON.stringify({ actions: [{ name: 'done' }, click] }), 'stop') + done,
-    event(JSON.stringify({ actions: Array(9).fill({ name: 'clear' }) }), 'stop') + done,
-    event(' '.repeat(65537)) + finished + done,
-    'data: {"error":{"message":"key-must-stay-private"}}\n\n',
-    'data: private-frame\n\n',
-    'event: error\n\n' + finished + done,
-    'x'.repeat(2 * 1024 * 1024 + 1),
+  for (const [wire, expected] of [
+    [event(body) + done, '模型流式响应无效'],
+    [finished, '模型流式响应无效'],
+    [finished + finished + done, '模型流式响应无效'],
+    [event(body, 'length') + done, '模型流式响应无效'],
+    [event(first, 'stop') + done, '模型流式响应无效'],
+    [event(body + 'junk', 'stop') + done, '模型流式响应无效'],
+    [event(body.slice(0, -1) + ',"actions":[]}', 'stop') + done, '模型流式响应无效'],
+    [event('{"actions":[{"name":"click","x":2000,"y":1}]}', 'stop') + done, '动作坐标或数值超出范围'],
+    [event('{"actions":[{"name":"key","key":"ctrl+win+bogus"}]}', 'stop') + done, '不支持这个按键组合'],
+    [event(JSON.stringify({ actions: [{ name: 'done' }, click] }), 'stop') + done, '模型流式响应无效'],
+    [event(JSON.stringify({ actions: Array(9).fill({ name: 'clear' }) }), 'stop') + done, '模型流式响应无效'],
+    [event(' '.repeat(65537)) + finished + done, '模型流式响应无效'],
+    ['data: {"error":{"message":"key-must-stay-private"}}\n\n', '模型流式响应无效'],
+    ['data: private-frame\n\n', null],
+    ['event: error\n\n' + finished + done, '模型流式响应无效'],
+    ['x'.repeat(2 * 1024 * 1024 + 1), '模型流式响应无效'],
   ]) {
     let requests = 0
     await assert.rejects(
@@ -156,7 +157,11 @@ test('stream errors, invalid plans and partial successes cannot become inputs or
         requests++
         return sse(wire)
       }),
-      (error) => /响应无效/.test(error.message) && !/private/.test(error.message),
+      (error) =>
+        !/private/.test(error.message) &&
+        (expected
+          ? error.message === expected && isModelOutputError(error)
+          : /响应无效/.test(error.message)),
     )
     assert.equal(requests, 1)
   }
@@ -471,6 +476,7 @@ for (const { provider, plan, prefix, terminal, failures, plain } of [
             attempts++
             return sse(events.map(packet).join(''))
           }),
+          (error) => error.message === '模型流式响应无效' && isModelOutputError(error),
         )
         assert.equal(attempts, 1)
       }

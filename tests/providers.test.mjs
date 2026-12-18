@@ -6,7 +6,8 @@ import { draftConfig } from '../desktop/setup.mjs'
 import { probeConnection } from '../desktop/probe.mjs'
 import { isDeepSeekVisionModel, isLoopbackUrl, planChatVision } from '../desktop/chat-vision.mjs'
 import { ANTHROPIC_URL, planAnthropic } from '../desktop/anthropic.mjs'
-import { createAxContext, isAxClick, resolveAxBinding } from '../src/actions.mjs'
+import { planDeepSeek } from '../desktop/deepseek-vision.mjs'
+import { createAxContext, isAxClick, isModelOutputError, resolveAxBinding } from '../src/actions.mjs'
 
 const IMAGE = 'data:image/jpeg;base64,AAAA'
 
@@ -523,4 +524,96 @@ test('DeepSeek compatible chat vision sends safe JSON/reasoning options, strips 
     ),
     /超出范围/,
   )
+})
+
+test('DeepSeek and Anthropic preserve StreamError validation messages for self-correction while keeping network errors distinct', async () => {
+  const streamTask = {
+    goal: 'Click Save',
+    config: { desktop: true, speed: 'fast' },
+    history: [],
+    memory: [],
+    rounds: 1,
+    onStreamAction() {},
+  }
+  const sseHeaders = { headers: { 'Content-Type': 'text/event-stream' } }
+  const deepseekSse = (content) =>
+    new Response(
+      'data: ' +
+        JSON.stringify({ id: '1', choices: [{ index: 0, delta: { content } }] }) +
+        '\n\n' +
+        'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n',
+      sseHeaders,
+    )
+  const anthropicSse = (text) =>
+    new Response(
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\n' +
+        'data: ' +
+        JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text } }) +
+        '\n\n' +
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}\n\n' +
+        'data: {"type":"message_stop"}\n\n',
+      sseHeaders,
+    )
+
+  const providers = [
+    {
+      name: 'DeepSeek',
+      run: (send) => planDeepSeek({ deepseekKey: 'sk-ds-test' }, streamTask, IMAGE, new AbortController().signal, send),
+      sse: deepseekSse,
+      truncated: () =>
+        new Response(
+          'data: {"id":"1","choices":[{"index":0,"delta":{"content":"{\\"actions\\":["}}]}\n\n' +
+            'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+            'data: [DONE]\n\n',
+          sseHeaders,
+        ),
+      networkError: 'DeepSeek 连接失败或响应无效',
+    },
+    {
+      name: 'Anthropic',
+      run: (send) =>
+        planAnthropic(
+          { anthropicKey: 'sk-ant-test', model: 'claude-sonnet-4-5' },
+          streamTask,
+          IMAGE,
+          new AbortController().signal,
+          send,
+        ),
+      sse: anthropicSse,
+      truncated: () =>
+        new Response(
+          'data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}\n\n' +
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\\"actions\\":["}}\n\n' +
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n' +
+            'data: {"type":"message_stop"}\n\n',
+          sseHeaders,
+        ),
+      networkError: 'Anthropic 连接失败或响应无效',
+    },
+  ]
+
+  const cases = [
+    ['{"actions":[{"name":"click","x":1400,"y":240}]}', '动作坐标或数值超出范围'],
+    ['{"actions":[{"name":"key","key":"ctrl+win+bogus"}]}', '不支持这个按键组合'],
+  ]
+
+  for (const p of providers) {
+    for (const [payload, expected] of cases) {
+      await assert.rejects(
+        p.run(async () => p.sse(payload)),
+        (err) => err.message === expected && isModelOutputError(err),
+      )
+    }
+    await assert.rejects(
+      p.run(async () => p.truncated()),
+      (err) => err.message === '模型流式响应无效' && isModelOutputError(err),
+    )
+    await assert.rejects(
+      p.run(async () => {
+        throw new TypeError('fetch failed')
+      }),
+      (err) => err.message === p.networkError && !isModelOutputError(err),
+    )
+  }
 })

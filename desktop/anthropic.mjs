@@ -1,6 +1,6 @@
 import { parseResult } from '../src/actions.mjs'
 import { plannerInstructions, requestText } from './vision.mjs'
-import { requestPlan } from './action-stream.mjs'
+import { requestPlan, StreamError } from './action-stream.mjs'
 
 export const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-5'
@@ -52,6 +52,7 @@ export async function planAnthropic(provider, task, image, signal, send = fetch)
   } catch (e) {
     signal?.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
+    if (e instanceof StreamError) throw Error(e.message)
     throw Error(e.name === 'TimeoutError' ? 'Anthropic 45 秒内没有响应' : 'Anthropic 连接失败或响应无效')
   }
   signal?.throwIfAborted()
