@@ -282,3 +282,165 @@ test('observedLabel satisfies save completion checks for vision clicks', async (
   assert.equal(done[0].name, 'done')
   assert.equal(checks, 1)
 })
+
+test('Valen reads the probability of the chosen label and degrades low-confidence incomplete to unknown', async () => {
+  const verifier = createGoalVerifier(loadConfig('/missing', { VALEN_MODEL: 'valen-4b' }))
+  const signal = new AbortController().signal
+  const evidence = { goal: 'Select Sunset', visibleState: { theme: 'Forest' } }
+  const valenReply = (choice, scores) => async () => Response.json({
+    answers: [{
+      name: 'goal_status',
+      type: 'choice',
+      choice,
+      probabilities: Object.entries(scores).map(([value, probability]) => ({ value, probability })),
+    }],
+  })
+
+  const highIncomplete = await verifier.decide(
+    evidence,
+    signal,
+    valenReply('incomplete', { complete: 0.02, incomplete: 0.96, unknown: 0.02 }),
+  )
+  assert.equal(highIncomplete.choice, 'incomplete')
+  assert.equal(highIncomplete.probability, 0.96)
+
+  const lowIncomplete = await verifier.decide(
+    evidence,
+    signal,
+    valenReply('incomplete', { complete: 0.3, incomplete: 0.4, unknown: 0.3 }),
+  )
+  assert.equal(lowIncomplete.choice, 'incomplete')
+  assert.equal(lowIncomplete.probability, 0.4)
+
+  const feedback = []
+  let fallbackCalls = 0
+  const lowGuarded = await planWithGoalCheck({
+    verifier,
+    task: { goal: evidence.goal, canVerifyGoal: () => true },
+    visibleState: evidence.visibleState,
+    outcome: { step: Promise.resolve('applied'), effect: 'Sunset selected' },
+    signal,
+    send: valenReply('incomplete', { complete: 0.3, incomplete: 0.4, unknown: 0.3 }),
+    fallback: async () => {
+      fallbackCalls++
+      return true
+    },
+    plan: async (_signal, advice) => {
+      feedback.push(advice)
+      return [{ name: 'done', text: 'Finished' }]
+    },
+  })
+  assert.equal(lowGuarded[0].name, 'done')
+  assert.equal(fallbackCalls, 1)
+  assert.deepEqual(feedback, [undefined])
+
+  await assert.rejects(
+    planWithGoalCheck({
+      verifier,
+      task: { goal: evidence.goal, canVerifyGoal: () => true },
+      visibleState: evidence.visibleState,
+      outcome: { step: Promise.resolve('applied'), effect: 'Sunset selected' },
+      signal,
+      send: valenReply('incomplete', { complete: 0.3, incomplete: 0.4, unknown: 0.3 }),
+      plan: async (_signal, advice) => {
+        if (advice) assert.fail('Low-confidence incomplete must degrade to unknown instead of replanning')
+        return [{ name: 'done', text: 'Finished' }]
+      },
+    }),
+    /无法确认/,
+  )
+})
+
+test('Jev reads the probability of the chosen label for incomplete and complete verdicts and rejects invalid choices', async () => {
+  const verifier = createGoalVerifier(loadConfig('/missing', {
+    SKYDIVE_GOAL_DECIDER: 'jev',
+    TYPESAFE_API_KEY: 'jev-test-key',
+  }))
+  const signal = new AbortController().signal
+  const evidence = { goal: 'Select Sunset', visibleState: { theme: 'Forest' } }
+  const jevReply = (answer) => async () => Response.json({ answers: { goal_status: answer } })
+
+  const highIncomplete = await verifier.decide(
+    evidence,
+    signal,
+    jevReply({ type: 'choice', choice: 'incomplete', probabilities: { complete: 0.02, incomplete: 0.96, unknown: 0.02 } }),
+  )
+  assert.equal(highIncomplete.choice, 'incomplete')
+  assert.equal(highIncomplete.probability, 0.96)
+
+  const highComplete = await verifier.decide(
+    evidence,
+    signal,
+    jevReply({ type: 'choice', choice: 'complete', probabilities: { complete: 0.97, incomplete: 0.02, unknown: 0.01 } }),
+  )
+  assert.equal(highComplete.choice, 'complete')
+  assert.equal(highComplete.probability, 0.97)
+
+  for (const bad of [
+    { type: 'choice', probabilities: { complete: 0.98 } },
+    { type: 'choice', choice: null, probabilities: { complete: 0.98 } },
+    { type: 'choice', choice: 'toString', probabilities: { complete: 0.98 } },
+    { type: 'choice', choice: 'incomplete', probabilities: { complete: 0.9, incomplete: 0.9, unknown: 0 } },
+    { type: 'choice', choice: 'incomplete', probabilities: [0.96] },
+  ]) {
+    const res = await verifier.decide(evidence, signal, jevReply(bad))
+    assert.equal(res.choice, 'unknown')
+    assert.equal(res.probability, undefined)
+  }
+})
+
+test('guardOutcome triggers corrective replanning when Valen or Jev returns high-confidence incomplete', async () => {
+  const valen = createGoalVerifier(loadConfig('/missing', { VALEN_MODEL: 'valen-4b' }))
+  const jev = createGoalVerifier(loadConfig('/missing', {
+    SKYDIVE_GOAL_DECIDER: 'jev',
+    TYPESAFE_API_KEY: 'jev-test-key',
+  }))
+  const corrective = [{ name: 'click', x: 420, y: 210 }]
+
+  for (const [verifier, send] of [
+    [
+      valen,
+      async () => Response.json({
+        answers: [{
+          name: 'goal_status',
+          type: 'choice',
+          choice: 'incomplete',
+          probabilities: [
+            { value: 'complete', probability: 0.02 },
+            { value: 'incomplete', probability: 0.96 },
+            { value: 'unknown', probability: 0.02 },
+          ],
+        }],
+      }),
+    ],
+    [
+      jev,
+      async () => Response.json({
+        answers: {
+          goal_status: {
+            type: 'choice',
+            choice: 'incomplete',
+            probabilities: { complete: 0.02, incomplete: 0.96, unknown: 0.02 },
+          },
+        },
+      }),
+    ],
+  ]) {
+    const feedback = []
+    const result = await planWithGoalCheck({
+      verifier,
+      task: { goal: 'Select Sunset', canVerifyGoal: () => true },
+      visibleState: { theme: 'Forest' },
+      outcome: { step: Promise.resolve('applied'), effect: 'Sunset selected' },
+      signal: new AbortController().signal,
+      send,
+      fallback: async () => assert.fail('High-confidence incomplete must not fall back as unknown'),
+      plan: async (_signal, advice) => {
+        feedback.push(advice)
+        return advice ? corrective : [{ name: 'done', text: 'Already done' }]
+      },
+    })
+    assert.deepEqual(result, corrective)
+    assert.deepEqual(feedback, [undefined, { result: 'incomplete' }])
+  }
+})

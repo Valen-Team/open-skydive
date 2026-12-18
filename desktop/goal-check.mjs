@@ -68,16 +68,12 @@ function awaitingSave({ goal, history, activity }, rows) {
 }
 
 async function checkWithValen(provider, { image, ...evidence }, signal, send) {
-  const base = evidence.visibleState.ocrRows
+  const base = evidence.visibleState?.ocrRows
     ? { ...goalQuestion, instructions: goalQuestion.instructions + ocrInstructions }
     : goalQuestion
   const question = questionForGoal(base, evidence.goal)
   const data = await queryValen(provider, { image, text: JSON.stringify(evidence), questions: [question] }, signal, send)
-  const answer = data.answers.find((a) => a?.name === goalQuestion.name && a?.type === goalQuestion.type)
-  const probability = Array.isArray(answer?.probabilities)
-    ? answer.probabilities.find((entry) => entry?.value === 'complete')?.probability
-    : undefined
-  return { choice: answer?.choice, probability, usage: data.usage }
+  return { ...choiceAnswer(data.answers, question), usage: data.usage }
 }
 
 async function checkWithJev(client, { goal, visibleState }, signal, send) {
@@ -87,11 +83,12 @@ async function checkWithJev(client, { goal, visibleState }, signal, send) {
     questions: { [goalQuestion.name]: questionForGoal(jevQuestion, goal) },
   }, signal, send)
   const answer = data?.answers?.[goalQuestion.name]
-  return {
-    choice: answer?.type === goalQuestion.type ? answer.choice : undefined,
-    probability: answer?.probabilities?.complete,
-    usage: data?.usage,
-  }
+  const scores = answer?.probabilities
+  const probabilities = scores && typeof scores === 'object' && !Array.isArray(scores)
+    ? Object.entries(scores).map(([value, probability]) => ({ value, probability }))
+    : undefined
+  const answers = answer ? [{ name: goalQuestion.name, type: answer.type, choice: answer.choice, probabilities }] : []
+  return { ...choiceAnswer(answers, goalQuestion), usage: data?.usage }
 }
 
 // Native providers use a common, image-capable question. Read the probability
