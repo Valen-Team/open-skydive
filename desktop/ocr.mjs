@@ -98,8 +98,17 @@ export function tesseractEnv(env = process.env, platform = process.platform, ext
   return out
 }
 
+function decodeImage(image) {
+  if (Buffer.isBuffer(image)) return image
+  if (image instanceof Uint8Array) return Buffer.from(image.buffer, image.byteOffset, image.byteLength)
+  return Buffer.from(image.slice(image.indexOf(',') + 1), 'base64')
+}
+
 export async function recognize(image, signal, language = 'eng', options = {}) {
-  const [sparse, page] = await Promise.all(['11', '3'].map((mode) => scan(image, signal, language, mode, options)))
+  signal.throwIfAborted()
+  if (typeof language !== 'string' || !/^[a-zA-Z0-9_+]{2,60}$/.test(language)) throw Error('Invalid OCR language')
+  const payload = decodeImage(image)
+  const [sparse, page] = await Promise.all(['11', '3'].map((mode) => scan(payload, signal, language, mode, options)))
   return mergeBoxes(sparse, page)
 }
 
@@ -109,33 +118,107 @@ export function createOcrReader(read = recognize, ttl = 3500) {
   let generation = 0,
     last,
     timer
-  function clear() {
-    ++generation
+  const inFlight = new Map()
+  function clearCache() {
     last = null
     clearTimeout(timer)
+    timer = undefined
+  }
+  function clear() {
+    ++generation
+    clearCache()
+    inFlight.clear()
+  }
+  function startEntry(key, digest, image, language) {
+    clearCache()
+    const turn = ++generation
+    const controller = new AbortController()
+    const entry = {
+      controller,
+      waiters: 0,
+      settled: false,
+      promise: null,
+    }
+    entry.promise = (async () => {
+      const boxes = await read(image, controller.signal, language)
+      if (turn === generation && !controller.signal.aborted) {
+        last = { digest, language, boxes, until: performance.now() + ttl }
+        timer = setTimeout(clearCache, ttl)
+        timer.unref()
+      }
+      return boxes
+    })().finally(() => {
+      entry.settled = true
+      if (inFlight.get(key) === entry) inFlight.delete(key)
+    })
+    entry.promise.catch(() => {})
+    inFlight.set(key, entry)
+    return entry
+  }
+  function awaitEntry(entry, key, signal) {
+    if (signal.aborted) {
+      if (entry.waiters === 0 && !entry.settled) {
+        if (inFlight.get(key) === entry) inFlight.delete(key)
+        entry.controller.abort(signal.reason)
+      }
+      return Promise.reject(signal.reason)
+    }
+    return new Promise((resolve, reject) => {
+      let active = true
+      entry.waiters++
+      const cleanup = () => {
+        if (!active) return false
+        active = false
+        signal.removeEventListener('abort', onAbort)
+        return true
+      }
+      const onAbort = () => {
+        if (!cleanup()) return
+        entry.waiters--
+        if (entry.waiters === 0 && !entry.settled) {
+          if (inFlight.get(key) === entry) inFlight.delete(key)
+          entry.controller.abort(signal.reason)
+        }
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      entry.promise.then(
+        (boxes) => {
+          if (!cleanup()) return
+          entry.waiters--
+          if (signal.aborted) {
+            reject(signal.reason)
+            return
+          }
+          resolve(boxes)
+        },
+        (err) => {
+          if (!cleanup()) return
+          entry.waiters--
+          if (signal.aborted) {
+            reject(signal.reason)
+            return
+          }
+          reject(err)
+        },
+      )
+    })
   }
   async function scan(image, signal, language = 'eng') {
     signal.throwIfAborted()
     const digest = createHash('sha256').update(image).digest('hex')
     if (last?.digest === digest && last.language === language && performance.now() < last.until)
       return last.boxes
-    clear()
-    const turn = generation
-    const boxes = await read(image, signal, language)
-    signal.throwIfAborted()
-    if (turn === generation) {
-      last = { digest, language, boxes, until: performance.now() + ttl }
-      timer = setTimeout(clear, ttl)
-      timer.unref()
-    }
-    return boxes
+    const key = `${digest}\0${language}`
+    let entry = inFlight.get(key)
+    if (!entry) entry = startEntry(key, digest, image, language)
+    return awaitEntry(entry, key, signal)
   }
   return { scan, clear }
 }
 
-function scan(image, signal, language, mode, { exec = execFile, env = process.env, platform = process.platform } = {}) {
+function scan(payload, signal, language, mode, { exec = execFile, env = process.env, platform = process.platform } = {}) {
   signal.throwIfAborted()
-  if (typeof language !== 'string' || !/^[a-zA-Z0-9_+]{2,60}$/.test(language)) throw Error('Invalid OCR language')
   return new Promise((resolve, reject) => {
     const child = exec(
       'tesseract',
@@ -158,7 +241,7 @@ function scan(image, signal, language, mode, { exec = execFile, env = process.en
       },
     )
     child.stdin.on('error', () => {})
-    child.stdin.end(Buffer.from(image.slice(image.indexOf(',') + 1), 'base64'))
+    child.stdin.end(payload)
   })
 }
 

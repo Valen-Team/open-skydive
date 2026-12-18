@@ -327,6 +327,58 @@ test('recognize spawns tesseract with windowsHide and sanitized env and guards n
   assert.equal(invoked, 0)
 })
 
+test('recognize decodes base64 once per call and reuses the Buffer across both OCR passes', async () => {
+  const rawBytes = Buffer.from('fake-jpeg-bytes-for-ocr-pass-reuse')
+  const dataUrl = `data:image/jpeg;base64,${rawBytes.toString('base64')}`
+  const pageOnly =
+    '1\t1\t0\t0\t0\t0\t0\t0\t800\t560\t-1\t\n5\t1\t5\t1\t1\t1\t400\t120\t80\t20\t96\tPublish'
+
+  const chunks = []
+  const fakeExec = (_file, args, _options, cb) => {
+    const mode = args[args.indexOf('--psm') + 1]
+    return {
+      stdin: {
+        on() {},
+        end(buf) {
+          chunks.push(buf)
+          queueMicrotask(() => cb(null, mode === '11' ? sample : pageOnly))
+        },
+      },
+    }
+  }
+
+  let base64Decodes = 0
+  const origFrom = Buffer.from
+  Buffer.from = function (...args) {
+    if (args[1] === 'base64') base64Decodes++
+    return origFrom.apply(this, args)
+  }
+  try {
+    const boxes = await recognize(dataUrl, new AbortController().signal, 'eng', { exec: fakeExec })
+    assert.equal(base64Decodes, 1)
+    assert.equal(chunks.length, 2)
+    assert.ok(Buffer.isBuffer(chunks[0]))
+    assert.equal(chunks[0], chunks[1])
+    assert.deepEqual(chunks[0], rawBytes)
+    assert.deepEqual(boxes, [
+      { text: 'Save note', x: 259, y: 658, width: 99, height: 23 },
+      { text: 'Publish', x: 550, y: 232, width: 100, height: 36 },
+    ])
+
+    // Passing a Buffer directly skips base64 decoding completely and passes it through.
+    chunks.length = 0
+    base64Decodes = 0
+    const directBoxes = await recognize(rawBytes, new AbortController().signal, 'eng', { exec: fakeExec })
+    assert.equal(base64Decodes, 0)
+    assert.equal(chunks.length, 2)
+    assert.equal(chunks[0], rawBytes)
+    assert.equal(chunks[1], rawBytes)
+    assert.deepEqual(directBoxes, boxes)
+  } finally {
+    Buffer.from = origFrom
+  }
+})
+
 test('recognize preserves abort and StalePlan reasons while keeping non-abort OCR failures intact', async () => {
   const abortingExec = (_file, _args, options, cb) => {
     options.signal.addEventListener(
