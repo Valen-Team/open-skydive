@@ -605,6 +605,20 @@ footer {
   user-select: text;
   white-space: pre-wrap;
 }
+#approvedApp {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 7px;
+  padding: 3px 9px;
+  border-radius: 12px;
+  color: #19654c;
+  background: #e4f5ee;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #feedback #indicator {
   width: 9px;
   height: 9px;

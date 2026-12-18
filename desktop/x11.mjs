@@ -23,6 +23,33 @@ const keyNames = {
 const modifierNames = ['Control_L', 'Control_R', 'Shift_L', 'Shift_R', 'Alt_L', 'Alt_R', 'Super_L', 'Super_R']
 const inputError = 'X11 未接受输入，请检查窗口和权限'
 
+// Use a checked XCB request: XGetClassHint can raise a fatal BadWindow
+// if the focused window closes between the focus check and the name lookup.
+function windowClassReader(koffi, display) {
+  const bridge = koffi.load('libX11-xcb.so.1')
+  const connection = bridge.func('void *XGetXCBConnection(void *)')(display)
+  const xcb = koffi.load('libxcb.so.1')
+  const cookie = koffi.struct({ sequence: 'unsigned int' })
+  const get = xcb.func('xcb_get_property', cookie, [
+    'void *', 'uint8_t', 'uint32_t', 'uint32_t', 'uint32_t', 'uint32_t', 'uint32_t',
+  ])
+  const reply = xcb.func('xcb_get_property_reply', 'void *', ['void *', cookie, 'void *'])
+  const value = xcb.func('void *xcb_get_property_value(void *)')
+  const length = xcb.func('int xcb_get_property_value_length(void *)')
+  return (id) => {
+    const WM_CLASS = 67, STRING = 31
+    const data = connection && reply(connection, get(connection, 0, id, WM_CLASS, STRING, 0, 256), null)
+    if (!data) return
+    try {
+      // WM_CLASS contains the instance name followed by the application class.
+      const size = length(data)
+      if (size > 0) return Buffer.from(koffi.decode(value(data), 'uint8_t', size)).toString().split('\0')[1]
+    } finally {
+      koffi.free(data)
+    }
+  }
+}
+
 function x11Api() {
   if (!process.env.DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland') throw Error('桌面控制需要 X11 会话')
   const koffi = createRequire(import.meta.url)('koffi')
@@ -47,6 +74,7 @@ function x11Api() {
   if (!connection) throw Error('无法连接 X11 显示器')
   const root = rootWindow(connection)
   const flush = () => sync(connection, 0)
+  let readClass
   return {
     close: () => close(connection),
     flush,
@@ -55,6 +83,10 @@ function x11Api() {
       const id = [0]
       getFocus(connection, id, [0])
       return Number(id[0])
+    },
+    focusName(id) {
+      readClass ??= windowClassReader(koffi, connection)
+      return readClass(id)
     },
     activate(id) {
       setFocus(connection, id, 2, 0)
@@ -142,6 +174,7 @@ export function openX11({ clipboard }, display, api = x11Api()) {
 
   return {
     foreground,
+    focusName: (id) => !closed && validWindow(id) && api.focusName?.(id),
     activate(id) {
       if (closed || !validWindow(id)) throw Error('无法确认目标窗口，已取消输入')
       api.activate(id)

@@ -542,6 +542,7 @@ for (const brain of ['single', 'dual']) test(brain + ' groups typing with its pr
   const rechecked = [], verified = []
   const { session, actions, states } = harness({
     focusToken: () => 'browser',
+    focusName: (focus) => focus === 'browser' ? 'Firefox' : null,
     async plan(task) {
       await task.observeAfterInput(async () => String(task.rounds), String)
       task.recordEvidence({ id: task.rounds })
@@ -567,10 +568,16 @@ for (const brain of ['single', 'dual']) test(brain + ' groups typing with its pr
     await reviewAfter(2)
     assert.equal(session.state.taskReview, true)
     assert.equal(session.state.kind, 'click')
+    const approved = states.filter((s) => s.approvedApp)
+    assert.deepEqual(approved.filter((s) => s.phase === 'running').map((s) => s.kind), ['click', 'key', 'type', 'key'])
+    assert(approved.some((s) => s.phase === 'thinking'))
+    assert(approved.every((s) => s.approvedApp === 'Firefox'))
+    assert.equal(session.state.approvedApp, undefined)
     assert.deepEqual(actions, [click, select, type, tab])
     session.review(session.state.id, true)
     await reviewAfter(3)
     assert.equal(session.state.review, flagged.review)
+    assert.equal(session.state.approvedApp, undefined)
     assert.equal(session.state.taskReview, undefined)
     session.review(session.state.id, true)
     await reviewAfter(4)
@@ -633,12 +640,131 @@ test('chat navigation and drafting can proceed before a separate, cancellable se
   }
 })
 
+async function draftPlan(task) {
+  await task.observeAfterInput(async () => String(task.rounds), String)
+  return task.history.length ? [done] : [click, { name: 'type', text: 'draft' }]
+}
+
+test('grouped typing publishes the app before dispatch and clears it on completion or interruption', async () => {
+  for (const end of ['done', 'takeOver', 'stop', 'error', 'switch']) {
+    const gate = Promise.withResolvers()
+    const { session, states } = harness({
+      focusToken: () => 42,
+      focusName: (id) => id === 42 ? '  Notes  ' : null,
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        return task.history.length ? [done] : [{ name: 'type', text: 'draft' }]
+      },
+      perform() {
+        assert.equal(session.state.approvedApp, 'Notes')
+        return gate.promise
+      },
+    }, taskReviewConfig)
+    const work = session.submit('Fill the note')
+    await tick()
+    assert.equal(session.state.approvedApp, undefined)
+    session.review(session.state.id, true)
+    await tick()
+    assert.equal(session.state.approvedApp, 'Notes')
+    if (end === 'switch') {
+      session.observeFocus(42)
+      assert.equal(session.state.approvedApp, 'Notes')
+      session.observeFocus(43)
+      assert.equal(states.at(-1).approvedApp, undefined)
+      session.observeFocus(42)
+      assert.equal(session.task.approvedFocus, undefined)
+    } else if (end === 'takeOver' || end === 'stop') {
+      session[end]()
+      assert.equal(states.at(-1).approvedApp, undefined)
+    }
+    if (end === 'error') gate.reject(Error('input failed'))
+    else gate.resolve()
+    await work
+    assert.equal(session.state.phase, ({ takeOver: 'paused', stop: 'idle', error: 'error' })[end] ?? 'done')
+    assert.equal(session.state.approvedApp, undefined)
+  }
+})
+
+for (const timing of ['during capture', 'between captures']) test('focus change ' + timing + ' clears approval before planning', async () => {
+  let focus = 42
+  let duringPlan
+  const { session } = harness({
+    focusToken: () => focus,
+    focusName: () => 'Notes',
+    async plan(task) {
+      await task.observeAfterInput(async () => {
+        if (task.rounds === 2 && focus === 42) {
+          if (timing === 'during capture') focus = 43
+          else {
+            setImmediate(() => { focus = 43 })
+            return '1' // Unchanged first sample forces a delayed retry.
+          }
+        }
+        return String(task.rounds)
+      }, String)
+      if (task.rounds === 1) return [click]
+      duringPlan = session.state
+      return [done]
+    },
+  }, taskReviewConfig)
+  const work = session.submit('Fill the note')
+  await tick()
+  session.review(session.state.id, true)
+  await work
+  assert.equal(duringPlan.phase, 'thinking')
+  assert.equal(duringPlan.approvedApp, undefined)
+  assert.equal(session.state.phase, 'done')
+})
+
+test('returning to the same app during revalidation cannot revive grouped approval', async () => {
+  const { session, actions } = harness({
+    focusToken: () => 42,
+    focusName: () => 'Notes',
+    plan: draftPlan,
+    assessAction: (a) => a,
+    recordAction() {},
+    revalidatePlan(a) {
+      if (a.name === 'type') {
+        session.observeFocus(43)
+        session.observeFocus(42)
+      }
+      return true
+    },
+  }, { ...taskReviewConfig, fastDecision: true })
+  const work = session.submit('Fill the note')
+  await tick()
+  session.review(session.state.id, true)
+  await work
+  assert.deepEqual(actions, [click])
+  assert.equal(session.state.approvedApp, undefined)
+  assert.equal(session.state.phase, 'error')
+})
+
+test('missing or unusable app names never expose focus tokens or change grouped approval', async () => {
+  for (const focusName of [undefined, () => null, () => ' ', () => '42', () => { throw Error('unavailable') }]) {
+    const { session, actions, states } = harness({
+      focusToken: () => 42,
+      focusName,
+      plan: draftPlan,
+    }, taskReviewConfig)
+    const work = session.submit('Fill the note')
+    await tick()
+    session.review(session.state.id, true)
+    await work
+    assert.equal(session.state.phase, 'done', session.state.text)
+    assert.equal(actions.length, 2)
+    assert.equal(states.filter((s) => s.phase === 'review').length, 1)
+    assert(states.every((s) => s.approvedApp === undefined))
+  }
+})
+
 test('a different focus owner or takeover requires fresh task approval', async () => {
   let focus = 'first-window'
   const tab = { name: 'key', key: 'tab' }
   const typed = { name: 'type', text: 'sample' }
-  const { session, actions } = harness({
+  const { session, actions, states } = harness({
     focusToken: () => focus,
+    focusName: () => 'Notes',
     async plan(task) {
       await task.observeAfterInput(async () => String(task.rounds), String)
       return task.history.length ? [typed] : [tab]
@@ -654,6 +780,9 @@ test('a different focus owner or takeover requires fresh task approval', async (
   session.review(session.state.id, true)
   await tick()
   assert.equal(session.state.taskReview, true)
+  const approved = states.findIndex((s) => s.approvedApp === 'Notes')
+  assert(approved >= 0)
+  assert(states.slice(approved + 1).every((s) => !s.approvedApp))
   assert.deepEqual(actions, [tab])
   const staleId = session.state.id
   session.takeOver()

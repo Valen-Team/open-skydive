@@ -174,6 +174,10 @@ function render(state) {
     $('status').textContent = prefix + t(state.text)
     $('status').title = state.text
   }
+  const badge = $('approvedApp')
+  badge.hidden = !state.approvedApp
+  badge.textContent = state.approvedApp ? t('已允许连续输入') + ' · ' + state.approvedApp : ''
+  badge.title = badge.textContent
   reviewId = state.id
   $('review').hidden = !review
   $('resume').hidden = phase !== 'paused'

@@ -64,6 +64,7 @@ function macApi({ systemPreferences }) {
   const cls = objc.func('void *objc_getClass(const char *)')
   const sel = objc.func('void *sel_registerName(const char *)')
   const object = objc.func('objc_msgSend', 'void *', ['void *', 'void *'])
+  const utf8 = objc.func('objc_msgSend', 'str', ['void *', 'void *'])
   const pid = objc.func('objc_msgSend', 'int', ['void *', 'void *'])
   const boolMsg = objc.func('objc_msgSend', 'bool', ['void *', 'void *'])
   const lookup = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'int'])
@@ -90,6 +91,11 @@ function macApi({ systemPreferences }) {
     foreground() {
       const current = workspace && object(workspace, frontSel)
       return (current && pid(current, pidSel)) || 0
+    },
+    focusName(id) {
+      const target = runningApp && lookup(runningApp, lookupSel, id)
+      const name = target && !boolMsg(target, terminatedSel) && object(target, sel('localizedName'))
+      return name && utf8(name, sel('UTF8String'))
     },
     exists(id) {
       const target = runningApp && lookup(runningApp, lookupSel, id)
@@ -163,6 +169,7 @@ export function openMac(platform, _display, api = macApi(platform)) {
 
   return {
     foreground,
+    focusName: (id) => !closed && api.focusName?.(id),
     activate(id) {
       if (
         closed ||

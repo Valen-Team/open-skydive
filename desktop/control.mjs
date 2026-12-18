@@ -55,6 +55,7 @@ export class Control {
     if (!this.panel.isFocused()) {
       const id = this.driver.foreground()
       if (id) this.target = id
+      this.events.focus?.(id)
     }
     const moved = distance(current, prior)
     const unexpected =

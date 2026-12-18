@@ -16,6 +16,10 @@ function user32() {
     throw Error('此系统暂不支持控制桌面')
   const koffi = createRequire(import.meta.url)('koffi')
   const lib = koffi.load('user32.dll')
+  const kernel = koffi.load('kernel32.dll')
+  const open = kernel.func('void *OpenProcess(uint32_t, int, uint32_t)')
+  const image = kernel.func('int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)')
+  const close = kernel.func('int CloseHandle(void *)')
   const owner = lib.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const lastInput = lib.func('int GetLastInputInfo(void *)')
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
@@ -31,6 +35,18 @@ function user32() {
     owner(hwnd) {
       const pid = [0]
       return owner(hwnd, pid) ? pid[0] : 0
+    },
+    processName(pid) {
+      const handle = open(0x1000, 0, pid) // PROCESS_QUERY_LIMITED_INFORMATION
+      if (!handle) return
+      try {
+        const path = Buffer.alloc(65536)
+        const length = [path.length / 2]
+        if (image(handle, 0, path, length))
+          return path.toString('utf16le', 0, length[0] * 2).split('\\').pop().replace(/\.exe$/i, '')
+      } finally {
+        close(handle)
+      }
     },
     focus() {
       return readGuiFocus(guiThread, gui)
@@ -173,6 +189,10 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
 
   return {
     foreground,
+    focusName(target) {
+      const [hwnd, pid] = target.split(':')
+      if (!closed && windowId(BigInt(hwnd)) === target) return api.processName?.(Number(pid))
+    },
     activate(target) {
       const hwnd = BigInt(target.split(':')[0])
       // A stale window handle can be reused by a different process.

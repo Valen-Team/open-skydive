@@ -214,8 +214,15 @@ function focusChanged(host, expected) {
   return expected !== undefined && host.focusToken?.() !== expected
 }
 
-function checkFocus(host, expected) {
-  if (focusChanged(host, expected)) throw Error('无法确认目标窗口，已取消输入')
+function focusName(host, focus) {
+  try {
+    const name = host.focusName?.(focus)
+    if (typeof name !== 'string') return
+    const label = name.trim()
+    if (label && label !== String(focus).trim()) return label
+  } catch {
+    // An unavailable app name must not interrupt an approved action.
+  }
 }
 
 // A single screenshot can ground one interaction. Keep the field-edit shortcut
@@ -313,13 +320,13 @@ function sharedHistory(task) {
 
 // One local digest per observation. Neither the digest nor a previous frame
 // is serialized into the provider request, activity report or chat history.
-async function modelPlan(host, task, config, memory, signal, inputHeld) {
+async function modelPlan(host, task, config, memory, signal, { focus, inputHeld, clearApproval }) {
   const { goal, revisions, history, rounds, activity, voice, before } = task
   let frame
   task.reviewer = null
   let adaptive = false
   let unchangedTurn = false
-  let focus = config.desktop && !config.guide ? host.focusToken?.() : undefined
+  if (focus === undefined && config.desktop && !config.guide) focus = host.focusToken?.()
   if (rounds === 1) {
     if (revisions && (focus === null || focus !== task.revisionTarget))
       throw Error('请在原窗口修改进行中的任务，或输入完整要求')
@@ -410,11 +417,16 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
         signal.throwIfAborted()
         // A click can open a new window. If the switch happened during
         // capture, discard the ambiguous sample and try the new target.
-        if (focus !== undefined && pause) focus = host.focusToken?.()
+        if (focus !== undefined && pause) {
+          const current = host.focusToken?.()
+          if (current !== focus) clearApproval()
+          focus = current
+        }
         discardObservation()
         sample = await capture()
         signal.throwIfAborted()
         if (focusChanged(host, focus)) {
+          clearApproval()
           if (pause !== pauses.at(-1)) continue
           throw Error('无法确认目标窗口，已取消输入')
         }
@@ -504,9 +516,26 @@ export class Session {
     this.escAt = -Infinity
   }
 
+  observeFocus(focus) {
+    if (this.task?.approvedFocus != null && this.task.approvedFocus !== focus) this.#setApprovedFocus()
+  }
+
+  // Approval can change between phase updates. Publish just the display name,
+  // without replaying the phase or using the name to authorize an input.
+  #setApprovedFocus(focus) {
+    this.task.approvedFocus = focus
+    const name = focus == null ? undefined : focusName(this.host, focus)
+    if (this.state.approvedApp === name) return
+    const { approvedApp, ...state } = this.state
+    if (name) state.approvedApp = name
+    this.state = state
+    this.publish(state)
+  }
+
   update(phase, text, extra = {}) {
     this.task?.activity.change(phase, extra.kind)
     if (this.task && ['done', 'error', 'idle'].includes(phase)) extra.report = this.task.activity.report()
+    if (this.task?.approvedFocus != null && this.state.approvedApp) extra.approvedApp = this.state.approvedApp
     this.state = { phase, text, step: this.task?.history.length ?? 0, ...extra }
     this.publish(this.state)
   }
@@ -518,7 +547,7 @@ export class Session {
       this.task.turn?.abort()
       this.task.turn = null
       this.task.reviewer = null
-      this.task.approvedFocus = undefined
+      this.#setApprovedFocus()
     }
     this.approval?.clear?.()
     this.approval = null
@@ -800,7 +829,7 @@ export class Session {
           task.turn?.abort(error)
           task.turn = null
           task.reviewer = null
-          task.approvedFocus = undefined
+          this.#setApprovedFocus()
           task.pending = []
           this.host.discardPlan?.(task)
           if (error.reason === 'focus') return this.takeOver('目标窗口已切换，请确认后继续')
@@ -862,6 +891,10 @@ export class Session {
           return
         }
         task.rounds++
+        // Sample an existing grant before publishing thinking, then use that
+        // same observation as the next plan's initial focus.
+        const focus = task.approvedFocus != null ? this.host.focusToken?.() : undefined
+        if (task.approvedFocus !== focus) task.approvedFocus = undefined
         this.update('thinking', task.revisions?.at(-1) ?? task.goal)
         signal.throwIfAborted()
         task.activity.route = 'local'
@@ -873,7 +906,11 @@ export class Session {
           quick ??
           (task.local
             ? planLocal(task.goal, this.host.anchors?.(), { voice: task.voice })
-            : await modelPlan(this.host, task, cfg, this.memory, task.turn.signal, () => this.voiceHold?.task === task))
+            : await modelPlan(this.host, task, cfg, this.memory, task.turn.signal, {
+                focus,
+                inputHeld: () => this.voiceHold?.task === task,
+                clearApproval: () => this.#setApprovedFocus(),
+              }))
         signal.throwIfAborted()
         task.pending = next
         if (!task.pending.length) throw Error('没有可执行的动作')
@@ -915,6 +952,7 @@ export class Session {
         }
         const cleanDone = scrubAxText(a.text, task)
         this.remember(task, cleanDone)
+        task.approvedFocus = undefined
         this.update('done', cleanDone)
         parent.throwIfAborted()
         this.controller = this.task = null
@@ -936,9 +974,12 @@ export class Session {
             ? this.host.focusToken?.()
             : task.focus
           : undefined
+      let reuseApproval = false
       const assertFocus = () => {
         if (task.flow?.hold) throw Error('指令未确认，已暂停操作')
-        checkFocus(this.host, focus)
+        // A focus change during revalidation revokes approval even if the app returns.
+        if (focusChanged(this.host, focus) || (reuseApproval && task.approvedFocus !== focus))
+          throw Error('无法确认目标窗口，已取消输入')
       }
       // A second model call runs alongside the human decision. It only
       // has veto power. Never release a stale approval after a takeover.
@@ -1021,11 +1062,12 @@ export class Session {
         (cfg.fastDecision && crossCheck && a[lowRiskClick]) ||
         (cfg.brain === 'single' && !crossCheck && !needsBatchKeyboardConsent)
       )
-      if (forceManual || (!shareApproval && !autoClick && !autoRun) || !sameApprovedFocus) task.approvedFocus = undefined
+      if (forceManual || (!shareApproval && !autoClick && !autoRun) || !sameApprovedFocus) this.#setApprovedFocus()
       const review = forceManual
         ? true
         : !autoRun && !autoClick && (shareApproval ? !sameApprovedFocus :
           startApproval || needsReview(a, cfg) || (crossCheck && cfg.desktop))
+      reuseApproval = shareApproval && !review && !autoRun
       const recheckTarget = axClick || (review && task.evidence && clicks.has(a.name) && this.host.recheck)
       if (task.turn && a.name !== 'wait') {
         if (!cfg.fastDecision || !isInput(a)) await task.turn.check(a)
@@ -1118,7 +1160,10 @@ export class Session {
       }
       assertFocus()
       if (axClick && !resolveAxBinding(a, task.axContext)) throw new StalePlan('ax')
-      if (startApproval && review) task.approvedFocus = focus
+      if (startApproval && review) {
+        this.#setApprovedFocus(focus)
+        signal.throwIfAborted()
+      }
       // A takeover can discard an unapproved plan. Count the batch only at its first dispatch.
       if (signature !== undefined) {
         task.repeatedBatch = task.previousBatch === signature
@@ -1216,7 +1261,7 @@ export class Session {
         // Clicking into an inactive window can legitimately change focus.
         // Confirm its contents before proposing any follow-up keystrokes.
         if (focusChanged(this.host, focus)) {
-          task.approvedFocus = undefined
+          this.#setApprovedFocus()
           if (a.name === 'click' && task.pending.some(isInput)) task.pending = []
         }
       }

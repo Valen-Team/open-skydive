@@ -66,6 +66,20 @@ function harness(t, overrides = {}) {
   return { state, control, driver }
 }
 
+test('Control observes focus loss without treating panel focus as a new target', (t) => {
+  const seen = []
+  const { control, state } = harness(t, { callbacks: { focus: (id) => seen.push(id) } })
+  state.panelFocused = true
+  state.foreground = null
+  control.observe()
+  assert.equal(control.target, 10)
+  state.panelFocused = false
+  control.observe()
+  state.foreground = 12
+  control.observe()
+  assert.deepEqual(seen, [null, 12])
+})
+
 test('Control closes the driver if constructor sampling fails or release throws on close', () => {
   let closed = 0
   assert.throws(

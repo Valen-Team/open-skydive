@@ -93,6 +93,8 @@ test('Win64 mouse coordinates use the Electron display conversion, including dur
 test('Windows checks ownership before restoring focus and rejects its own windows', async () => {
   const { env, driver, api } = fixture()
   const target = driver.foreground()
+  api.processName = (pid) => pid === env.pid ? 'notepad' : null
+  assert.equal(driver.focusName(target), 'notepad')
   env.active = 2n
   driver.activate(target)
   assert.equal(driver.foreground(), target)
@@ -100,6 +102,7 @@ test('Windows checks ownership before restoring focus and rejects its own window
   api.activate = () => false
   assert.throws(() => driver.activate(target), /取消输入/)
   env.pid++
+  assert.equal(driver.focusName(target), undefined)
   assert.throws(() => driver.activate(target), /取消输入/)
   env.pid = process.pid
   assert.equal(driver.foreground(), null)

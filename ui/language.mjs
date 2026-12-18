@@ -24,6 +24,7 @@ const translations = {
   '文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。':
     'Typed tasks run clicks, typing and routine shortcuts automatically. Send, Enter, drag, accessibility and flagged actions still require review.',
   允许连续输入: 'Allow typing',
+  已允许连续输入: 'Typing allowed',
   确认点击并允许输入: 'Confirm click and allow typing',
   确认发送消息: 'Review message',
   确认发送: 'Send message',

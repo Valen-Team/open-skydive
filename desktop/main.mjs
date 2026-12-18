@@ -515,6 +515,7 @@ async function planNativeDual(task, scene, native, signal, retried = false) {
 const host = {
   timing,
   focusToken,
+  focusName: (focus) => control?.driver.focusName?.(focus),
   async openAddress({ url, edge }, signal) {
     signal.throwIfAborted()
     try {
@@ -1231,6 +1232,7 @@ async function configure(options, notify = true) {
         region,
         overlay: mark,
         locate: host.locate,
+        focus: (id) => session.observeFocus(id),
         escape: () => {
           if (!selecting) {
             stopMic()
