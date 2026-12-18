@@ -162,3 +162,210 @@ test('scripts/install.sh resolves both latest.json and legacy sidecar releases a
     rmSync(tempInstall, { recursive: true, force: true })
   }
 })
+
+test('scripts/install.sh rejects unsafe manifest names/URLs and accepts trailing-slash tag redirects', { skip: process.platform === 'win32' }, async () => {
+  if (process.platform === 'darwin' && process.arch !== 'arm64') return
+  if (process.platform === 'linux' && process.arch !== 'x64') return
+
+  const script = join(root, 'scripts', 'install.sh')
+  const assetKey = process.platform === 'darwin' ? 'darwin-arm64-dmg' : 'linux-x64-tar'
+  const assetName050 = releaseAssetNames('0.5.0')[assetKey]
+  const assetName080 = releaseAssetNames('0.8.0')[assetKey]
+  const goodSha = hexSha(Buffer.from('verified-installer-bytes'))
+  let manifestPayload = null
+
+  const server = createServer((req, res) => {
+    const base = `http://127.0.0.1:${server.address().port}/releases`
+    if (req.url === '/releases/latest/download/latest.json') {
+      if (!manifestPayload) {
+        res.writeHead(404).end('not found')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(manifestPayload))
+      return
+    }
+    if (req.url === '/releases/latest') {
+      res.writeHead(302, { location: `${base}/tag/v0.5.0/` }).end()
+      return
+    }
+    if (req.url === '/releases/tag/v0.5.0/') {
+      res.writeHead(200).end('ok')
+      return
+    }
+    if (req.url === `/releases/download/v0.5.0/${assetName050}.sha256`) {
+      res.writeHead(200).end(`${goodSha}  ${assetName050}\n`)
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}/releases`
+  const tempInstall = mkdtempSync(join(tmpdir(), 'skydive-install-sh-sec-'))
+  try {
+    // Legacy redirect with trailing slash /tag/v0.5.0/ must succeed.
+    const { stdout: outTrailing } = await runFile(
+      '/bin/sh',
+      [script, '--dry-run', '--base-url', baseUrl, '--install-dir', tempInstall],
+      { encoding: 'utf8' },
+    )
+    assert.match(outTrailing, /version=0\.5\.0/)
+    assert.match(outTrailing, new RegExp(`asset=${assetName050.replaceAll('.', '\\.')}`))
+
+    const validUrl = `${baseUrl}/download/v0.8.0/${assetName080}`
+    const badManifestCases = [
+      { label: 'parent traversal name', name: '../evil.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'nested path name', name: 'a/b.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'backslash path name', name: 'a\\b.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'dotdot name', name: '..', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'untrusted HTTPS origin', name: assetName080, url: `https://untrusted.example/releases/download/v0.8.0/${assetName080}`, pattern: /Untrusted or invalid asset URL/ },
+      { label: 'prefix spoofing URL', name: assetName080, url: `${baseUrl}.attacker.com/download/v0.8.0/${assetName080}`, pattern: /Untrusted or invalid asset URL/ },
+      { label: 'URL dotdot escape', name: assetName080, url: `${baseUrl}/../other/download/v0.8.0/${assetName080}`, pattern: /Untrusted or invalid asset URL/ },
+      { label: 'non-loopback http URL', name: assetName080, url: `http://example.com/releases/download/v0.8.0/${assetName080}`, pattern: /Untrusted or invalid asset URL/ },
+      { label: 'file:// URL', name: assetName080, url: 'file:///etc/passwd', pattern: /Untrusted or invalid asset URL/ },
+    ]
+
+    for (const tc of badManifestCases) {
+      manifestPayload = {
+        version: '0.8.0',
+        tag: 'v0.8.0',
+        assets: {
+          [assetKey]: { name: tc.name, url: tc.url, sha256: goodSha },
+        },
+      }
+      await assert.rejects(
+        () => runFile('/bin/sh', [script, '--dry-run', '--base-url', baseUrl, '--install-dir', tempInstall], { encoding: 'utf8' }),
+        (err) => tc.pattern.test(err.stderr || err.message),
+        `Expected install.sh to reject ${tc.label}`,
+      )
+    }
+
+    // Non-loopback HTTP and file:// base URLs must also be rejected.
+    for (const badBase of ['http://example.com/releases', 'file:///tmp/releases']) {
+      await assert.rejects(
+        () => runFile('/bin/sh', [script, '--dry-run', '--base-url', badBase, '--install-dir', tempInstall], { encoding: 'utf8' }),
+        (err) => /Invalid or insecure release base URL/.test(err.stderr || err.message),
+        `Expected install.sh to reject base URL ${badBase}`,
+      )
+    }
+  } finally {
+    server.closeAllConnections?.()
+    server.close()
+    rmSync(tempInstall, { recursive: true, force: true })
+  }
+})
+
+test('scripts/install.ps1 resolves latest.json, handles trailing-slash tag redirects, and rejects unsafe manifest entries', { skip: process.platform !== 'win32' }, async () => {
+  const script = join(root, 'scripts', 'install.ps1')
+  const scriptText = readFileSync(script, 'utf8')
+  assert.match(scriptText, /\$req\.Timeout\s*=\s*\d+/, 'HttpWebRequest must configure an explicit Timeout')
+
+  const assetName080 = releaseAssetNames('0.8.0')['win32-x64-exe']
+  const assetName050 = releaseAssetNames('0.5.0')['win32-x64-exe']
+  const goodSha = hexSha(Buffer.from('verified-win-installer-bytes'))
+  let manifestPayload = null
+
+  const server = createServer((req, res) => {
+    const base = `http://127.0.0.1:${server.address().port}/releases`
+    if (req.url === '/releases/latest/download/latest.json') {
+      if (!manifestPayload) {
+        res.writeHead(404).end('not found')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(manifestPayload))
+      return
+    }
+    if (req.url === '/releases/latest') {
+      res.writeHead(302, { location: `${base}/tag/v0.5.0/` }).end()
+      return
+    }
+    if (req.url === '/releases/tag/v0.5.0/') {
+      res.writeHead(200).end()
+      return
+    }
+    if (req.url === `/releases/download/v0.5.0/${assetName050}.sha256`) {
+      res.writeHead(200).end(`${goodSha}  ${assetName050}\n`)
+      return
+    }
+    res.writeHead(404).end('not found')
+  })
+
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}/releases`
+  const runPs1 = (extraArgs = [], envOverrides = {}) =>
+    runFile(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...extraArgs],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, SKYDIVE_VERSION: '', SKYDIVE_GITHUB_MIRROR: '', SKYDIVE_RELEASE_BASE_URL: '', ...envOverrides },
+      },
+    )
+
+  try {
+    // Valid latest.json via SKYDIVE_RELEASE_BASE_URL env var.
+    const validUrl = `${baseUrl}/download/v0.8.0/${assetName080}`
+    manifestPayload = {
+      version: '0.8.0',
+      tag: 'v0.8.0',
+      assets: {
+        'win32-x64-exe': { name: assetName080, url: validUrl, sha256: goodSha },
+      },
+    }
+    const { stdout: outManifest } = await runPs1(['-DryRun'], { SKYDIVE_RELEASE_BASE_URL: baseUrl })
+    assert.match(outManifest, /version=0\.8\.0/)
+    assert.match(outManifest, new RegExp(`asset=${assetName080.replaceAll('.', '\\.')}`))
+    assert.match(outManifest, new RegExp(`sha256=${goodSha}`))
+
+    // Legacy redirect fallback with trailing slash (/tag/v0.5.0/).
+    manifestPayload = null
+    const { stdout: outFallback } = await runPs1(['-DryRun', '-BaseUrl', baseUrl])
+    assert.match(outFallback, /version=0\.5\.0/)
+    assert.match(outFallback, new RegExp(`asset=${assetName050.replaceAll('.', '\\.')}`))
+    assert.match(outFallback, new RegExp(`sha256=${goodSha}`))
+
+    // Negative manifest cases must all fail closed without falling back to /latest.
+    const badManifestCases = [
+      { label: 'parent traversal name', name: '../evil.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'nested path name', name: 'a/b.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'backslash path name', name: 'a\\b.exe', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'dotdot name', name: '..', url: validUrl, pattern: /Invalid asset name/ },
+      { label: 'untrusted HTTPS origin', name: assetName080, url: `https://untrusted.example/releases/download/v0.8.0/${assetName080}`, pattern: /Untrusted asset URL/ },
+      { label: 'prefix spoofing URL', name: assetName080, url: `${baseUrl}.attacker.com/download/v0.8.0/${assetName080}`, pattern: /Untrusted asset URL/ },
+      { label: 'URL dotdot escape', name: assetName080, url: `${baseUrl}/../other/download/v0.8.0/${assetName080}`, pattern: /Untrusted asset URL/ },
+      { label: 'non-loopback http URL', name: assetName080, url: `http://example.com/releases/download/v0.8.0/${assetName080}`, pattern: /must use HTTPS/ },
+      { label: 'file:// URL', name: assetName080, url: 'file:///C:/Windows/win.ini', pattern: /must use HTTPS/ },
+    ]
+
+    for (const tc of badManifestCases) {
+      manifestPayload = {
+        version: '0.8.0',
+        tag: 'v0.8.0',
+        assets: {
+          'win32-x64-exe': { name: tc.name, url: tc.url, sha256: goodSha },
+        },
+      }
+      await assert.rejects(
+        () => runPs1(['-DryRun', '-BaseUrl', baseUrl]),
+        (err) => tc.pattern.test(err.stderr || err.message),
+        `Expected install.ps1 to reject ${tc.label}`,
+      )
+    }
+
+    // Non-loopback HTTP and file:// base URLs must also be rejected.
+    for (const badBase of ['http://example.com/releases', 'file:///C:/releases']) {
+      await assert.rejects(
+        () => runPs1(['-DryRun', '-BaseUrl', badBase]),
+        (err) => /must use HTTPS/.test(err.stderr || err.message),
+        `Expected install.ps1 to reject base URL ${badBase}`,
+      )
+    }
+  } finally {
+    server.closeAllConnections?.()
+    server.close()
+  }
+})

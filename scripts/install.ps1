@@ -22,7 +22,57 @@ function Install-OpenSkydive {
     return ($Mirror.TrimEnd('/') + '/' + $Url)
   }
 
+  function Test-LoopbackHost([System.Uri]$Uri) {
+    $hostLower = $Uri.Host.ToLowerInvariant()
+    return (
+      $hostLower -eq '127.0.0.1' -or
+      $hostLower -eq 'localhost' -or
+      $hostLower -eq '::1' -or
+      $hostLower -eq '[::1]' -or
+      $hostLower -eq '[0000:0000:0000:0000:0000:0000:0000:0001]'
+    )
+  }
+
+  function Assert-ValidReleaseUrl([string]$Url, [bool]$AllowLoopbackHttp) {
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+      throw 'Invalid release URL: value is empty.'
+    }
+    $parsed = $null
+    if (-not [System.Uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$parsed)) {
+      throw "Invalid release URL '$Url'."
+    }
+    if (-not [string]::IsNullOrEmpty($parsed.UserInfo)) {
+      throw "Release URL must not contain credentials: '$Url'."
+    }
+    $isHttps = $parsed.Scheme -eq 'https'
+    $isLoopbackHttp = $AllowLoopbackHttp -and $parsed.Scheme -eq 'http' -and (Test-LoopbackHost $parsed)
+    if (-not ($isHttps -or $isLoopbackHttp)) {
+      throw "Release URL must use HTTPS: '$Url'."
+    }
+    return $parsed
+  }
+
+  function Assert-ValidAssetName([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name) -or $Name -eq '.' -or $Name -eq '..' -or $Name.Contains('..') -or $Name -notmatch '^[A-Za-z0-9._-]+$') {
+      throw "Invalid asset name '$Name' in release manifest."
+    }
+  }
+
+  function Assert-ValidAssetUrl([string]$Url, [string]$BasePrefix, [bool]$AllowLoopbackHttp) {
+    $parsed = Assert-ValidReleaseUrl -Url $Url -AllowLoopbackHttp $AllowLoopbackHttp
+    if (-not $parsed.AbsoluteUri.StartsWith($BasePrefix, [System.StringComparison]::Ordinal)) {
+      throw "Untrusted asset URL '$Url' (expected prefix '$BasePrefix')."
+    }
+    if ($parsed.AbsolutePath -match '(?i)(^|/)(\.|%2e)(\.|%2e)(/|$)') {
+      throw "Untrusted asset URL '$Url' (path traversal segment)."
+    }
+    return $parsed.AbsoluteUri
+  }
+
   $BaseUrl = $BaseUrl.TrimEnd('/')
+  $BaseUri = Assert-ValidReleaseUrl -Url $BaseUrl -AllowLoopbackHttp $true
+  $AllowLoopbackHttp = ($BaseUri.Scheme -eq 'http' -and (Test-LoopbackHost $BaseUri))
+  $BasePrefix = $BaseUri.AbsoluteUri.TrimEnd('/') + '/'
   $AssetName = $null
   $AssetUrl = $null
   $ExpectedSha = $null
@@ -32,29 +82,50 @@ function Install-OpenSkydive {
       throw "Invalid version '$Version' (expected X.Y.Z)."
     }
   } else {
+    $manifestRaw = $null
     try {
       $manifestRaw = Invoke-RestMethod -Uri (ConvertTo-MirrorUrl "$BaseUrl/latest/download/latest.json") -UseBasicParsing -TimeoutSec 20
-      $winAsset = $manifestRaw.assets.'win32-x64-exe'
-      if ($manifestRaw.version -match '^\d+\.\d+\.\d+$' -and $winAsset -and $winAsset.name -and $winAsset.url -and $winAsset.sha256 -match '^[0-9a-fA-F]{64}$') {
-        $Version = $manifestRaw.version
-        $AssetName = [string]$winAsset.name
-        $AssetUrl = [string]$winAsset.url
-        $ExpectedSha = ([string]$winAsset.sha256).ToLowerInvariant()
+    } catch {
+      $manifestRaw = $null
+    }
+    if ($null -ne $manifestRaw) {
+      $winAsset = $null
+      if ($manifestRaw.PSObject.Properties['assets'] -and $null -ne $manifestRaw.assets -and $manifestRaw.assets.PSObject.Properties['win32-x64-exe']) {
+        $winAsset = $manifestRaw.assets.'win32-x64-exe'
       }
-    } catch {}
+      if ($null -ne $winAsset) {
+        if ([string]$manifestRaw.version -notmatch '^\d+\.\d+\.\d+$') {
+          throw "Invalid version '$($manifestRaw.version)' in release manifest."
+        }
+        $candidateName = [string]$winAsset.name
+        $candidateUrl = [string]$winAsset.url
+        $candidateSha = [string]$winAsset.sha256
+        Assert-ValidAssetName $candidateName
+        $candidateUrl = Assert-ValidAssetUrl -Url $candidateUrl -BasePrefix $BasePrefix -AllowLoopbackHttp $AllowLoopbackHttp
+        if ($candidateSha -notmatch '^[0-9a-fA-F]{64}$') {
+          throw 'Invalid SHA-256 digest in release manifest.'
+        }
+        $Version = [string]$manifestRaw.version
+        $AssetName = $candidateName
+        $AssetUrl = $candidateUrl
+        $ExpectedSha = $candidateSha.ToLowerInvariant()
+      }
+    }
   }
 
   if ([string]::IsNullOrWhiteSpace($Version)) {
     $req = [System.Net.HttpWebRequest]::Create((ConvertTo-MirrorUrl "$BaseUrl/latest"))
     $req.Method = 'HEAD'
     $req.AllowAutoRedirect = $true
+    $req.Timeout = 20000
+    $req.ReadWriteTimeout = 20000
     $resp = $req.GetResponse()
     try {
       $finalUri = $resp.ResponseUri.AbsoluteUri
     } finally {
       $resp.Close()
     }
-    if ($finalUri -match '/tag/v(\d+\.\d+\.\d+)$') {
+    if ($finalUri -match '/tag/v(\d+\.\d+\.\d+)/?$') {
       $Version = $Matches[1]
     } else {
       throw "Could not determine the latest Open Skydive release from $BaseUrl/latest."
@@ -65,6 +136,9 @@ function Install-OpenSkydive {
     $AssetName = "Open-Skydive-$Version-windows-x64.exe"
     $AssetUrl = "$BaseUrl/download/v$Version/$AssetName"
   }
+
+  Assert-ValidAssetName $AssetName
+  $AssetUrl = Assert-ValidAssetUrl -Url $AssetUrl -BasePrefix $BasePrefix -AllowLoopbackHttp $AllowLoopbackHttp
 
   if ([string]::IsNullOrWhiteSpace($ExpectedSha)) {
     $sumUrl = ConvertTo-MirrorUrl "$AssetUrl.sha256"

@@ -84,6 +84,69 @@ valid_sha256() {
   printf '%s' "$1" | grep -Eq '^[0-9a-fA-F]{64}$'
 }
 
+valid_asset_name() {
+  name="$1"
+  [ -n "$name" ] || return 1
+  case "$name" in
+    .|..|*..*|*/*|*\\*) return 1 ;;
+  esac
+  [ "$(printf '%s\n' "$name" | wc -l)" -eq 1 ] || return 1
+  printf '%s\n' "$name" | LC_ALL=C grep -Eq '^[A-Za-z0-9._-]+$'
+}
+
+is_loopback_http_url() {
+  [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ] || return 1
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/.*)?$'
+}
+
+valid_release_url() {
+  url="$1"
+  allow_loopback="$2"
+  [ -n "$url" ] || return 1
+  [ "$(printf '%s\n' "$url" | wc -l)" -eq 1 ] || return 1
+  case "$url" in
+    *[[:space:]]*|*\\*) return 1 ;;
+  esac
+  authority="${url#*://}"
+  authority="${authority%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority%%\#*}"
+  case "$authority" in
+    ""|*@*) return 1 ;;
+  esac
+  case "$url" in
+    https://*) return 0 ;;
+    http://*)
+      [ "$allow_loopback" -eq 1 ] && is_loopback_http_url "$url"
+      return $?
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+valid_asset_url() {
+  url="$1"
+  valid_release_url "$url" "$ALLOW_LOOPBACK_HTTP" || return 1
+  case "$url" in
+    "${BASE_URL}/"*)
+      rel="${url#"${BASE_URL}/"}"
+      [ -n "$rel" ] || return 1
+      rel_path="${rel%%\?*}"
+      rel_path="${rel_path%%\#*}"
+      case "/$rel_path/" in
+        */../*) return 1 ;;
+      esac
+      if printf '%s\n' "$rel_path" | LC_ALL=C grep -Eiq '(^|/)(\.|%2e)(\.|%2e)(/|$)'; then
+        return 1
+      fi
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 apply_mirror() {
   url="$1"
   if [ -n "$MIRROR" ]; then
@@ -109,7 +172,17 @@ compute_sha256() {
 }
 
 need_cmd curl
-BASE_URL="${BASE_URL%/}"
+while [ "${BASE_URL%/}" != "$BASE_URL" ]; do
+  BASE_URL="${BASE_URL%/}"
+done
+if ! valid_release_url "$BASE_URL" 1; then
+  echo "Invalid or insecure release base URL: $BASE_URL (must use https:// or local loopback http://)" >&2
+  exit 1
+fi
+ALLOW_LOOPBACK_HTTP=0
+if is_loopback_http_url "$BASE_URL"; then
+  ALLOW_LOOPBACK_HTTP=1
+fi
 OS="$(uname -s)"
 ARCH="$(uname -m)"
 
@@ -167,17 +240,29 @@ parse_latest_json() {
   flat="$(tr -d '\r\n' < "$json_file")"
   ver="$(printf '%s' "$flat" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p')"
   block="$(printf '%s' "$flat" | sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p")"
+  if [ -z "$block" ]; then
+    return 1
+  fi
   name="$(printf '%s' "$block" | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   url="$(printf '%s' "$block" | sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   sha="$(printf '%s' "$block" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)".*/\1/p')"
-  if valid_version "$ver" && [ -n "$name" ] && [ -n "$url" ] && valid_sha256 "$sha"; then
-    VERSION="$ver"
-    ASSET_NAME="$name"
-    ASSET_URL="$url"
-    EXPECTED_SHA="$(printf '%s' "$sha" | tr 'A-F' 'a-f')"
-    return 0
+  if ! valid_asset_name "$name"; then
+    echo "Invalid asset name in release manifest: $name" >&2
+    exit 1
   fi
-  return 1
+  if ! valid_asset_url "$url"; then
+    echo "Untrusted or invalid asset URL in release manifest: $url" >&2
+    exit 1
+  fi
+  if ! valid_version "$ver" || ! valid_sha256 "$sha"; then
+    echo "Invalid version or SHA-256 in release manifest" >&2
+    exit 1
+  fi
+  VERSION="$ver"
+  ASSET_NAME="$name"
+  ASSET_URL="$url"
+  EXPECTED_SHA="$(printf '%s' "$sha" | tr 'A-F' 'a-f')"
+  return 0
 }
 
 if [ -n "$VERSION" ]; then
@@ -191,6 +276,7 @@ fi
 
 if [ -z "$VERSION" ]; then
   effective="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$(apply_mirror "$BASE_URL/latest")")"
+  effective="${effective%/}"
   VERSION="$(printf '%s' "$effective" | sed -n 's#.*/tag/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p')"
   valid_version "$VERSION" || {
     echo "Could not determine the latest Open Skydive release from $BASE_URL/latest" >&2
@@ -205,6 +291,15 @@ if [ -z "$ASSET_NAME" ]; then
     linux-x64-tar) ASSET_NAME="open-skydive-linux-x64.tar.gz" ;;
   esac
   ASSET_URL="$BASE_URL/download/v${VERSION}/${ASSET_NAME}"
+fi
+
+if ! valid_asset_name "$ASSET_NAME"; then
+  echo "Invalid asset name: $ASSET_NAME" >&2
+  exit 1
+fi
+if ! valid_asset_url "$ASSET_URL"; then
+  echo "Untrusted or invalid asset URL: $ASSET_URL" >&2
+  exit 1
 fi
 
 if [ -z "$EXPECTED_SHA" ]; then
