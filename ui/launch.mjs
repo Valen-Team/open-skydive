@@ -90,6 +90,10 @@ export function createLaunch({ call, connected, settings, practice }) {
         : t('请选择视觉模型')
     const endpoint = ['primary', 'alternate'].includes(slot) ? caps.endpoint : model?.endpoint
     const recipient = slot && slot !== 'deepseek' ? endpoint : 'DeepSeek'
+    const canGuide = needsKey || ready
+    $('launchGuideRow').hidden = !canGuide
+    if (!canGuide) $('launchGuide').checked = false
+    const guideEnabled = canGuide && $('launchGuide').checked
     const canAx =
       !!caps?.axTree?.supported &&
       brain === 'single' &&
@@ -97,13 +101,26 @@ export function createLaunch({ call, connected, settings, practice }) {
     $('launchAxRow').hidden = !canAx
     if (!canAx) $('launchAx').checked = false
     const axEnabled = canAx && $('launchAx').checked
-    const canAutoOrdinary = brain === 'single' && (needsKey || ready)
+    const canAutoOrdinary = !guideEnabled && brain === 'single' && (needsKey || ready)
     $('launchAutoOrdinaryRow').hidden = !canAutoOrdinary
     if (!canAutoOrdinary) $('launchAutoOrdinary').checked = false
     const autoOrdinaryEnabled = canAutoOrdinary && $('launchAutoOrdinary').checked
     $('launchDisclosure').hidden = !ready && !needsKey
     const modelLabel = ready ? (slot === 'deepseek' ? 'DeepSeek' : model?.model || recipient) : 'DeepSeek'
-    if (axEnabled) {
+    if (guideEnabled) {
+      $('launchDisclosure').textContent = en
+        ? `Audio stays local. ${recipient} receives ${axEnabled ? 'commands, recent actions and main screen images' : 'partial transcripts, commands, recent actions and main screen images'}. API fees may apply. Open Skydive will only draw annotations on screen without clicking or typing. Press Esc twice to exit.`
+        : `语音在本机识别。${recipient} 接收${axEnabled ? '指令、近期操作和主屏截图' : '转写片段、指令、近期操作和主屏截图'}，可能计费。Open Skydive 只会在屏幕上绘制标注，不会点击或输入。双按 Esc 退出。`
+      if (axEnabled) {
+        $('launchDisclosure').textContent +=
+          ' ' +
+          axDisclosure(caps, {
+            modelName: modelLabel,
+            endpoint: recipient,
+            area: en ? 'the main screen' : '整个主屏',
+          })
+      }
+    } else if (axEnabled) {
       $('launchDisclosure').textContent =
         (en
           ? `Audio stays local. ${recipient} receives commands, recent actions and main screen images. API fees may apply. Press Esc twice to exit. `
@@ -124,13 +141,16 @@ export function createLaunch({ call, connected, settings, practice }) {
           : '核对后确认点击。'
       $('launchDisclosure').textContent += ' ' + t(reviewNote)
     }
-    if (axEnabled && autoOrdinaryEnabled) {
+    if (!guideEnabled && axEnabled && autoOrdinaryEnabled) {
       $('launchDisclosure').textContent +=
         ' ' + t('文字指令的点击、输入和常规快捷键将自动执行；发送、Enter、拖拽、无障碍控件和高风险操作仍需确认。')
     }
     if (endpoint?.startsWith('http:')) $('launchDisclosure').textContent += ' ' + t('当前连接使用明文 HTTP。')
-    $('launchPrelocateRow').hidden = axEnabled || (!needsKey && !(ready && slot === 'deepseek'))
-    if (axEnabled) $('launchPrelocate').checked = false
+    $('launchStartLabel').textContent = t(
+      guideEnabled ? '允许截图并仅绘制标注（不点击或输入）' : '允许截图并开启桌面控制',
+    )
+    $('launchPrelocateRow').hidden = guideEnabled || axEnabled || (!needsKey && !(ready && slot === 'deepseek'))
+    if (guideEnabled || axEnabled) $('launchPrelocate').checked = false
     const hasKey = !!$('launchKey').value.trim()
     $('launchStart').disabled = busy || (!ready && !(needsKey && hasKey))
     $('launchTest').disabled = busy || !hasKey
@@ -142,6 +162,7 @@ export function createLaunch({ call, connected, settings, practice }) {
       'launchUnlock',
       'brainSingle',
       'brainDual',
+      'launchGuide',
       'launchPrelocate',
       'launchAx',
       'launchAutoOrdinary',
@@ -173,7 +194,11 @@ export function createLaunch({ call, connected, settings, practice }) {
     $('launchSettings').hidden = $('launch').hidden = !visible
     $('home').hidden = visible
     $('launchKey').value = ''
-    $('launchPersist').checked = $('launchPrelocate').checked = $('launchAx').checked = false
+    $('launchPersist').checked =
+      $('launchGuide').checked =
+      $('launchPrelocate').checked =
+      $('launchAx').checked =
+        false
     $('launchAutoOrdinary').checked = preferredAutoOrdinary()
     $('launchError').hidden = true
     resetTest()
@@ -183,9 +208,11 @@ export function createLaunch({ call, connected, settings, practice }) {
   async function begin(unlock) {
     if (busy) return
     busy = true
-    const prelocate = $('launchPrelocate').checked
+    const guide = !$('launchGuideRow').hidden && $('launchGuide').checked
+    const prelocate = !guide && !$('launchPrelocateRow').hidden && $('launchPrelocate').checked
     const axTree = !$('launchAxRow').hidden && $('launchAx').checked
-    const autoOrdinary = !$('launchAutoOrdinaryRow').hidden && $('launchAutoOrdinary').checked
+    const saveAutoOrdinary = !guide && !$('launchAutoOrdinaryRow').hidden
+    const autoOrdinary = saveAutoOrdinary && $('launchAutoOrdinary').checked
     $('launchError').hidden = true
     update()
     try {
@@ -198,6 +225,7 @@ export function createLaunch({ call, connected, settings, practice }) {
               persist: $('launchPersist').checked,
             })
         $('launchKey').value = ''
+        $('launchGuide').checked = false
         $('launchAx').checked = false
         $('launchAutoOrdinary').checked = false
         connected(next)
@@ -213,18 +241,18 @@ export function createLaunch({ call, connected, settings, practice }) {
         brain,
         region: null,
         speed: 'fast',
+        guide,
         axTree,
         incremental: !axTree,
         continuous: !axTree,
-        prelocate: !axTree && modelSlot === 'deepseek' && prelocate,
+        prelocate: !guide && !axTree && modelSlot === 'deepseek' && prelocate,
         quick: true,
         fastClicks: false,
-        taskReview: preferredTaskReview(),
+        taskReview: !guide && preferredTaskReview(),
         autoOrdinary,
         countdown: false,
       })
-      if (!$('launchAutoOrdinaryRow').hidden)
-        localStorage.setItem('autoOrdinary', autoOrdinary ? 'on' : 'off')
+      if (saveAutoOrdinary) localStorage.setItem('autoOrdinary', autoOrdinary ? 'on' : 'off')
     } catch (e) {
       $('launchError').textContent = connectionMessage(e.message)
       $('launchError').hidden = false
@@ -233,6 +261,7 @@ export function createLaunch({ call, connected, settings, practice }) {
       update()
     }
   }
+  $('launchGuide').onchange = () => update()
   $('launchAx').onchange = () => update()
   $('launchAutoOrdinary').onchange = () => update()
   $('launchKey').oninput = () => {
@@ -278,7 +307,7 @@ export function createLaunch({ call, connected, settings, practice }) {
   }
   function openSettings(slot, provider) {
     $('launchKey').value = ''
-    $('launchPrelocate').checked = $('launchAx').checked = false
+    $('launchGuide').checked = $('launchPrelocate').checked = $('launchAx').checked = false
     resetTest()
     update()
     settings(slot, brain, provider)
@@ -290,7 +319,7 @@ export function createLaunch({ call, connected, settings, practice }) {
   return {
     show,
     refresh(next, voiceState) {
-      if (caps !== next) $('launchPrelocate').checked = $('launchAx').checked = false
+      if (caps !== next) $('launchGuide').checked = $('launchPrelocate').checked = $('launchAx').checked = false
       caps = next
       update(voiceState)
     },

@@ -75,12 +75,13 @@
         <button id="launchVoice">下载语音包</button>
         <span id="launchVoiceState" role="status"></span>
       </div>
+      <label id="launchGuideRow" class="launchCheck"><input type="checkbox" id="launchGuide" autocomplete="off">只标注，不操作</label>
       <label id="launchPrelocateRow" class="launchCheck"><input type="checkbox" id="launchPrelocate" autocomplete="off">开麦时先发一张主屏截图给 DeepSeek，提前定位控件</label>
       <label id="launchAxRow" class="launchCheck" hidden><input type="checkbox" id="launchAx" autocomplete="off">同时共享当前窗口可见控件信息（辅助功能）</label>
       <label id="launchAutoOrdinaryRow" class="launchCheck" hidden><input type="checkbox" id="launchAutoOrdinary" autocomplete="off">自动执行常规操作（仅发送与高风险前确认）</label>
       <p id="launchDisclosure"></p>
       <p id="launchError" role="alert" hidden></p>
-      <button id="launchStart" class="solid" aria-describedby="launchDisclosure"><i data-icon="display"></i>允许截图并开启桌面控制</button>
+      <button id="launchStart" class="solid" aria-describedby="launchDisclosure"><i data-icon="display"></i><span id="launchStartLabel">允许截图并开启桌面控制</span></button>
     </div>
   </section>
   <section class="studio practice">
