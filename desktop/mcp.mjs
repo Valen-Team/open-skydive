@@ -376,6 +376,14 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function isValidRequestId(value) {
+  return typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function requestKey(id) {
+  return `${typeof id}:${id}`
+}
+
 function validateOcrLang(lang) {
   if (typeof lang !== 'string' || !OCR_LANG_PATTERN.test(lang)) throw Error('Invalid OCR language')
   return lang
@@ -396,11 +404,43 @@ export function createMcpServer({
   valen = { ask: askValen, locate: locateWithValen },
 } = {}) {
   let pending = new AbortController()
+  const activeRequests = new Map()
 
   function abortPending(reason) {
     const previous = pending
     pending = new AbortController()
     previous.abort(reason)
+  }
+
+  function registerRequest(id) {
+    const key = requestKey(id)
+    const entry = { key, controller: new AbortController(), cancelled: false }
+    let set = activeRequests.get(key)
+    if (!set) {
+      set = new Set()
+      activeRequests.set(key, set)
+    }
+    set.add(entry)
+    return entry
+  }
+
+  function unregisterRequest(entry) {
+    const set = activeRequests.get(entry.key)
+    if (!set) return
+    set.delete(entry)
+    if (!set.size) activeRequests.delete(entry.key)
+  }
+
+  function cancelRequest(requestId, reason) {
+    if (!isValidRequestId(requestId)) return
+    const set = activeRequests.get(requestKey(requestId))
+    if (!set) return
+    const detail = typeof reason === 'string' && reason.trim() ? reason.trim() : 'Cancelled by client'
+    const err = Error(detail)
+    for (const entry of set) {
+      entry.cancelled = true
+      entry.controller.abort(err)
+    }
   }
 
   function valenConfig(model) {
@@ -742,14 +782,34 @@ export function createMcpServer({
     throw Error(`Unknown tool: ${name}`)
   }
 
-  async function handleMessage(msg, signal) {
-    if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
-      return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Invalid JSON-RPC request' } }
+  async function executeMessage(msg, signal, entry) {
+    if (entry?.cancelled) return null
+    if (!isPlainObject(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+      const replyId = isPlainObject(msg) && Object.hasOwn(msg, 'id') && isValidRequestId(msg.id) ? msg.id : null
+      return { jsonrpc: '2.0', id: replyId, error: { code: -32600, message: 'Invalid JSON-RPC request' } }
+    }
+    const hasId = Object.hasOwn(msg, 'id') && msg.id !== undefined
+    if (hasId && !isValidRequestId(msg.id)) {
+      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid JSON-RPC request id' } }
     }
     const { id, method, params } = msg
-    if (id === undefined) return null
+    if (!hasId) {
+      if (method === 'notifications/cancelled' && isPlainObject(params)) {
+        cancelRequest(params.requestId, params.reason)
+      }
+      return null
+    }
+    const ownedEntry = !entry
+    const tracked = entry || registerRequest(id)
+    const requestSignal = signal
+      ? AbortSignal.any([signal, tracked.controller.signal])
+      : tracked.controller.signal
     try {
+      if (tracked.cancelled) return null
       if (method === 'initialize') {
+        if (params !== undefined && !isPlainObject(params)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object' } }
+        }
         return {
           jsonrpc: '2.0',
           id,
@@ -760,19 +820,34 @@ export function createMcpServer({
           },
         }
       }
-      if (method === 'ping') return { jsonrpc: '2.0', id, result: {} }
-      if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: TOOLS } }
-      if (method === 'tools/call') {
-        if (!TOOL_NAMES.has(params?.name)) {
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${params?.name}` } }
+      if (method === 'ping') {
+        if (params !== undefined && !isPlainObject(params)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object' } }
         }
-        if (params.arguments !== undefined && (typeof params.arguments !== 'object' || params.arguments === null || Array.isArray(params.arguments))) {
+        return { jsonrpc: '2.0', id, result: {} }
+      }
+      if (method === 'tools/list') {
+        if (params !== undefined && !isPlainObject(params)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object' } }
+        }
+        return { jsonrpc: '2.0', id, result: { tools: TOOLS } }
+      }
+      if (method === 'tools/call') {
+        if (!isPlainObject(params)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: 'params must be an object' } }
+        }
+        if (typeof params.name !== 'string' || !TOOL_NAMES.has(params.name)) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${String(params.name)}` } }
+        }
+        if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
           return { jsonrpc: '2.0', id, error: { code: -32602, message: 'arguments must be an object' } }
         }
         try {
-          const result = await runTool(params.name, params.arguments || {}, signal)
+          const result = await runTool(params.name, params.arguments || {}, requestSignal)
+          if (tracked.cancelled) return null
           return { jsonrpc: '2.0', id, result }
         } catch (err) {
+          if (tracked.cancelled) return null
           return {
             jsonrpc: '2.0',
             id,
@@ -782,8 +857,15 @@ export function createMcpServer({
       }
       return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } }
     } catch (err) {
+      if (tracked.cancelled) return null
       return { jsonrpc: '2.0', id, error: { code: -32603, message: err?.message || 'Internal error' } }
+    } finally {
+      if (ownedEntry) unregisterRequest(tracked)
     }
+  }
+
+  async function handleMessage(msg, signal) {
+    return executeMessage(msg, signal)
   }
 
   function startStdio(input = process.stdin, output = process.stdout) {
@@ -851,18 +933,30 @@ export function createMcpServer({
         emit({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
         return
       }
-      // Keep ping and emergency stop responsive even if a network tool call is in flight.
-      const immediate =
-        parsed?.method === 'ping' ||
-        (parsed?.method === 'tools/call' && parsed?.params?.name === 'skydive_stop')
+      const isValidEnvelope = isPlainObject(parsed) && parsed.jsonrpc === '2.0' && typeof parsed.method === 'string'
+      const hasId = isValidEnvelope && Object.hasOwn(parsed, 'id') && parsed.id !== undefined
+      const isCancel = isValidEnvelope && !hasId && parsed.method === 'notifications/cancelled'
+      const isStop =
+        isValidEnvelope &&
+        hasId &&
+        isValidRequestId(parsed.id) &&
+        parsed.method === 'tools/call' &&
+        isPlainObject(parsed.params) &&
+        parsed.params.name === 'skydive_stop'
+      // Keep ping, cancellation notifications, and emergency stop responsive even if a network tool call is in flight.
+      const immediate = isCancel || isStop || (isValidEnvelope && parsed.method === 'ping')
+      const entry = hasId && isValidRequestId(parsed.id) ? registerRequest(parsed.id) : null
       // Bind queued calls to their original stop signal before they start.
       const signal = pending.signal
       active++
       const run = async () => {
         try {
-          const reply = await handleMessage(parsed, immediate ? stdioAbort.signal : signal)
-          if (reply) emit(reply)
+          if (entry?.cancelled) return
+          const baseSignal = immediate ? stdioAbort.signal : AbortSignal.any([stdioAbort.signal, signal])
+          const reply = await executeMessage(parsed, baseSignal, entry)
+          if (reply && !entry?.cancelled) emit(reply)
         } finally {
+          if (entry) unregisterRequest(entry)
           active--
           maybeCleanup()
         }
@@ -870,7 +964,7 @@ export function createMcpServer({
       if (immediate) {
         const response = run().catch(() => {})
         // A valid stop starts a fresh queue, independent of slow cancelled providers.
-        if (signal.aborted) queue = response
+        if (isStop && signal.aborted) queue = response
       } else {
         queue = queue.then(run).catch(() => {})
       }

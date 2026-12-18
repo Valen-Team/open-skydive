@@ -679,3 +679,488 @@ test('skydive_verify advertises and forwards 2000 Unicode characters per field w
   assert.equal(properties.expected.maxLength, 2000)
   assert.equal(properties.context.maxLength, 2000)
 })
+
+function openStdioHarness(server) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const messages = []
+  const waiters = new Map()
+  let buf = ''
+  output.on('data', (chunk) => {
+    buf += chunk.toString('utf8')
+    const parts = buf.split('\n')
+    buf = parts.pop()
+    for (const line of parts) {
+      if (!line.trim()) continue
+      const msg = JSON.parse(line)
+      messages.push(msg)
+      const key = `${typeof msg.id}:${msg.id}`
+      const waiter = waiters.get(key)
+      if (waiter) {
+        waiters.delete(key)
+        waiter.resolve(msg)
+      }
+    }
+  })
+  const rl = server.startStdio(input, output)
+  const write = (msg) => {
+    input.write(JSON.stringify(msg) + '\n')
+  }
+  const request = (msg) => {
+    const p = Promise.withResolvers()
+    waiters.set(`${typeof msg.id}:${msg.id}`, p)
+    write(msg)
+    return p.promise
+  }
+  return { input, output, rl, messages, write, request }
+}
+
+test('MCP rejects invalid JSON-RPC request ids with -32600 and id: null while allowing valid ids and notifications', async () => {
+  let called = 0
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => {
+      called++
+      return SAMPLE_IMG
+    },
+  })
+
+  for (const badId of [null, true, false, [], {}, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const pingReply = await server.handleMessage({ jsonrpc: '2.0', id: badId, method: 'ping' })
+    assert.equal(pingReply.id, null)
+    assert.equal(pingReply.error.code, -32600)
+
+    const toolReply = await server.handleMessage({
+      jsonrpc: '2.0',
+      id: badId,
+      method: 'tools/call',
+      params: { name: 'skydive_observe', arguments: {} },
+    })
+    assert.equal(toolReply.id, null)
+    assert.equal(toolReply.error.code, -32600)
+  }
+
+  // Invalid envelopes must never echo non-primitive ids.
+  for (const invalidEnvelope of [
+    null,
+    [],
+    'not-an-object',
+    { jsonrpc: '1.0', id: { nested: true }, method: 'ping' },
+    { jsonrpc: '2.0', id: [1], method: 123 },
+    { jsonrpc: '1.0', id: null, method: 'ping' },
+  ]) {
+    const reply = await server.handleMessage(invalidEnvelope)
+    assert.equal(reply.id, null)
+    assert.equal(reply.error.code, -32600)
+  }
+
+  // Valid envelope with wrong jsonrpc version still echoes a valid request id.
+  const wrongVersion = await server.handleMessage({ jsonrpc: '1.0', id: 'req-1', method: 'ping' })
+  assert.equal(wrongVersion.id, 'req-1')
+  assert.equal(wrongVersion.error.code, -32600)
+
+  // Valid ids (including 0 and empty string) succeed.
+  for (const validId of [0, '', 'req-1', 42]) {
+    const reply = await server.handleMessage({ jsonrpc: '2.0', id: validId, method: 'ping' })
+    assert.deepEqual(reply, { jsonrpc: '2.0', id: validId, result: {} })
+  }
+
+  // Notifications have omitted id or id: undefined and return null.
+  assert.equal(await server.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
+  assert.equal(await server.handleMessage({ jsonrpc: '2.0', id: undefined, method: 'notifications/initialized' }), null)
+  assert.equal(called, 0)
+})
+
+test('MCP uniformly rejects non-object params with -32602 for requests and ignores invalid notification params', async () => {
+  let called = 0
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => {
+      called++
+      return SAMPLE_IMG
+    },
+  })
+
+  for (const method of ['initialize', 'ping', 'tools/list', 'tools/call']) {
+    for (const badParams of [null, [], 'x', 123, true]) {
+      const reply = await server.handleMessage({ jsonrpc: '2.0', id: 1, method, params: badParams })
+      assert.equal(reply.id, 1)
+      assert.equal(reply.error.code, -32602)
+      assert.match(reply.error.message, /params must be an object/)
+    }
+  }
+
+  // tools/call also requires params object when omitted.
+  const missingToolParams = await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call' })
+  assert.equal(missingToolParams.id, 2)
+  assert.equal(missingToolParams.error.code, -32602)
+
+  // initialize, ping, and tools/list still allow omitted params or empty object params.
+  for (const method of ['initialize', 'ping', 'tools/list']) {
+    const omitted = await server.handleMessage({ jsonrpc: '2.0', id: 3, method })
+    assert.equal(omitted.error, undefined)
+    const emptyObj = await server.handleMessage({ jsonrpc: '2.0', id: 4, method, params: {} })
+    assert.equal(emptyObj.error, undefined)
+  }
+
+  // Invalid notification params are ignored without crashing.
+  for (const badParams of [
+    undefined,
+    null,
+    [],
+    'x',
+    123,
+    true,
+    {},
+    { requestId: null },
+    { requestId: true },
+    { requestId: [] },
+    { requestId: {} },
+    { requestId: Number.NaN },
+    { requestId: Number.POSITIVE_INFINITY },
+    { requestId: 'unknown-id' },
+  ]) {
+    assert.equal(
+      await server.handleMessage({ jsonrpc: '2.0', method: 'notifications/cancelled', params: badParams }),
+      null,
+    )
+  }
+  assert.equal(await server.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized', params: null }), null)
+  assert.equal(await server.handleMessage({ jsonrpc: '2.0', method: 'notifications/initialized', params: [] }), null)
+  assert.equal(called, 0)
+})
+
+test('notifications/cancelled aborts an in-flight tool call immediately and suppresses late responses and annotations', { timeout: 3000 }, async () => {
+  // 1. Cooperative in-flight tool receives abort signal immediately and emits no reply.
+  const started = Promise.withResolvers()
+  const aborted = Promise.withResolvers()
+  const server = createMcpServer({
+    bridge: null,
+    capture: async (signal) => {
+      started.resolve()
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            aborted.resolve(signal.reason)
+            reject(signal.reason)
+          },
+          { once: true },
+        )
+      })
+    },
+  })
+
+  const stdio = openStdioHarness(server)
+  try {
+    stdio.write({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'skydive_observe', arguments: {} },
+    })
+    await started.promise
+    stdio.write({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 1, reason: 'User interrupted' },
+    })
+    const reason = await aborted.promise
+    assert.match(String(reason?.message || reason), /User interrupted/)
+
+    // Follow-up queued request runs cleanly and proves no late reply was sent for id: 1.
+    const followUp = await stdio.request({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    assert.equal(followUp.id, 2)
+    assert.ok(Array.isArray(followUp.result.tools))
+    assert.deepEqual(
+      stdio.messages.map((m) => m.id),
+      [2],
+    )
+  } finally {
+    stdio.rl.close()
+  }
+
+  // 2. Uncooperative tool that ignores signal still has its late reply and late annotation suppressed.
+  const lateStarted = Promise.withResolvers()
+  const lateResult = Promise.withResolvers()
+  const annotations = []
+  const lateServer = createMcpServer({
+    bridge: {
+      observe: async () => SAMPLE_IMG,
+      annotate: async (actions) => annotations.push(actions),
+    },
+    valen: {
+      locate: async () => {
+        lateStarted.resolve()
+        return lateResult.promise
+      },
+    },
+  })
+
+  const lateStdio = openStdioHarness(lateServer)
+  try {
+    lateStdio.write({
+      jsonrpc: '2.0',
+      id: 'slow-1',
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'Save', annotate: true } },
+    })
+    await lateStarted.promise
+    lateStdio.write({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 'slow-1' },
+    })
+    // ping remains responsive while uncooperative locate is still settling.
+    const pong = await lateStdio.request({ jsonrpc: '2.0', id: 'p', method: 'ping' })
+    assert.deepEqual(pong, { jsonrpc: '2.0', id: 'p', result: {} })
+
+    lateResult.resolve({ x: 100, y: 100, width: 40, height: 20 })
+    const after = await lateStdio.request({ jsonrpc: '2.0', id: 'after', method: 'tools/list' })
+    assert.equal(after.id, 'after')
+    assert.deepEqual(annotations, [])
+    assert.deepEqual(
+      lateStdio.messages.map((m) => m.id),
+      ['p', 'after'],
+    )
+  } finally {
+    lateStdio.rl.close()
+  }
+})
+
+test('notifications/cancelled cancels a queued request before it executes and suppresses its reply', { timeout: 3000 }, async () => {
+  const firstStarted = Promise.withResolvers()
+  const releaseFirst = Promise.withResolvers()
+  const ranTargets = []
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => SAMPLE_IMG,
+    valen: {
+      locate: async ({ target }) => {
+        ranTargets.push(target)
+        if (target === 'First') {
+          firstStarted.resolve()
+          await releaseFirst.promise
+        }
+        return { x: 10, y: 20, width: 30, height: 40 }
+      },
+    },
+  })
+
+  const stdio = openStdioHarness(server)
+  try {
+    const first = stdio.request({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'First' } },
+    })
+    await firstStarted.promise
+
+    // Queue id: 11 (to be cancelled) and id: 12 (should still run).
+    stdio.write({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'Skipped' } },
+    })
+    const third = stdio.request({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'Third' } },
+    })
+
+    // Cancel id: 11 while id: 10 is still in flight.
+    stdio.write({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: 11 },
+    })
+
+    releaseFirst.resolve()
+    const [r1, r3] = await Promise.all([first, third])
+    assert.equal(r1.id, 10)
+    assert.equal(r1.result.isError, undefined)
+    assert.equal(r3.id, 12)
+    assert.equal(r3.result.isError, undefined)
+    assert.deepEqual(ranTargets, ['First', 'Third'])
+    assert.deepEqual(
+      stdio.messages.map((m) => m.id),
+      [10, 12],
+    )
+  } finally {
+    stdio.rl.close()
+  }
+})
+
+test('notifications/cancelled separates string "1" from number 1 requestIds and ignores malformed cancel frames', { timeout: 3000 }, async () => {
+  const numStarted = Promise.withResolvers()
+  const releaseNum = Promise.withResolvers()
+  const ranTargets = []
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => SAMPLE_IMG,
+    valen: {
+      locate: async ({ target, signal }) => {
+        ranTargets.push(target)
+        if (target === 'NumberOne') {
+          numStarted.resolve()
+          await new Promise((resolve, reject) => {
+            releaseNum.promise.then(resolve)
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          })
+        }
+        return { x: 50, y: 60, width: 20, height: 20 }
+      },
+    },
+  })
+
+  const stdio = openStdioHarness(server)
+  try {
+    const numReq = stdio.request({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'NumberOne' } },
+    })
+    await numStarted.promise
+
+    // Queue string "1" behind numeric 1.
+    stdio.write({
+      jsonrpc: '2.0',
+      id: '1',
+      method: 'tools/call',
+      params: { name: 'skydive_locate', arguments: { target: 'StringOne' } },
+    })
+
+    // Malformed notifications/cancelled frames (invalid params or having an id) must NOT cancel numeric 1.
+    stdio.write({ jsonrpc: '2.0', method: 'notifications/cancelled', params: null })
+    stdio.write({ jsonrpc: '2.0', method: 'notifications/cancelled', params: ['1'] })
+    const badNullIdCancel = stdio.request({
+      jsonrpc: '2.0',
+      id: null,
+      method: 'notifications/cancelled',
+      params: { requestId: 1 },
+    })
+    const badReqCancel = stdio.request({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'notifications/cancelled',
+      params: { requestId: 1 },
+    })
+
+    // Cancel string "1" ONLY; numeric 1 must remain running and succeed.
+    stdio.write({
+      jsonrpc: '2.0',
+      method: 'notifications/cancelled',
+      params: { requestId: '1' },
+    })
+
+    releaseNum.resolve()
+    const [rNum, rNull, r99] = await Promise.all([numReq, badNullIdCancel, badReqCancel])
+    assert.equal(rNum.id, 1)
+    assert.equal(rNum.result.isError, undefined)
+    assert.equal(rNull.id, null)
+    assert.equal(rNull.error.code, -32600)
+    assert.equal(r99.id, 99)
+    assert.equal(r99.error.code, -32601)
+    assert.deepEqual(ranTargets, ['NumberOne'])
+
+    // Verify numeric 1 vs string "1" in the reverse direction: cancelling number 1 leaves string "1" intact.
+    const strStarted = Promise.withResolvers()
+    const releaseStr = Promise.withResolvers()
+    const revTargets = []
+    const revServer = createMcpServer({
+      bridge: null,
+      capture: async () => SAMPLE_IMG,
+      valen: {
+        locate: async ({ target, signal }) => {
+          revTargets.push(target)
+          if (target === 'StrInFlight') {
+            strStarted.resolve()
+            await new Promise((resolve, reject) => {
+              releaseStr.promise.then(resolve)
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+            })
+          }
+          return { x: 50, y: 60, width: 20, height: 20 }
+        },
+      },
+    })
+    const revStdio = openStdioHarness(revServer)
+    try {
+      const strReq = revStdio.request({
+        jsonrpc: '2.0',
+        id: '1',
+        method: 'tools/call',
+        params: { name: 'skydive_locate', arguments: { target: 'StrInFlight' } },
+      })
+      await strStarted.promise
+      revStdio.write({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'skydive_locate', arguments: { target: 'NumQueued' } },
+      })
+      revStdio.write({
+        jsonrpc: '2.0',
+        method: 'notifications/cancelled',
+        params: { requestId: 1 },
+      })
+      releaseStr.resolve()
+      const strReply = await strReq
+      assert.equal(strReply.id, '1')
+      assert.equal(strReply.result.isError, undefined)
+      const done = await revStdio.request({ jsonrpc: '2.0', id: 0, method: 'ping' })
+      assert.deepEqual(done, { jsonrpc: '2.0', id: 0, result: {} })
+      assert.deepEqual(revTargets, ['StrInFlight'])
+      assert.deepEqual(
+        revStdio.messages.map((m) => m.id),
+        ['1', 0],
+      )
+    } finally {
+      revStdio.rl.close()
+    }
+  } finally {
+    stdio.rl.close()
+  }
+})
+
+test('handleMessage supports notifications/cancelled directly for in-flight requests', { timeout: 3000 }, async () => {
+  const started = Promise.withResolvers()
+  const aborted = Promise.withResolvers()
+  const server = createMcpServer({
+    bridge: null,
+    capture: async (signal) => {
+      started.resolve()
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            aborted.resolve(signal.reason)
+            reject(signal.reason)
+          },
+          { once: true },
+        )
+      })
+    },
+  })
+
+  const pending = server.handleMessage({
+    jsonrpc: '2.0',
+    id: 0,
+    method: 'tools/call',
+    params: { name: 'skydive_observe', arguments: {} },
+  })
+  await started.promise
+  const cancelReply = await server.handleMessage({
+    jsonrpc: '2.0',
+    method: 'notifications/cancelled',
+    params: { requestId: 0, reason: 'Direct cancel' },
+  })
+  assert.equal(cancelReply, null)
+  const reason = await aborted.promise
+  assert.match(String(reason?.message || reason), /Direct cancel/)
+  assert.equal(await pending, null)
+})
