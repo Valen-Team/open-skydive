@@ -1992,4 +1992,36 @@ test('local model-output validation errors self-correct once while HTTP/network 
   await failed.session.submit('Click Save')
   assert.equal(failed.session.state.phase, 'error')
   assert.equal(httpCalls, 1)
+
+  // Voice and localOcr tasks keep direct repeat errors in assertNextStep without StalePlan replans.
+  for (const [opts, submitOpts] of [
+    [{ desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false }, { voice: true }],
+    [{ desktop: true, mode: 'vision', localOcr: true, countdown: false, quick: false }, {}],
+  ]) {
+    let seenErr
+    const direct = harness(
+      {
+        async plan(task) {
+          await task.observeAfterInput(async () => 'f-' + task.history.length, String)
+          if (task.history.length === 0) return [click]
+          try {
+            task.assertNextStep(click)
+          } catch (e) {
+            seenErr = e
+            throw e
+          }
+          return [done]
+        },
+      },
+      opts,
+    )
+    const work = direct.session.submit('Click Save', submitOpts)
+    for (let i = 0; i < 40 && direct.session.state.phase !== 'done' && direct.session.state.phase !== 'error'; i++) {
+      if (direct.session.state.phase === 'review') direct.session.review(direct.session.state.id, true)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    await work
+    assert.equal(direct.session.state.phase, 'error')
+    assert.match(seenErr?.message ?? '', /检测到连续重复的动作/)
+  }
 })

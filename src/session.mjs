@@ -67,6 +67,7 @@ function canRecoverValidation(task, config) {
   return Boolean(
     config.desktop &&
       !config.guide &&
+      !config.localOcr &&
       !task.voice &&
       !task.flow &&
       (task.evidence != null || task.frame != null),
@@ -387,7 +388,8 @@ async function modelPlan(host, task, config, memory, signal, inputHeld) {
     memory: memory.slice(),
     unchanged: (hash) => before != null && hash === before,
     canVerifyGoal: () => before != null && frame != null && frame !== before,
-    assertNextStep: (next) => checkModelStep({ goal, revisions, history, before, frame }, next, config),
+    assertNextStep: (next) =>
+      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow }, next, config),
     observe: ({ hash }) => {
       signal.throwIfAborted()
       if (frame != null && frame !== hash) discardObservation()
@@ -941,8 +943,8 @@ export class Session {
         const suffix = await task.turn.finish()
         signal.throwIfAborted()
         if (suffix) {
-          task.pending = modelBatch(suffix, task.adaptive && !cfg.guide, task.before, task.frame)
-          signature = batchSignature(task)
+          task.pending = modelBatch(suffix, task.adaptive && !cfg.guide, task.before, task.frame, task.unchangedTurn)
+          signature = batchSignature(task, cfg)
           a = task.pending[0]
         }
       }
