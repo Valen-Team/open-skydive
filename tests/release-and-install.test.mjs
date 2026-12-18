@@ -59,7 +59,7 @@ test('buildReleaseManifest generates latest.json, SHA256SUMS.txt and Homebrew ca
 
 test('in-repo Homebrew Cask matches canonical template structure', () => {
   const caskFile = join(root, 'Casks', 'open-skydive.rb')
-  const actual = readFileSync(caskFile, 'utf8')
+  const actual = readFileSync(caskFile, 'utf8').replaceAll('\r\n', '\n')
   const verMatch = /version "(\d+\.\d+\.\d+)"/.exec(actual)
   const shaMatch = /sha256 "([0-9a-f]{64})"/.exec(actual)
   assert.ok(verMatch, 'Missing version in Casks/open-skydive.rb')
