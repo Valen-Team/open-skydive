@@ -60,6 +60,7 @@ const sources = {
     'speech-pool.mjs',
     'speech.mjs',
     'text-model.mjs',
+    'updater.mjs',
     'valen-decision.mjs',
     'vision.mjs',
     'voice-intent.mjs',

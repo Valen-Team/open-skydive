@@ -47,6 +47,22 @@
 
 [0.6.0 全部下载](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.0) · [SHA-256 校验和](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/SHA256SUMS.txt) · [代码签名策略](docs/packaging.md#code-signing-policy) · [隐私策略](#privacy) · [安装和排障](docs/packaging.md) · [历史版本](https://github.com/Valen-Team/open-skydive/releases)
 
+终端一行命令安装（自动校验 Release 的 SHA-256 摘要后落盘）：
+
+```sh
+# macOS（Apple 芯片）或 Linux（x64）
+curl -fsSL https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.sh | sh
+
+# macOS Homebrew 安装
+brew tap valen-team/skydive https://github.com/Valen-Team/open-skydive
+brew install --cask valen-team/skydive/open-skydive
+```
+
+```powershell
+# Windows（64 位 PowerShell）
+irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.ps1 | iex
+```
+
 <a id="first-run"></a>
 
 ## 一分钟上手

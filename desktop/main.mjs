@@ -36,6 +36,7 @@ import { planWithGoalCheck, requiresSave } from './goal-check.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import { modelFiles } from './speech.mjs'
 import { startBridge } from './bridge.mjs'
+import { createUpdater } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { sameWindowUrl, shortcutCandidates, shouldMinimizeOnClose } from './window-policy.mjs'
 
@@ -52,6 +53,7 @@ let config = base,
   fastDecider,
   fastGoalVerifier,
   setup,
+  updater,
   installing = false
 
 function syncDeciders(next = config) {
@@ -1327,6 +1329,7 @@ function capabilities() {
   const axSupported = supportsAxTree()
   return {
     connection: setup.status(),
+    updater: updater ? updater.status() : null,
     canInstallVoice: !config.voicePath,
     mode: session.config.mode,
     settings: session.config,
@@ -1377,6 +1380,16 @@ function register() {
           return capabilities()
         case 'doctor':
           return await runDoctor({ systemPreferences, config })
+        case 'checkUpdate':
+          return await updater.check()
+        case 'setAutoUpdate':
+          return updater.setAutoCheck(Boolean(data))
+        case 'applyUpdate': {
+          if (control || selecting || session.controller) throw Error('请先退出桌面控制')
+          const outcome = await updater.apply()
+          if (outcome?.action === 'openExternal' && outcome.url) await shell.openExternal(outcome.url)
+          return updater.status()
+        }
         case 'openSettings':
           if (
             process.platform === 'darwin' &&
@@ -1525,6 +1538,13 @@ else app.whenReady().then(async () => {
     directory: app.getPath('userData'),
     base,
   })
+  updater = createUpdater({
+    currentVersion: app.getVersion(),
+    directory: app.getPath('userData'),
+    isPackaged: app.isPackaged,
+    onStatus: (status) => send('updateStatus', status),
+    quit: () => app.quit(),
+  })
   syncDeciders(setup.config)
   Menu.setApplicationMenu(
     process.platform === 'darwin'
@@ -1601,6 +1621,7 @@ else app.whenReady().then(async () => {
   })
   await win.loadFile(index)
   win.show()
+  updater.startSchedule()
   if (process.env.SKYDIVE_MCP_PORT && process.env.SKYDIVE_MCP_TOKEN?.trim()) {
     try {
       bridge = await startBridge({
@@ -1638,6 +1659,7 @@ else app.whenReady().then(async () => {
 })
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  updater?.dispose()
   bridge?.close()
   globalShortcut.unregisterAll()
 })

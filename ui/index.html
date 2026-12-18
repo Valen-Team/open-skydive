@@ -16,6 +16,7 @@
     <div class="brand"><i data-icon="logo"></i>Open Skydive</div>
     <button id="home" hidden>返回首页</button>
     <div class="right">
+      <button id="updateBadge" class="outline" hidden></button>
       <button id="language">EN</button>
       <button id="launchSettings" hidden><i data-icon="tune"></i>更多设置</button>
       <button id="connection"><span class="dot"></span><span id="model">本地模式</span><span id="connectLabel" hidden>连接模型</span></button>
@@ -228,6 +229,15 @@
         <div id="doctorList"></div>
         <button id="refreshDoctor" type="button" class="outline">重新检查</button>
       </details>
+      <div class="setting" id="updateBox" hidden>
+        <span id="updateLabel">软件更新</span>
+        <div class="row">
+          <button id="checkUpdate" type="button" class="outline">检查更新</button>
+          <button id="applyUpdate" type="button" class="solid" hidden>重启并更新</button>
+        </div>
+      </div>
+      <label class="setting" id="autoUpdateBox" for="autoUpdate" hidden>自动检查更新<input type="checkbox" id="autoUpdate"></label>
+      <p id="updateNote" role="status" hidden></p>
       <div class="disclosure" id="notice" aria-live="polite"></div>
       <div class="between">
         <button id="forget"><i data-icon="reset"></i>重置记忆</button>

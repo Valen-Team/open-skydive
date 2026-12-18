@@ -30,6 +30,7 @@ let acting,
   desktopFromLaunch = false,
   probeVersion = 0,
   voiceState = 'idle',
+  updateState = null,
   hideTimer,
   countdownTimer
 const local = native
@@ -756,6 +757,9 @@ function event(op, data) {
         listen()
       }
       break
+    case 'updateStatus':
+      refreshUpdate(data)
+      break
   }
 }
 
@@ -778,6 +782,7 @@ if (native) {
   document.querySelector('.traffic').hidden = false
   native.listen(event)
   caps = await call('boot')
+  updateState = caps.updater || null
   const formatKey = (key) =>
     caps.platform === 'darwin'
       ? key.replaceAll('Alt+', '⌥ + ').replaceAll('Control+', '⌃ + ')
@@ -954,6 +959,57 @@ function refreshModels() {
       ? ' Saving or unlocking may ask for Keychain access.'
       : '保存或解锁时，系统可能会请求访问钥匙串。'
   refreshVoice()
+  refreshUpdate()
+}
+
+function refreshUpdate(next = updateState) {
+  updateState = next
+  const box = $('updateBox')
+  const autoBox = $('autoUpdateBox')
+  const note = $('updateNote')
+  const badge = $('updateBadge')
+  if (!native || !next) {
+    box.hidden = autoBox.hidden = note.hidden = badge.hidden = true
+    return
+  }
+  box.hidden = autoBox.hidden = false
+  $('autoUpdate').checked = next.autoCheck !== false
+  $('updateLabel').textContent = (en ? 'Updates · v' : '软件更新 · v') + next.currentVersion
+  const busy = next.phase === 'checking' || next.phase === 'downloading'
+  $('checkUpdate').disabled = busy
+  $('checkUpdate').textContent = t(next.phase === 'checking' ? '正在检查…' : '检查更新')
+  const actionable = next.phase === 'ready' || next.phase === 'available'
+  $('applyUpdate').hidden = !actionable
+  $('applyUpdate').textContent = t(next.phase === 'ready' ? '重启并更新' : '查看新版本')
+  badge.hidden = !actionable || cfg.desktop
+  badge.textContent =
+    next.phase === 'ready'
+      ? (en ? 'Update v' : '更新 v') + next.latestVersion
+      : (en ? 'New v' : '新版本 v') + next.latestVersion
+  note.dataset.error = next.phase === 'error' ? 'yes' : 'no'
+  if (next.phase === 'downloading') {
+    const pct = Number.isFinite(next.progress) ? ` (${next.progress}%)` : ''
+    note.textContent = (en ? `Downloading v${next.latestVersion} and verifying SHA-256…` : `正在下载并校验 v${next.latestVersion}…`) + pct
+    note.hidden = false
+  } else if (next.phase === 'ready') {
+    note.textContent = en
+      ? `v${next.latestVersion} verified and ready. Restart to finish updating.`
+      : `v${next.latestVersion} 已校验就绪，点击「重启并更新」完成安装。`
+    note.hidden = false
+  } else if (next.phase === 'available') {
+    note.textContent = en
+      ? `v${next.latestVersion} is available on GitHub Releases.`
+      : `发现新版本 v${next.latestVersion}，可前往发布页下载更新。`
+    note.hidden = false
+  } else if (next.phase === 'up-to-date') {
+    note.textContent = t('当前已是最新版本')
+    note.hidden = false
+  } else if (next.phase === 'error') {
+    note.textContent = t(next.error || '检查或下载更新失败，请稍后重试')
+    note.hidden = false
+  } else {
+    note.hidden = true
+  }
 }
 if (native) {
   launch = createLaunch({
@@ -1206,6 +1262,20 @@ if (native) {
     if ($('doctorBox').open) loadDoctor()
   }
   $('refreshDoctor').onclick = loadDoctor
+  $('checkUpdate').onclick = () => {
+    call('checkUpdate').then(refreshUpdate).catch(report)
+  }
+  $('applyUpdate').onclick = () => {
+    call('applyUpdate').then(refreshUpdate).catch(report)
+  }
+  $('autoUpdate').onchange = () => {
+    call('setAutoUpdate', $('autoUpdate').checked).then(refreshUpdate).catch(report)
+  }
+  $('updateBadge').onclick = () => {
+    if (!settingsOpen) showSettings()
+    $('updateBox').scrollIntoView({ block: 'center' })
+    if (!$('applyUpdate').hidden) $('applyUpdate').focus()
+  }
   $('setupVoice').onclick = openSpeechSetup
   $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
     voiceState = 'loading'
@@ -1411,7 +1481,7 @@ for (const b of $('ideas').children) b.onclick = () => submit(b.dataset.prompt)
 document.addEventListener('pointerdown', (e) => {
   if (
     settingsOpen &&
-    !e.target.closest('#settings,#config,#connection,#computer,#more,#launchSettings,#panelBrain')
+    !e.target.closest('#settings,#config,#connection,#computer,#more,#launchSettings,#panelBrain,#updateBadge')
   )
     closeSettings()
 })

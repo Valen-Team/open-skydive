@@ -17,6 +17,15 @@ Download the installer and its matching checksum from [the 0.6.0 release](https:
 - In Windows PowerShell, compare the hash from `Get-FileHash .\Open-Skydive-0.6.0-windows-x64.exe -Algorithm SHA256` with the first field from `Get-Content .\Open-Skydive-0.6.0-windows-x64.exe.sha256`.
 - On Linux, run `sha256sum -c open-skydive_0.6.0_amd64.deb.sha256` or use the portable command below.
 
+### One-line install, Homebrew and updates
+
+You can also install from the terminal. Both scripts verify the release SHA-256 digest before installing.
+
+- **macOS or Linux**: `curl -fsSL https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.sh | sh` (pass `-s -- --deb` on Debian or Ubuntu to install the `.deb` package instead of `~/.local/opt/open-skydive`). On Apple silicon Macs, the script clears the quarantine attribute after the SHA-256 check succeeds.
+- **macOS Homebrew**: `brew tap valen-team/skydive https://github.com/Valen-Team/open-skydive && brew install --cask valen-team/skydive/open-skydive`.
+- **Windows PowerShell**: `irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.ps1 | iex`.
+- **In-app updates**: Click **Settings → Check for updates**, or turn on **Check for updates automatically** to check GitHub Releases once a day in the background. Writable macOS, Windows and portable Linux installs verify the new package's SHA-256 and apply it when you click **Restart to update**. System `/opt/open-skydive` `.deb` installs and apps launched directly from a disk image link to the release download instead.
+
 <a id="code-signing-policy"></a>
 
 ### Code signing policy

@@ -802,10 +802,12 @@ input[type='checkbox'] {
 #testResult[data-error='yes'],
 #launchTestResult[data-error='yes'],
 #connectionError,
-#voiceNote[data-error='yes'] {
+#voiceNote[data-error='yes'],
+#updateNote[data-error='yes'] {
   color: #b4362d;
 }
 #voiceNote,
+#updateNote,
 #incrementalNote,
 #axNote {
   font-size: 12px;

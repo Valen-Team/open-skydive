@@ -1,6 +1,9 @@
 name: Installers
 
 on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches: [main]
     paths:
@@ -8,7 +11,10 @@ on:
       - package*.json
       - tools/build-installers.mjs
       - tools/package-desktop.mjs
+      - tools/release-manifest.mjs
       - tools/stage-app.mjs
+      - scripts/**
+      - Casks/**
       - tools/voice-download.mjs
       - tools/voice-install.mjs
       - tools/windows.nsi
@@ -188,3 +194,67 @@ jobs:
             out/*.pkg.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish release manifest and installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, mac]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - name: Build release manifest, standalone HTML and checksums
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v${version}" = "$GITHUB_REF_NAME"
+          npm run build:demo
+          node tools/release-manifest.mjs out --version "$version" --repo "$GITHUB_REPOSITORY"
+          (cd out && sha256sum -c SHA256SUMS.txt)
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" out/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Open Skydive ${GITHUB_REF_NAME#v}" \
+              --generate-notes
+          fi
+      - name: Sync Homebrew tap when configured
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping external tap push (in-repo Casks/open-skydive.rb remains available)."
+            exit 0
+          fi
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          GH_TOKEN="$HOMEBREW_TAP_TOKEN" gh repo clone "$TAP_REPO" "$tap_dir" -- --depth=1
+          mkdir -p "$tap_dir/Casks"
+          cp out/open-skydive.rb "$tap_dir/Casks/open-skydive.rb"
+          cd "$tap_dir"
+          git add Casks/open-skydive.rb
+          if git diff --cached --quiet -- Casks/open-skydive.rb; then
+            exit 0
+          fi
+          git config user.name "Ziyu Liu"
+          git config user.email "113190597+Liuziyu77@users.noreply.github.com"
+          git commit -m "open-skydive ${GITHUB_REF_NAME#v}"
+          GH_TOKEN="$HOMEBREW_TAP_TOKEN" git -c credential.helper= -c "credential.https://github.com.helper=!/usr/bin/env gh auth git-credential" push origin HEAD

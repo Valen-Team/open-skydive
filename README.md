@@ -45,6 +45,22 @@ Install **Open Skydive 0.6.0** and choose **Open practice canvas**. Offline text
 
 [All 0.6.0 downloads](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/SHA256SUMS.txt) · [Code signing policy](docs/packaging.md#code-signing-policy) · [Privacy policy](#privacy) · [Installation and troubleshooting](docs/packaging.md) · [Previous versions](https://github.com/Valen-Team/open-skydive/releases)
 
+One-line terminal install (verifies the release SHA-256 before installing):
+
+```sh
+# macOS (Apple silicon) or Linux (x64)
+curl -fsSL https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.sh | sh
+
+# macOS with Homebrew
+brew tap valen-team/skydive https://github.com/Valen-Team/open-skydive
+brew install --cask valen-team/skydive/open-skydive
+```
+
+```powershell
+# Windows (64-bit PowerShell)
+irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.ps1 | iex
+```
+
 <a id="first-run"></a>
 
 ## Try it in a minute
