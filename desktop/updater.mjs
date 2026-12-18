@@ -24,6 +24,7 @@ const DEFAULT_BASE_URL = `https://github.com/${DEFAULT_REPO}/releases`
 const VERSION_RE = /^\d+\.\d+\.\d+$/
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const MAX_REDIRECTS = 5
+const MAX_METADATA_BYTES = 1024 * 1024
 const MAX_UPDATE_BYTES = 300 * 1024 * 1024
 const CHECK_TIMEOUT_MS = 15000
 const IDLE_TIMEOUT_MS = 30000
@@ -148,10 +149,72 @@ export async function fileSha256(file) {
   return hash.digest('hex')
 }
 
-async function fetchChecked(fetchImpl, rawUrl, { allowLoopbackHttp = false, timeoutMs = CHECK_TIMEOUT_MS } = {}) {
+async function cancelResponseBody(response) {
+  try {
+    await response?.body?.cancel?.()
+  } catch {}
+}
+
+async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal } = {}) {
+  const rawLen = response.headers?.get?.('content-length')
+  if (/^\d+$/.test(rawLen ?? '') && Number(rawLen) > maxBytes) {
+    await cancelResponseBody(response)
+    throw Error('更新元数据体积超过安全上限')
+  }
+  if (signal?.aborted) {
+    await cancelResponseBody(response)
+    throw signal.reason || Error('请求超时')
+  }
+  const reader = response.body?.getReader?.()
+  if (!reader) {
+    const text = typeof response.text === 'function' ? await response.text() : ''
+    if (signal?.aborted) throw signal.reason || Error('请求超时')
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw Error('更新元数据体积超过安全上限')
+    return text
+  }
+  let onAbort
+  const abortPromise = signal
+    ? new Promise((_, reject) => {
+        onAbort = () => {
+          void reader.cancel().catch(() => {})
+          reject(signal.reason || Error('请求超时'))
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+    : null
+  const chunks = []
+  let received = 0
+  try {
+    for (;;) {
+      const readPromise = reader.read()
+      if (abortPromise) readPromise.catch(() => {})
+      const { value, done } = abortPromise ? await Promise.race([readPromise, abortPromise]) : await readPromise
+      if (done) break
+      if (!value?.byteLength) continue
+      received += value.byteLength
+      if (received > maxBytes) throw Error('更新元数据体积超过安全上限')
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+    }
+    return Buffer.concat(chunks, received).toString('utf8')
+  } finally {
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    try {
+      await reader.cancel()
+    } catch {}
+    try {
+      reader.releaseLock()
+    } catch {}
+  }
+}
+
+async function fetchChecked(
+  fetchImpl,
+  rawUrl,
+  { allowLoopbackHttp = false, timeoutMs = CHECK_TIMEOUT_MS, read = 'none', maxBytes = MAX_METADATA_BYTES } = {},
+) {
   let target = parseUpdateUrl(rawUrl, undefined, allowLoopbackHttp)
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => controller.abort(Error('请求超时')), timeoutMs)
   const headers = { 'accept-encoding': 'identity', 'user-agent': USER_AGENT }
   try {
     for (let hops = 0; ; hops++) {
@@ -161,10 +224,15 @@ async function fetchChecked(fetchImpl, rawUrl, { allowLoopbackHttp = false, time
         redirect: 'manual',
         signal: controller.signal,
       })
-      if (response.ok) return { response, finalUrl: target }
-      try {
-        await response.body?.cancel()
-      } catch {}
+      if (response.ok) {
+        if (read === 'none') {
+          await cancelResponseBody(response)
+          return { finalUrl: target }
+        }
+        const text = await readBoundedText(response, { maxBytes, signal: controller.signal })
+        return read === 'json' ? { data: JSON.parse(text), finalUrl: target } : { text, finalUrl: target }
+      }
+      await cancelResponseBody(response)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
         if (!location || hops >= MAX_REDIRECTS) throw Error('更新重定向无效')
@@ -178,6 +246,14 @@ async function fetchChecked(fetchImpl, rawUrl, { allowLoopbackHttp = false, time
   } finally {
     clearTimeout(timer)
   }
+}
+
+function validateWindowsInstallRoot(installRoot) {
+  const value = String(installRoot ?? '')
+  if (!value.trim() || /^\s|\s$/.test(value) || /["\r\n\x00-\x1f\x7f]/.test(value)) {
+    throw Error('无效的 Windows 安装目录')
+  }
+  return value
 }
 
 async function streamVerifiedDownload(
@@ -291,6 +367,7 @@ export function createUpdater({
   execFileSyncImpl = execFileSync,
   spawnImpl = spawn,
   installTarget,
+  checkTimeoutMs = CHECK_TIMEOUT_MS,
   onStatus,
   quit = () => {},
 } = {}) {
@@ -342,6 +419,7 @@ export function createUpdater({
   let expectedSha256 = ''
   let inflight = null
   let applying = null
+  let restarting = false
   let startupTimer = null
   let periodicTimer = null
 
@@ -376,10 +454,11 @@ export function createUpdater({
 
   async function resolveLatestRelease() {
     try {
-      const { response } = await fetchChecked(fetchImpl, `${baseHref}/latest/download/latest.json`, {
+      const { data } = await fetchChecked(fetchImpl, `${baseHref}/latest/download/latest.json`, {
         allowLoopbackHttp,
+        timeoutMs: checkTimeoutMs,
+        read: 'json',
       })
-      const data = await response.json()
       const ver = String(data?.version || '').trim()
       if (!VERSION_RE.test(ver)) throw Error('更新清单版本号无效')
       const tag = `v${ver}`
@@ -402,7 +481,11 @@ export function createUpdater({
       if (err?.status !== 404) throw err
     }
 
-    const { finalUrl } = await fetchChecked(fetchImpl, `${baseHref}/latest`, { allowLoopbackHttp })
+    const { finalUrl } = await fetchChecked(fetchImpl, `${baseHref}/latest`, {
+      allowLoopbackHttp,
+      timeoutMs: checkTimeoutMs,
+      read: 'none',
+    })
     const match = /\/tag\/v(\d+\.\d+\.\d+)\/?$/.exec(finalUrl.pathname)
     if (!match) throw Error('无法解析最新发布版本')
     const version = match[1]
@@ -413,14 +496,19 @@ export function createUpdater({
     }
     const name = canonicalAssetName(target.assetKey, version)
     const url = `${baseHref}/download/${tag}/${name}`
-    const { response: sumResp } = await fetchChecked(fetchImpl, `${url}.sha256`, { allowLoopbackHttp })
-    const sumText = (await sumResp.text()).trim()
+    const { text: rawSum } = await fetchChecked(fetchImpl, `${url}.sha256`, {
+      allowLoopbackHttp,
+      timeoutMs: checkTimeoutMs,
+      read: 'text',
+    })
+    const sumText = rawSum.trim()
     const digest = sumText.split(/\s+/)[0]?.toLowerCase() || ''
     if (!DIGEST_RE.test(digest)) throw Error('发布校验和格式无效')
     return { version, tag, releaseUrl, asset: { name, url, sha256: digest } }
   }
 
   async function check() {
+    if (applying || restarting) return snapshotState()
     if (inflight) return inflight
     inflight = (async () => {
       emit({ phase: 'checking', error: '', progress: null })
@@ -509,7 +597,17 @@ export function createUpdater({
     return emit({})
   }
 
+  function finishRestart(child) {
+    child.unref()
+    restarting = true
+    stopSchedule()
+    emit({ phase: 'restarting', progress: 100, error: '' })
+    quit()
+    return { action: 'restarting' }
+  }
+
   async function apply() {
+    if (restarting) return { action: 'restarting' }
     if (applying) return applying
     applying = applyOnce()
     try {
@@ -591,14 +689,12 @@ export function createUpdater({
         detached: true,
         stdio: 'ignore',
       })
-      child.unref()
-      quit()
-      return { action: 'restarting' }
+      return finishRestart(child)
     }
 
     if (platform === 'linux') {
       const parentDir = dirname(target.installRoot)
-      const extractDir = mkdtempSync(join(updatesDir, 'extract-'))
+      const extractDir = mkdtempSync(join(parentDir, `.open-skydive.extract-${pid}-`))
       const stagedDir = join(parentDir, `.open-skydive.update-${pid}`)
       rmSync(stagedDir, { recursive: true, force: true })
       try {
@@ -609,11 +705,11 @@ export function createUpdater({
         chmodSync(bin, 0o755)
         renameSync(unpacked, stagedDir)
       } catch (e) {
-        rmSync(extractDir, { recursive: true, force: true })
         rmSync(stagedDir, { recursive: true, force: true })
         throw Error('准备 Linux 更新失败: ' + (e.message || '解压失败'))
+      } finally {
+        rmSync(extractDir, { recursive: true, force: true })
       }
-      rmSync(extractDir, { recursive: true, force: true })
       const helper = join(updatesDir, `apply-linux-${pid}.sh`)
       writeFileSync(
         helper,
@@ -641,23 +737,22 @@ export function createUpdater({
         detached: true,
         stdio: 'ignore',
       })
-      child.unref()
-      quit()
-      return { action: 'restarting' }
+      return finishRestart(child)
     }
 
     if (platform === 'win32') {
+      const installRoot = validateWindowsInstallRoot(target.installRoot)
       const helper = join(updatesDir, `apply-win-${pid}.ps1`)
       writeFileSync(
         helper,
         [
-          'param([int]$OldPid, [string]$Installer, [string]$ExpectedSha, [string]$TargetExe, [string]$SelfScript)',
+          'param([int]$OldPid, [string]$Installer, [string]$ExpectedSha, [string]$TargetExe, [string]$InstallRoot, [string]$SelfScript)',
           '$ErrorActionPreference = "Stop"',
           'try {',
           '  Wait-Process -Id $OldPid -Timeout 30 -ErrorAction SilentlyContinue',
           '  $hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()',
           '  if ($hash -ne $ExpectedSha) { throw "SHA-256 mismatch" }',
-          '  $proc = Start-Process -FilePath $Installer -ArgumentList "/S" -Wait -PassThru',
+          '  $proc = Start-Process -FilePath $Installer -ArgumentList "/S /D=$InstallRoot" -Wait -PassThru',
           '  if ($proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $TargetExe)) {',
           '    Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
           '    Start-Process -FilePath $TargetExe',
@@ -684,20 +779,19 @@ export function createUpdater({
           downloadedFile,
           expectedSha256,
           target.targetPath,
+          installRoot,
           helper,
         ],
         { detached: true, stdio: 'ignore', windowsHide: true },
       )
-      child.unref()
-      quit()
-      return { action: 'restarting' }
+      return finishRestart(child)
     }
 
     throw Error('当前平台不支持自动替换安装')
   }
 
   function shouldSchedule() {
-    if (env?.SKYDIVE_DISABLE_UPDATER === '1' || env?.SKYDIVE_TEST_SANDBOX === '1') return false
+    if (restarting || env?.SKYDIVE_DISABLE_UPDATER === '1' || env?.SKYDIVE_TEST_SANDBOX === '1') return false
     return Boolean(prefs.autoCheck && (isPackaged || customBase))
   }
 

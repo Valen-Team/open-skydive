@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { compareVersions, createUpdater, detectInstallTarget } from '../desktop/updater.mjs'
 
 const hexSha = (buf) => createHash('sha256').update(buf).digest('hex')
@@ -189,18 +189,26 @@ test('createUpdater verifies SHA-256, supports legacy release fallback, blocks T
     await assert.rejects(() => updater.apply(), /校验未通过/)
     assert.equal(quitCount, 0)
 
-    // 5. Re-download and apply cleanly (concurrent apply() calls deduplicate); verify positional argv and preference persistence.
+    // 5. Re-download and apply cleanly (concurrent and sequential apply() calls deduplicate); verify positional argv and preference persistence.
     const readyAgain = await updater.check()
     assert.equal(readyAgain.phase, 'ready')
     const [outcome, duplicateOutcome] = await Promise.all([updater.apply(), updater.apply()])
     assert.equal(outcome.action, 'restarting')
     assert.deepEqual(duplicateOutcome, outcome)
+    assert.equal(updater.status().phase, 'restarting')
+    const postRestartApply = await updater.apply()
+    assert.deepEqual(postRestartApply, { action: 'restarting' })
     assert.equal(quitCount, 1)
     assert.equal(spawned.length, 1)
     assert.equal(spawned[0].cmd, 'powershell.exe')
-    assert.equal(spawned[0].args.at(-2), targetExe)
+    const installRoot = join(dir, 'Programs', 'Open Skydive $1')
+    assert.equal(spawned[0].args.at(-3), targetExe)
+    assert.equal(spawned[0].args.at(-2), installRoot)
+    assert.equal(spawned[0].args.at(-1), spawned[0].args[7])
     const scriptText = readFileSync(spawned[0].args[7], 'utf8')
     assert.equal(scriptText.includes('Open Skydive $1'), false)
+    assert.match(scriptText, /param\(\[int\]\$OldPid, \[string\]\$Installer, \[string\]\$ExpectedSha, \[string\]\$TargetExe, \[string\]\$InstallRoot, \[string\]\$SelfScript\)/)
+    assert.match(scriptText, /-ArgumentList "\/S \/D=\$InstallRoot"/)
 
     assert.equal(updater.status().autoCheck, false)
     updater.setAutoCheck(true)
@@ -227,6 +235,404 @@ test('createUpdater verifies SHA-256, supports legacy release fallback, blocks T
   } finally {
     server.closeAllConnections?.()
     server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createUpdater enforces metadata read timeouts, byte caps, and cancels legacy /latest HTML stream', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-meta-'))
+  let mode = 'stall-manifest'
+  const openSockets = new Set()
+
+  const server = createServer((req, res) => {
+    const base = `http://127.0.0.1:${server.address().port}/releases`
+    if (req.url === '/releases/latest/download/latest.json') {
+      if (mode === 'stall-manifest') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.write('{"version":')
+        return
+      }
+      if (mode === 'oversized-header') {
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': String(2 * 1024 * 1024) })
+        res.end('{}')
+        return
+      }
+      if (mode === 'oversized-stream') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"pad":"' + 'a'.repeat(1024 * 1024 + 64) + '"}')
+        return
+      }
+      if (mode === 'legacy-stall-sha' || mode === 'legacy-oversized-sha') {
+        res.writeHead(404).end('not found')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ version: '0.6.0', tag: 'v0.6.0', assets: {} }))
+      return
+    }
+    if (req.url === '/releases/latest') {
+      res.writeHead(302, { location: `${base}/tag/v0.7.0` }).end()
+      return
+    }
+    if (req.url === '/releases/tag/v0.7.0') {
+      res.writeHead(200, { 'content-type': 'text/html' }).end('<html>release</html>')
+      return
+    }
+    if (req.url === '/releases/download/v0.7.0/open-skydive-linux-x64.tar.gz.sha256') {
+      if (mode === 'legacy-stall-sha') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.write('abcd')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('a'.repeat(1024 * 1024 + 64))
+      return
+    }
+    res.writeHead(404).end()
+  })
+  server.on('connection', (sock) => {
+    openSockets.add(sock)
+    sock.on('close', () => openSockets.delete(sock))
+  })
+
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}/releases`
+
+  try {
+    const updater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: join(dir, 'userData'),
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      checkTimeoutMs: 120,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      installTarget: {
+        assetKey: 'linux-x64-tar',
+        canInstallInPlace: true,
+        targetPath: join(dir, 'opt', 'open-skydive', 'open-skydive'),
+        installRoot: join(dir, 'opt', 'open-skydive'),
+      },
+    })
+
+    // 1. Stalled latest.json body aborts on timeout and does not wedge inflight.
+    const stalled = await updater.check()
+    assert.equal(stalled.phase, 'error')
+
+    // 2. Oversized latest.json rejected via both Content-Length and chunked stream cap.
+    mode = 'oversized-header'
+    assert.equal((await updater.check()).phase, 'error')
+    mode = 'oversized-stream'
+    assert.equal((await updater.check()).phase, 'error')
+
+    // 3. Stalled and oversized legacy .sha256 body reads also abort cleanly.
+    mode = 'legacy-stall-sha'
+    assert.equal((await updater.check()).phase, 'error')
+    mode = 'legacy-oversized-sha'
+    assert.equal((await updater.check()).phase, 'error')
+
+    // 4. Subsequent healthy check succeeds (proving inflight was not wedged).
+    mode = 'healthy'
+    const ok = await updater.check()
+    assert.equal(ok.phase, 'up-to-date')
+
+    // 5. Legacy /latest redirect cancels the final HTML response body without consuming it.
+    let htmlBodyCancelled = false
+    let htmlBodyRead = false
+    const legacyUpdater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: join(dir, 'legacyData'),
+      isPackaged: false,
+      platform: 'linux',
+      arch: 'x64',
+      env: { SKYDIVE_UPDATE_URL: 'https://releases.example.test/releases' },
+      async fetchImpl(url) {
+        if (url.endsWith('/latest.json')) {
+          return new Response('not found', { status: 404 })
+        }
+        if (url.endsWith('/latest')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://releases.example.test/releases/tag/v0.6.0' },
+          })
+        }
+        if (url.endsWith('/tag/v0.6.0')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-type': 'text/html' }),
+            body: {
+              getReader() {
+                htmlBodyRead = true
+                throw Error('HTML body must not be read')
+              },
+              async cancel() {
+                htmlBodyCancelled = true
+              },
+            },
+          }
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    const legacyRes = await legacyUpdater.check()
+    assert.equal(legacyRes.phase, 'up-to-date')
+    assert.equal(htmlBodyCancelled, true)
+    assert.equal(htmlBodyRead, false)
+  } finally {
+    for (const sock of openSockets) sock.destroy()
+    server.closeAllConnections?.()
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createUpdater extracts Linux archive inside installRoot parentDir and cleans up extractDir', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-linux-'))
+  const userDataDir = join(dir, 'userData')
+  const installParent = join(dir, 'opt-mount')
+  const installRoot = join(installParent, 'open-skydive')
+  mkdirSync(installRoot, { recursive: true })
+  const payload = Buffer.from('fake-linux-tar-gz-v0.7.0')
+  const digest = hexSha(payload)
+  const baseUrl = 'https://releases.example.test/releases'
+
+  function makeFetch() {
+    return async (url) => {
+      if (url.endsWith('/latest.json')) {
+        return new Response(
+          JSON.stringify({
+            version: '0.7.0',
+            tag: 'v0.7.0',
+            assets: {
+              'linux-x64-tar': {
+                name: 'open-skydive-linux-x64.tar.gz',
+                url: `${baseUrl}/download/v0.7.0/open-skydive-linux-x64.tar.gz`,
+                sha256: digest,
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/open-skydive-linux-x64.tar.gz')) {
+        return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+      }
+      return new Response('not found', { status: 404 })
+    }
+  }
+
+  try {
+    // 1. Failure path still cleans up extractDir created under installParent.
+    let failedExtractDir = ''
+    const failingUpdater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: userDataDir,
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      pid: 7001,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      fetchImpl: makeFetch(),
+      installTarget: {
+        assetKey: 'linux-x64-tar',
+        canInstallInPlace: true,
+        targetPath: join(installRoot, 'open-skydive'),
+        installRoot,
+      },
+      execFileSyncImpl(cmd, args) {
+        assert.equal(cmd, 'tar')
+        failedExtractDir = args[3]
+        assert.equal(dirname(failedExtractDir), installParent)
+        // Intentionally leave archive empty so bin existence check fails.
+      },
+      spawnImpl() {
+        throw Error('should not spawn on extraction failure')
+      },
+    })
+    assert.equal((await failingUpdater.check()).phase, 'ready')
+    await assert.rejects(() => failingUpdater.apply(), /缺少可执行文件/)
+    assert.equal(existsSync(failedExtractDir), false)
+    assert.deepEqual(
+      readdirSync(installParent).filter((name) => name.startsWith('.open-skydive.')),
+      [],
+    )
+
+    // 2. Success path creates extractDir inside installParent (same FS as stagedDir) and removes extractDir.
+    let extractDirSeen = ''
+    const spawned = []
+    let quitCount = 0
+    const updater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: userDataDir,
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      pid: 7002,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      fetchImpl: makeFetch(),
+      installTarget: {
+        assetKey: 'linux-x64-tar',
+        canInstallInPlace: true,
+        targetPath: join(installRoot, 'open-skydive'),
+        installRoot,
+      },
+      execFileSyncImpl(cmd, args) {
+        assert.equal(cmd, 'tar')
+        extractDirSeen = args[3]
+        assert.equal(dirname(extractDirSeen), installParent)
+        const unpacked = join(extractDirSeen, 'open-skydive-linux-x64')
+        mkdirSync(unpacked, { recursive: true })
+        writeFileSync(join(unpacked, 'open-skydive'), '#!/bin/sh\n')
+      },
+      spawnImpl(cmd, args, opts) {
+        spawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      quit: () => {
+        quitCount++
+      },
+    })
+
+    assert.equal((await updater.check()).phase, 'ready')
+    const outcome = await updater.apply()
+    assert.deepEqual(outcome, { action: 'restarting' })
+    assert.equal(quitCount, 1)
+    assert.equal(spawned.length, 1)
+    assert.equal(existsSync(extractDirSeen), false)
+    const stagedDir = join(installParent, '.open-skydive.update-7002')
+    assert.equal(existsSync(join(stagedDir, 'open-skydive')), true)
+    assert.equal(spawned[0].args[2], installRoot)
+    assert.equal(spawned[0].args[3], stagedDir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createUpdater rejects unsafe Windows installRoot and blocks concurrent/post-apply check() and duplicate apply()', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-win-race-'))
+  const payload = Buffer.from('fake-windows-installer-binary-v0.8.0')
+  const digest = hexSha(payload)
+  const baseUrl = 'https://releases.example.test/releases'
+  let fetchCount = 0
+
+  async function fetchImpl(url) {
+    fetchCount++
+    if (url.endsWith('/latest.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '0.8.0',
+          tag: 'v0.8.0',
+          assets: {
+            'win32-x64-exe': {
+              name: 'Open-Skydive-0.8.0-windows-x64.exe',
+              url: `${baseUrl}/download/v0.8.0/Open-Skydive-0.8.0-windows-x64.exe`,
+              sha256: digest,
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (url.endsWith('/Open-Skydive-0.8.0-windows-x64.exe')) {
+      return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+    }
+    return new Response('not found', { status: 404 })
+  }
+
+  try {
+    // 1. Unsafe Windows installRoot characters are rejected before spawning helper.
+    for (const badRoot of ['C:\\Bad"Dir', 'C:\\Bad\nDir', 'C:\\Bad\rDir', 'C:\\Bad\x07Dir', '  ', ' C:\\Leading']) {
+      let spawnedCount = 0
+      let quitCount = 0
+      const badUpdater = createUpdater({
+        currentVersion: '0.7.0',
+        directory: join(dir, 'badData'),
+        isPackaged: true,
+        platform: 'win32',
+        arch: 'x64',
+        pid: 8001,
+        env: { SKYDIVE_UPDATE_URL: baseUrl },
+        fetchImpl,
+        installTarget: {
+          assetKey: 'win32-x64-exe',
+          canInstallInPlace: true,
+          targetPath: 'C:\\Custom\\Open Skydive.exe',
+          installRoot: badRoot,
+        },
+        spawnImpl() {
+          spawnedCount++
+          return { unref() {} }
+        },
+        quit: () => {
+          quitCount++
+        },
+      })
+      assert.equal((await badUpdater.check()).phase, 'ready')
+      await assert.rejects(() => badUpdater.apply(), /无效的 Windows 安装目录/)
+      assert.equal(spawnedCount, 0)
+      assert.equal(quitCount, 0)
+      assert.equal(badUpdater.status().phase, 'ready')
+    }
+
+    // 2. Concurrent check() during apply() and after apply() is suppressed, and downloaded installer stays intact.
+    const customRoot = join(dir, 'Custom Apps', 'Open Skydive')
+    const customExe = join(customRoot, 'Open Skydive.exe')
+    const spawned = []
+    let quitCount = 0
+    const updater = createUpdater({
+      currentVersion: '0.7.0',
+      directory: join(dir, 'raceData'),
+      isPackaged: true,
+      platform: 'win32',
+      arch: 'x64',
+      pid: 8002,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      fetchImpl,
+      installTarget: {
+        assetKey: 'win32-x64-exe',
+        canInstallInPlace: true,
+        targetPath: customExe,
+        installRoot: customRoot,
+      },
+      spawnImpl(cmd, args, opts) {
+        spawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      quit: () => {
+        quitCount++
+      },
+    })
+
+    assert.equal((await updater.check()).phase, 'ready')
+    const stagedExe = join(dir, 'raceData', 'updates', 'Open-Skydive-0.8.0-windows-x64.exe')
+    assert.equal(existsSync(stagedExe), true)
+    const fetchesBeforeApply = fetchCount
+
+    // Fire apply() and immediately call check() while apply() is awaiting fileSha256().
+    const applyPromise = updater.apply()
+    const checkDuringApply = await updater.check()
+    assert.equal(checkDuringApply.phase, 'ready')
+    assert.equal(fetchCount, fetchesBeforeApply)
+
+    const firstApply = await applyPromise
+    assert.deepEqual(firstApply, { action: 'restarting' })
+    assert.equal(updater.status().phase, 'restarting')
+    assert.equal(spawned.length, 1)
+    assert.equal(quitCount, 1)
+
+    // Subsequent check() and apply() after restarting latch are no-ops and preserve staged installer.
+    const checkAfterApply = await updater.check()
+    assert.equal(checkAfterApply.phase, 'restarting')
+    assert.equal(fetchCount, fetchesBeforeApply)
+    assert.equal(existsSync(stagedExe), true)
+
+    const secondApply = await updater.apply()
+    assert.deepEqual(secondApply, { action: 'restarting' })
+    assert.equal(spawned.length, 1)
+    assert.equal(quitCount, 1)
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
