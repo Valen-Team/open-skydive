@@ -16,6 +16,7 @@ import { probeConnection } from './probe.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
 import { clearPanelPosition, viewport } from '../src/viewport.mjs'
+import { createVoiceTest } from '../src/voice-test.mjs'
 import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs'
 import { Session, defaults } from '../src/session.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
@@ -89,6 +90,12 @@ let win,
 const primaryInstance = claimSingleInstance(app, () => revealWindow(win))
 const speech = new SpeechPool()
 const ocr = createOcrReader()
+const voiceTest = createVoiceTest({
+  speech,
+  send,
+  busy: () => mic || Boolean(control),
+  getConfig: () => ({ path: config.voicePath, speed: session.config.speed }),
+})
 let mic = false,
   testingMic = false,
   standby = false,
@@ -1044,6 +1051,7 @@ const turns = new SpeechTurns({
 })
 
 function stopMic() {
+  voiceTest.stop()
   testingMic = false
   targets.clear()
   stream.stop()
@@ -1373,7 +1381,7 @@ function register() {
     if (valid(e)) requests.get(id)?.(value)
   })
   ipcMain.on('pcm', (e, chunk) => {
-    if (!valid(e) || !mic || !(chunk instanceof Float32Array) || chunk.length > 2400) return
+    if (!valid(e) || !(mic || voiceTest.active) || !(chunk instanceof Float32Array) || chunk.length > 2400) return
     if (onset?.push(chunk)) {
       const { task, controller } = session
       if (session.config.fastDecision) {
@@ -1398,6 +1406,20 @@ function register() {
           // The volume meter runs locally. Keep the PCM / speech planner gate closed.
           testingMic = data === true && !mic && !control
           return testingMic
+        case 'voiceTest':
+          // One short phrase, recognised locally, with no session or control.
+          if (data === true) {
+            if (mic || control) throw Error('请先停止当前的语音或桌面控制')
+            if (!modelFiles(config.voicePath)) throw Error('运行 npm run voice:install 安装中英语音包')
+            if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone')))
+              throw Error('麦克风权限未开启')
+            testingMic = true
+            voiceTest.start()
+            return true
+          }
+          voiceTest.stop()
+          if (!mic) testingMic = false
+          return false
         case 'permissions':
           if (process.platform === 'darwin') return {
             accessibility: systemPreferences.isTrustedAccessibilityClient(false),

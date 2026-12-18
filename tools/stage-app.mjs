@@ -80,6 +80,7 @@ const sources = {
     'planning-turn.mjs',
     'session.mjs',
     'viewport.mjs',
+    'voice-test.mjs',
   ],
   ui: [
     'activity.mjs',

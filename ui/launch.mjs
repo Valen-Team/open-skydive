@@ -1,4 +1,5 @@
 import { en, t, connectionMessage, probeMessage } from './language.mjs'
+import { testPhrase } from '../src/voice-test.mjs'
 import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
 import { paint } from './art.mjs'
 import { openMic, endMic } from './media.mjs'
@@ -64,6 +65,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
 
   function stopCheck(message = '') {
     if (!micCheck) return
+    if (phraseCheck) stopPhrase()
     clearTimeout(micCheck.timer)
     micCheck = null
     endMic()
@@ -103,9 +105,76 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     }
   }
   $('micPermission').onclick = () => call('openSettings', 'microphone')
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stopCheck() })
-  window.addEventListener('pagehide', () => stopCheck())
-  window.addEventListener('blur', () => { if (micCheck?.timer) stopCheck() })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { stopCheck(); stopPhrase() } })
+  window.addEventListener('pagehide', () => { stopCheck(); stopPhrase() })
+  window.addEventListener('blur', () => { if (micCheck?.timer) stopCheck(); if (phraseCheck?.timer) stopPhrase() })
+
+  // A local test phrase: one short utterance, recognised offline and shown
+  // here only. No session, no upload and no desktop control may start from it.
+  let phraseCheck
+  const phrase = en ? testPhrase.en : testPhrase.zh
+  const phraseHint = en
+    ? 'Allow microphone access and say "open the browser". Recognition stays on this machine: nothing is uploaded and no mouse or keyboard control happens. Stops after twelve seconds.'
+    : '允许麦克风后，请说「打开浏览器」。识别只在本机进行，不上传，也不会控制鼠标键盘，12 秒后自动停止。'
+  function stopPhrase(message = '') {
+    if (!phraseCheck) return
+    clearTimeout(phraseCheck.timer)
+    phraseCheck = null
+    endMic()
+    call('voiceTest', false)
+    $('micLevel').value = 0
+    $('checkPhraseLabel').textContent = t('开始测试')
+    $('phraseResult').textContent = message || phraseHint
+  }
+  function phraseTranscript(data) {
+    const check = phraseCheck
+    if (!check) return
+    if (data.error) return stopPhrase(t('本地语音识别失败，请检查语音包后重试。'))
+    if (data.text) {
+      check.heard = true
+      if (!data.final) $('phraseResult').textContent = '… ' + data.text
+    }
+    if (data.final && check.heard) {
+      if (data.matched) return stopPhrase(t('识别正确，本地语音可用。'))
+      $('phraseResult').textContent =
+        (en ? 'Did not hear the phrase. Heard: ' : '没有听到测试短语，听到的是：') + '「' + data.text + '」'
+    }
+  }
+  $('checkPhrase').onclick = async () => {
+    if (phraseCheck) return stopPhrase()
+    if (micCheck) stopCheck()
+    const check = (phraseCheck = {})
+    $('checkPhraseLabel').textContent = t('停止测试')
+    $('micPermission').hidden = true
+    $('phraseResult').textContent = t('正在准备本地语音识别…')
+    try {
+      const allowed = await call('voiceTest', true)
+      if (check !== phraseCheck) return
+      if (!allowed) throw Error()
+      await openMic(16000, {
+        deviceId: micDevice(),
+        onEnded: () => stopPhrase(t('麦克风已断开，请重新测试。')),
+      })
+      if (check !== phraseCheck) return
+      $('phraseResult').textContent = en
+        ? 'Say "open the browser". The transcript stays on this machine.'
+        : '请说「打开浏览器」，转写只显示在本机。'
+      check.timer = setTimeout(
+        () =>
+          stopPhrase(
+            check.heard
+              ? t('没有听到测试短语，请靠近麦克风再说一次。')
+              : t('未检测到声音，请检查静音开关或更换输入设备。'),
+          ),
+        12000,
+      )
+    } catch (error) {
+      if (check !== phraseCheck) return
+      const denied = error.name === 'NotAllowedError'
+      stopPhrase(t(denied ? '请在系统隐私设置中允许麦克风访问，然后重试。' : '无法使用麦克风，请检查设备连接后重试。'))
+      $('micPermission').hidden = !denied || !['darwin', 'win32'].includes(caps.platform)
+    }
+  }
 
   async function permissions() {
     if (!caps?.platform || $('launchDesktop').hidden || compact) return
@@ -482,6 +551,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
   return {
     show,
     stopCheck,
+    stopPhrase,
+    phraseTranscript,
     refresh(next, voiceState) {
       if (caps !== next)
         $('launchGuide').checked =

@@ -765,6 +765,7 @@ function event(op, data) {
       break
     case 'endMic':
       launch?.stopCheck()
+      launch?.stopPhrase()
       endListening()
       break
     case 'voiceProgress':
@@ -774,6 +775,9 @@ function event(op, data) {
       voiceReady = true
       if (studio.active && micOn) studio.status(t('正在聆听…'))
       refresh()
+      break
+    case 'voiceTest':
+      launch?.phraseTranscript(data)
       break
     case 'studioTranscript':
       if (studio.active && micOn) {
