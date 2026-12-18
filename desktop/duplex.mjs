@@ -4,6 +4,9 @@ import { amendSpeech, awaitingReplacement } from './voice-flow.mjs'
 // A stalled decoder must not keep an approved input queued indefinitely.
 // This is a watchdog, not a speech endpoint or permission to resume.
 const holdWatchdogMs = 3000
+// Cap settled partial-stage remote decisions per turn so growing or noisy ASR
+// partials cannot trigger unbounded requests. Final transcripts always run.
+const maxPartialDecisions = 4
 
 // Only whole control utterances bypass classification. "Cancel saving" can
 // change one step of an existing task, and "click Stop" can name a button.
@@ -227,8 +230,17 @@ export class SpeechTurns {
         return
       }
       if (turn.assessmentText) turn.flow?.freeze({ discardLookup: true })
-      turn.assessmentText = candidate
       turn.assessmentAccepted = false
+      if (unfinished(candidate) || awaitingReplacement(candidate)) {
+        turn.decision?.abort()
+        turn.assessmentText = undefined
+        return
+      }
+      turn.assessmentText = candidate
+      if ((turn.partialDecisions ?? 0) >= maxPartialDecisions) {
+        turn.decision?.abort()
+        return
+      }
       this.check(turn, candidate, false)
       return
     }
@@ -278,12 +290,19 @@ export class SpeechTurns {
         if (result !== 'background') this.submit(text, result)
         return
       }
-      if (result === 'start' && !turn.committed) {
-        turn.assessmentAccepted = true
-        this.preparePartial(turn, turn.latestText ?? text)
+      if (!turn.committed) {
+        turn.partialDecisions = (turn.partialDecisions ?? 0) + 1
+        if (result === 'start') {
+          turn.assessmentAccepted = true
+          this.preparePartial(turn, turn.latestText ?? text)
+        }
       }
     } catch {
-      if (!job.signal.aborted && turn === this.current && final) {
+      if (!job.signal.aborted && turn === this.current) {
+        if (!final) {
+          turn.partialDecisions = (turn.partialDecisions ?? 0) + 1
+          return
+        }
         this.pauseHeld(turn)
         turn.flow?.reject()
         turn.draft?.cancel()
