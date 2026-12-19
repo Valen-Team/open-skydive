@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import koffi from 'koffi'
 import {
   LINUX_ROLE,
   createLinuxAxReader,
   isSensitiveRole,
+  linuxAxApi,
   mapRole,
   sanitizeText,
 } from '../desktop/ax-linux.mjs'
@@ -130,6 +133,7 @@ function makeFakeLinuxApi({
     equal(a, b) {
       return Boolean(a && b && a.id === b.id)
     },
+    windowToken: (ref) => ref.id,
     release(ref) {
       if (!ref) return
       if (!retained.has(ref.token)) {
@@ -157,6 +161,112 @@ function makeTree(nodes) {
 }
 
 const AREA = { x: 0, y: 0, width: 1000, height: 700 }
+
+test(
+  'libatspi initializes on a private bus',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    try {
+      koffi.load('libatspi.so.0')
+    } catch {
+      return t.skip('libatspi is not installed')
+    }
+    // Exercise the real FFI declarations without connecting to a user's desktop.
+    const probe = `
+    import assert from 'node:assert/strict'
+    import { linuxAxApi } from './desktop/ax-linux.mjs'
+    process.env.AT_SPI_BUS_ADDRESS = process.env.DBUS_SESSION_BUS_ADDRESS
+    const api = linuxAxApi()
+    assert.ok(api.isSupported())
+    assert.ok(api.isAvailable())
+    api.close()
+  `
+    const result = spawnSync(
+      'dbus-run-session',
+      ['--', process.execPath, '--input-type=module', '-e', probe],
+      {
+        cwd: new URL('../', import.meta.url),
+        env: { PATH: process.env.PATH },
+        timeout: 10000,
+        encoding: 'utf8',
+      },
+    )
+    if (result.error?.code === 'ENOENT')
+      return t.skip('dbus-run-session is not installed')
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+  },
+)
+
+test('native bridge decodes AtspiRect and releases only owned resources', () => {
+  const rect = Int32Array.of(-20, 10, 200, 50)
+  const calls = []
+  let result = 0
+  const symbols = {
+    atspi_init: () => {
+      calls.push('init')
+      return result
+    },
+    atspi_set_timeout: () => {},
+    atspi_exit: () => calls.push('exit'),
+    atspi_component_get_extents: () => koffi.address(rect),
+    atspi_component_get_accessible_at_point: (ref, x, y, type, error) => {
+      if (x === 1) error[0] = 3n
+      if (x === 2) throw Error('AT-SPI unavailable')
+      return null
+    },
+    g_error_free: (ptr) => calls.push(['errorFree', ptr]),
+    atspi_rect_free: (ptr) => calls.push(['free', ptr]),
+    g_object_ref: (ptr) => {
+      calls.push(['ref', ptr])
+      return ptr
+    },
+    g_object_unref: (ptr) => calls.push(['unref', ptr]),
+  }
+  const bridge = () =>
+    linuxAxApi({
+      ...koffi,
+      load: () => ({ func: (decl) => symbols[decl.match(/(\w+)\(/)[1]] }),
+    })
+  const api = bridge()
+  assert.equal(api.isAvailable(), true)
+  assert.deepEqual(api.getExtents(1n), {
+    x: -20,
+    y: 10,
+    width: 200,
+    height: 50,
+  })
+  assert.equal(api.getAccessibleAtPoint(1n, 0, 0), null)
+  assert.equal(api.getAccessibleAtPoint(1n, 1, 0), undefined)
+  assert.equal(api.getAccessibleAtPoint(1n, 2, 0), undefined)
+  const first = api.windowToken(1n)
+  assert.equal(api.windowToken(1n), first)
+  assert.notEqual(api.windowToken(2n), first)
+  assert.notEqual(api.windowToken(1n), first)
+  api.close()
+  api.close()
+  assert.deepEqual(calls, [
+    'init',
+    ['free', koffi.address(rect)],
+    ['errorFree', 3n],
+    ['ref', 1n],
+    ['unref', 1n],
+    ['ref', 2n],
+    ['unref', 2n],
+    ['ref', 1n],
+    ['unref', 1n],
+    'exit',
+  ])
+
+  for (result of [1, 2]) {
+    calls.length = 0
+    const other = bridge()
+    assert.equal(other.isAvailable(), result === 1)
+    assert.equal(other.isAvailable(), result === 1)
+    other.close()
+    assert.deepEqual(calls, ['init'])
+  }
+})
 
 test('helper functions sanitize names, map roles and flag password roles', () => {
   assert.equal(sanitizeText('  Hello\u0001\nWorld  '), 'Hello World')
@@ -413,7 +523,7 @@ test('snapshot exports visible controls, context and states, protects passwords 
   assert.ok(res.stats.skippedUnnamed >= 1)
   assert.ok(res.stats.prunedOutOfArea >= 1)
   assert.equal(res.stats.protectedCount, 1)
-  assert.equal(res.observation.windowId, '5000:0')
+  assert.equal(res.observation.windowId, '5000:win1')
   for (const c of candidates) assert.ok(res.observation.bindings[c.id])
   assert.ok(
     !JSON.stringify(res.observation.bindings).includes(SENTINEL_PASSWORD),
@@ -819,6 +929,94 @@ test('hitTest verifies the reviewed control, climbs passthrough labels and repor
   assert.equal(directApi.activeRefs, 0)
 })
 
+test('hitTest follows nested hits, respects new masks and rejects window replacement', () => {
+  const rect = { x: 100, y: 100, width: 80, height: 30 }
+  const nodes = makeTree({
+    desktop: { children: ['app'] },
+    app: { pid: 5000, children: ['main'] },
+    main: {
+      role: LINUX_ROLE.FRAME,
+      rect: AREA,
+      children: ['panel'],
+      states: { active: true },
+    },
+    panel: {
+      role: LINUX_ROLE.PANEL,
+      parent: 'main',
+      rect: AREA,
+      children: ['save'],
+    },
+    save: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'panel',
+      name: 'Save',
+      rect,
+      children: ['label'],
+    },
+    label: { role: LINUX_ROLE.LABEL, parent: 'save', rect },
+  })
+  let now = 0
+  const api = makeFakeLinuxApi({ nodes })
+  const reader = createLinuxAxReader(api, () => now)
+  const snapshot = (opts) => reader.snapshot({ pid: 5000, area: AREA, ...opts })
+  const binding = snapshot().observation.bindings.c1
+  const hit = (opts) => {
+    const res = reader.hitTest({
+      binding,
+      area: AREA,
+      point: { x: 120, y: 110 },
+      ...opts,
+    })
+    assert.equal(api.activeRefs, 0)
+    assert.equal(api.doubleReleases, 0)
+    return res
+  }
+  const child = (ref) => api.getChildAt(ref, 0)
+  api.getAccessibleAtPoint = child
+  assert.equal(hit().matched, true)
+  const maskRects = [{ x: 170, y: 110, width: 20, height: 10 }]
+  assert.deepEqual(snapshot({ maskRects }).observation.candidates, [])
+  assert.equal(hit({ maskRects }).ok, false)
+  assert.equal(hit({ maskRects: [rect] }).ok, false)
+
+  nodes.get('label').role = LINUX_ROLE.PASSWORD_TEXT
+  assert.equal(hit().reason, 'sensitive_target')
+  api.getAccessibleAtPoint = (ref) =>
+    ref.id === 'save' ? undefined : child(ref)
+  assert.equal(hit().reason, 'unverifiable_hit')
+  nodes.get('label').role = LINUX_ROLE.LABEL
+  api.getAccessibleAtPoint = (ref) => {
+    now += 10
+    return child(ref)
+  }
+  assert.equal(hit({ budgetMs: 15 }).reason, 'timeout')
+  api.getAccessibleAtPoint = (ref) =>
+    api.makeRef(ref.id === 'panel' ? 'label' : 'panel')
+  assert.equal(hit().ok, false)
+
+  api.getAccessibleAtPoint = child
+  nodes.set('other', { ...nodes.get('main') })
+  nodes.get('app').children.push('other')
+  assert.equal(hit().reason, 'window_ambiguous')
+  nodes.get('app').children = ['other']
+  nodes.get('panel').parent = 'other'
+  assert.equal(hit().reason, 'window_changed')
+  assert.notEqual(snapshot().observation.windowId, binding.windowId)
+  assert.equal(api.activeRefs, 0)
+
+  // Replace the focused window at the same index during a snapshot.
+  const swapped = makeFakeLinuxApi({
+    nodes,
+    hook: ({ name, id }) => {
+      if (name === 'getName' && id === 'save')
+        nodes.get('app').children = ['main']
+    },
+  })
+  const stale = createLinuxAxReader(swapped).snapshot({ pid: 5000, area: AREA })
+  assert.equal(stale.reason, 'window_changed')
+  assert.equal(swapped.activeRefs, 0)
+})
+
 test('hitTest rejects stale, mismatched, sensitive, occluded and unrelated targets', () => {
   const nodes = makeTree({
     desktop: { children: ['app'] },
@@ -930,6 +1128,12 @@ test('hitTest rejects stale, mismatched, sensitive, occluded and unrelated targe
 
   assert.equal(run('save').ok, true)
   assert.equal(
+    run('save', {
+      maskRects: [{ x: 170, y: 110, width: 20, height: 10 }],
+    }).reason,
+    'occluded',
+  )
+  assert.equal(
     run('save', { point: { x: 1500, y: 115 } }).reason,
     'out_of_area',
   )
@@ -1024,7 +1228,7 @@ test('hitTest rejects stale, mismatched, sensitive, occluded and unrelated targe
   const focusMoved = createLinuxAxReader(focusApi).hitTest({
     binding: {
       pid: 5000,
-      windowId: '5000:0',
+      windowId: '5000:win1',
       role: 'button',
       name: 'Save',
       context: '',

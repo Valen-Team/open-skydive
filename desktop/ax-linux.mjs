@@ -213,6 +213,11 @@ const isVisibleRect = (rect, area, maskRects) =>
 const panelRectsFrom = (request) =>
   (request.panels ?? (request.panel ? [request.panel] : [])).filter(validRect)
 
+const masksFrom = (request, panels) =>
+  panels.concat(
+    Array.isArray(request.maskRects) ? request.maskRects.filter(validRect) : [],
+  )
+
 function normalizeRect(rect, area) {
   return {
     x: clamp(
@@ -371,29 +376,27 @@ function resolveWindowStrict(api, appElem, pid, options, budget) {
         states.visible &&
         !states.iconified
       ) {
-        active.push({ ref: child, key: `${pid}:${i}` })
+        active.push(child)
       } else {
         api.release(child)
       }
     }
     if (budget.expired()) return { ok: false, reason: 'timeout' }
     if (active.length === 0) return { ok: false, reason: 'no_focused_window' }
-    if (options.expectedWindowId) {
-      picked = active.find((w) => w.key === options.expectedWindowId) ?? null
-      if (!picked) return { ok: false, reason: 'window_changed' }
-    } else {
-      if (active.length > 1) return { ok: false, reason: 'window_ambiguous' }
-      picked = active[0]
-    }
+    if (active.length > 1) return { ok: false, reason: 'window_ambiguous' }
+    picked = active[0]
+    const windowId = `${pid}:${api.windowToken(picked)}`
+    if (options.expectedWindowId && options.expectedWindowId !== windowId)
+      return { ok: false, reason: 'window_changed' }
+    const windowRect = api.getExtents(picked)
     if (budget.expired()) return { ok: false, reason: 'timeout' }
-    const windowRect = api.getExtents(picked.ref)
     if (!validRect(windowRect))
       return { ok: false, reason: 'window_unconfirmed' }
     ok = true
-    return { ok: true, winElem: picked.ref, windowId: picked.key, windowRect }
+    return { ok: true, winElem: picked, windowId, windowRect }
   } finally {
     for (const w of active) {
-      if (!ok || w !== picked) api.release(w.ref)
+      if (!ok || w !== picked) api.release(w)
     }
   }
 }
@@ -601,10 +604,7 @@ export function createLinuxAxReader(
     const maxNameChars = request.maxNameChars ?? DEFAULT_MAX_NAME_CHARS
     const budget = makeBudget(startedAt, budgetMs)
     const panelRects = panelRectsFrom(request)
-    const extraMasks = Array.isArray(request.maskRects)
-      ? request.maskRects.filter(validRect).map((r) => ({ ...r }))
-      : []
-    const maskRects = [...panelRects, ...extraMasks]
+    const maskRects = masksFrom(request, panelRects)
 
     budget.apply()
     const found = findApplication(api, pid, budget)
@@ -875,7 +875,9 @@ export function createLinuxAxReader(
     const panelRects = panelRectsFrom(request)
     if (panelRects.some((p) => pointInRect(point, p)))
       return finish({ ok: false, reason: 'occluded_by_panel' })
-    const maskRects = [...panelRects]
+    const maskRects = masksFrom(request, panelRects)
+    if (maskRects.some((m) => pointInRect(point, m)))
+      return finish({ ok: false, reason: 'occluded' })
 
     budget.apply()
     const found = findApplication(api, binding.pid, budget)
@@ -900,16 +902,16 @@ export function createLinuxAxReader(
         return finish({ ok: false, reason: 'outside_window' })
       if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
 
-      const hit = api.getAccessibleAtPoint(focusedWin, point.x, point.y)
-      if (!hit) return finish({ ok: false, reason: 'no_hit' })
-      current = hit
-
-      for (let hop = 0; hop < MAX_HIT_HOPS && current; hop++) {
+      current = api.getAccessibleAtPoint(focusedWin, point.x, point.y)
+      if (current === undefined)
+        return finish({ ok: false, reason: 'unverifiable_hit' })
+      if (!current) return finish({ ok: false, reason: 'no_hit' })
+      let depth = 1
+      while (current && stats.hops < MAX_HIT_HOPS) {
         if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
-        stats.hops = hop + 1
         const roleId = api.getRole(current)
         if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
-        if (!Number.isInteger(roleId) || roleId < 0)
+        if (!Number.isInteger(roleId) || roleId <= LINUX_ROLE.INVALID)
           return finish({ ok: false, reason: 'unreadable' })
         if (isSensitiveRole(roleId))
           return finish({ ok: false, reason: 'sensitive_target' })
@@ -917,6 +919,24 @@ export function createLinuxAxReader(
           return finish({ ok: false, reason: 'target_mismatch' })
         }
 
+        // AT-SPI may return just the immediate child. Find the deepest hit
+        // before walking back up through labels to the reviewed control.
+        if (stats.hops === 0) {
+          budget.apply()
+          const child = api.getAccessibleAtPoint(current, point.x, point.y)
+          if (child === undefined)
+            return finish({ ok: false, reason: 'unverifiable_hit' })
+          if (child && !api.equal(child, current)) {
+            api.release(current)
+            current = child
+            if (++depth > maxHops)
+              return finish({ ok: false, reason: 'unverifiable_hit' })
+            continue
+          }
+          if (child) api.release(child)
+          if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
+        }
+        stats.hops++
         const role = mapRole(roleId)
         if (role != null) {
           if (role !== binding.role)
@@ -1038,24 +1058,32 @@ export function createLinuxAxReader(
 }
 
 // Lazy libatspi binding through the existing koffi dependency; no new npm packages.
-export function linuxAxApi() {
+export function linuxAxApi(koffiRef = null) {
   let loaded = false
   let fns = null
-  let koffiRef = null
   let gArrayStruct = null
+  let rectStruct = null
   let initState = null
+  let ownsInit = false
+  let lastWindow = null
+  let token = null
   let closed = false
 
   function load() {
     if (loaded) return Boolean(fns)
     loaded = true
-    if (process.platform !== 'linux') return false
+    if (!koffiRef && process.platform !== 'linux') return false
     try {
-      const require = createRequire(import.meta.url)
-      koffiRef = require('koffi')
-      gArrayStruct = koffiRef.struct('LinuxAtspiGArray', {
+      koffiRef ??= createRequire(import.meta.url)('koffi')
+      gArrayStruct = koffiRef.struct({
         data: 'void *',
         len: 'uint32',
+      })
+      rectStruct = koffiRef.struct({
+        x: 'int32',
+        y: 'int32',
+        width: 'int32',
+        height: 'int32',
       })
       const lib = koffiRef.load('libatspi.so.0')
       const glib = koffiRef.load('libglib-2.0.so.0')
@@ -1099,8 +1127,10 @@ export function linuxAxApi() {
         ),
         rectFree: lib.func('void atspi_rect_free(void *rect)'),
         hitAtPoint: lib.func(
-          'void *atspi_component_get_accessible_at_point(void *comp, int x, int y, int ctype, void *err)',
+          'void *atspi_component_get_accessible_at_point(void *comp, int x, int y, int ctype, _Inout_ void **err)',
         ),
+        errorFree: glib.func('void g_error_free(void *err)'),
+        ref: gobject.func('void *g_object_ref(void *obj)'),
         unref: gobject.func('void g_object_unref(void *obj)'),
         gArrayFree: glib.func('void *g_array_free(void *arr, int free_seg)'),
         gFree: glib.func('void g_free(void *ptr)'),
@@ -1117,7 +1147,8 @@ export function linuxAxApi() {
     if (initState !== null) return initState
     try {
       const result = fns.init()
-      initState = result === 1
+      ownsInit = result === 0
+      initState = ownsInit || result === 1
       if (initState) fns.setTimeout(500, 200)
     } catch {
       initState = false
@@ -1251,18 +1282,7 @@ export function linuxAxApi() {
       try {
         rect = fns.getExtents(ref, 0, null) // ATSPI_COORD_TYPE_SCREEN
         if (!rect) return null
-        const decoded = koffiRef.decode(rect, {
-          x: 'int32',
-          y: 'int32',
-          width: 'int32',
-          height: 'int32',
-        })
-        return {
-          x: decoded.x,
-          y: decoded.y,
-          width: decoded.width,
-          height: decoded.height,
-        }
+        return koffiRef.decode(rect, rectStruct)
       } catch {
         return null
       } finally {
@@ -1273,14 +1293,18 @@ export function linuxAxApi() {
         }
       }
     },
+    // null is an empty hit. A failed query must never confirm a leaf.
     getAccessibleAtPoint(ref, x, y) {
-      if (!ensureInit() || closed) return null
+      if (!ensureInit()) return undefined
+      const error = [null]
       try {
-        return (
-          fns.hitAtPoint(ref, Math.round(x), Math.round(y), 0, null) || null
-        )
+        const hit = fns.hitAtPoint(ref, Math.round(x), Math.round(y), 0, error)
+        if (!error[0]) return hit || null
+        if (hit) fns.unref(hit)
       } catch {
-        return null
+        return undefined
+      } finally {
+        if (error[0]) fns.errorFree(error[0])
       }
     },
     getAccessibleId(ref) {
@@ -1291,6 +1315,16 @@ export function linuxAxApi() {
       } catch {
         return null
       }
+    },
+    // Keep one proxy alive so its address cannot be reused for a different
+    // window. Only the opaque token crosses the worker boundary.
+    windowToken(ref) {
+      if (!this.equal(ref, lastWindow)) {
+        if (lastWindow) fns.unref(lastWindow)
+        lastWindow = fns.ref(ref)
+        token = randomUUID()
+      }
+      return token
     },
     equal(a, b) {
       if (!a || !b) return false
@@ -1309,7 +1343,8 @@ export function linuxAxApi() {
     close() {
       if (closed) return
       closed = true
-      if (initState === true && fns) {
+      if (lastWindow) fns.unref(lastWindow)
+      if (ownsInit) {
         try {
           fns.exit()
         } catch {}
