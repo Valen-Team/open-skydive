@@ -186,6 +186,36 @@ function macApi({ systemPreferences }) {
         release(list)
       }
     },
+    windowBounds(id) {
+      if (!Number.isInteger(id) || id <= 0) return null
+      // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
+      const list = copyWindowInfo(17, 0)
+      if (!list) return null
+      try {
+        const count = arrayCount(list)
+        for (let i = 0; i < count; i++) {
+          const dict = arrayValue(list, i)
+          if (!dict) continue
+          const layerRef = kLayer && dictValue(dict, kLayer)
+          if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
+          const pidRef = kPid && dictValue(dict, kPid)
+          if (!pidRef || !cfNumber(pidRef, 3, intBuf) || intBuf.readInt32LE(0) !== id) continue
+          const alphaRef = kAlpha && dictValue(dict, kAlpha)
+          if (alphaRef && cfNumber(alphaRef, 6, doubleBuf) && doubleBuf.readDoubleLE(0) <= 0) continue
+          const boundsRef = kBounds && dictValue(dict, kBounds)
+          if (!boundsRef || !rectFromDict(boundsRef, rectBuf)) continue
+          const x = rectBuf.readDoubleLE(0)
+          const y = rectBuf.readDoubleLE(8)
+          const width = rectBuf.readDoubleLE(16)
+          const height = rectBuf.readDoubleLE(24)
+          if (width < 2 || height < 2) continue
+          return { x, y, width, height }
+        }
+        return null
+      } finally {
+        release(list)
+      }
+    },
     foreground() {
       const current = workspace && object(workspace, frontSel)
       return (current && pid(current, pidSel)) || 0
@@ -270,6 +300,7 @@ export function openMac(platform, _display, api = macApi(platform)) {
     foreground,
     screenLocked: () => !closed && Boolean(api.screenLocked?.()),
     windowOwnerAt: (pos) => (!closed && typeof api.windowOwnerAt === 'function' ? api.windowOwnerAt(pos) : null),
+    windowBounds: (id) => (!closed && typeof api.windowBounds === 'function' ? api.windowBounds(id) : null),
     focusName: (id) => !closed && api.focusName?.(id),
     activate(id) {
       assertScreenUnlocked(platform.powerMonitor, api.screenLocked)

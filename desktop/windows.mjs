@@ -72,10 +72,20 @@ function user32() {
   const owner = lib.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const lastInput = lib.func('int GetLastInputInfo(void *)')
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
+  const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
+  const rectBuf = Buffer.alloc(16)
   const gui = Buffer.alloc(GUI_THREAD_INFO_SIZE)
   const info = Buffer.alloc(8)
   info.writeUInt32LE(info.length)
   return {
+    windowRect(hwnd) {
+      if (!getRect(hwnd, rectBuf)) return null
+      const left = rectBuf.readInt32LE(0)
+      const top = rectBuf.readInt32LE(4)
+      const right = rectBuf.readInt32LE(8)
+      const bottom = rectBuf.readInt32LE(12)
+      return right > left && bottom > top ? { left, top, right, bottom } : null
+    },
     current: lib.func('uintptr_t GetForegroundWindow()'),
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
@@ -255,6 +265,26 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
       if (closed || windowId(hwnd) !== target || (foreground() !== target && !api.activate(hwnd)))
         throw Error('无法确认目标窗口，已取消输入')
       // Control.restore also waits for an exact foreground match before typing.
+    },
+    windowBounds(target) {
+      if (closed || !target) return null
+      try {
+        const hwnd = BigInt(String(target).split(':')[0])
+        if (windowId(hwnd) !== target) return null
+        const bounds = api.windowRect?.(hwnd)
+        if (!bounds) return null
+        const toDip = screen?.screenToDipPoint
+        if (typeof toDip !== 'function') return null
+        const topLeft = toDip({ x: bounds.left, y: bounds.top })
+        const bottomRight = toDip({ x: bounds.right, y: bounds.bottom })
+        if (!topLeft || !bottomRight || ![topLeft.x, topLeft.y, bottomRight.x, bottomRight.y].every(Number.isFinite))
+          return null
+        const width = Math.round(bottomRight.x - topLeft.x)
+        const height = Math.round(bottomRight.y - topLeft.y)
+        return width > 0 && height > 0 ? { x: Math.round(topLeft.x), y: Math.round(topLeft.y), width, height } : null
+      } catch {
+        return null
+      }
     },
     sample() {
       if (closed) throw Error(inputError)

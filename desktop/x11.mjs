@@ -67,6 +67,12 @@ function x11Api() {
   const rootWindow = x.func('unsigned long XDefaultRootWindow(void *)')
   const getFocus = x.func('int XGetInputFocus(void *, _Out_ unsigned long *, _Out_ int *)')
   const setFocus = x.func('int XSetInputFocus(void *, unsigned long, int, unsigned long)')
+  const getGeometry = x.func(
+    'int XGetGeometry(void *, unsigned long, _Out_ unsigned long *, _Out_ int *, _Out_ int *, _Out_ unsigned int *, _Out_ unsigned int *, _Out_ unsigned int *, _Out_ unsigned int *)',
+  )
+  const translateCoordinates = x.func(
+    'int XTranslateCoordinates(void *, unsigned long, unsigned long, int, int, _Out_ int *, _Out_ int *, _Out_ unsigned long *)',
+  )
   const move = test.func('int XTestFakeMotionEvent(void *, int, int, int, unsigned long)')
   const button = test.func('int XTestFakeButtonEvent(void *, unsigned int, int, unsigned long)')
   const keyboard = test.func('int XTestFakeKeyEvent(void *, unsigned int, int, unsigned long)')
@@ -91,6 +97,22 @@ function x11Api() {
     activate(id) {
       setFocus(connection, id, 2, 0)
       flush()
+    },
+    windowRect(id) {
+      const destX = [0],
+        destY = [0],
+        child = [0],
+        geomRoot = [0],
+        geomX = [0],
+        geomY = [0],
+        width = [0],
+        height = [0],
+        border = [0],
+        depth = [0]
+      if (!translateCoordinates(connection, id, root, 0, 0, destX, destY, child)) return null
+      if (!getGeometry(connection, id, geomRoot, geomX, geomY, width, height, border, depth)) return null
+      if (!(width[0] > 0 && height[0] > 0)) return null
+      return { x: destX[0], y: destY[0], width: width[0], height: height[0] }
     },
     pointer() {
       const buttons = [0],
@@ -197,6 +219,22 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
     activate(id) {
       if (closed || !validWindow(id)) throw Error('无法确认目标窗口，已取消输入')
       api.activate(id)
+    },
+    windowBounds(id) {
+      if (closed || !validWindow(id)) return null
+      try {
+        const raw = api.windowRect?.(id)
+        if (!raw || !(raw.width > 0 && raw.height > 0)) return null
+        const topLeft = toDip({ x: raw.x, y: raw.y })
+        const bottomRight = toDip({ x: raw.x + raw.width, y: raw.y + raw.height })
+        const width = Math.round(bottomRight.x - topLeft.x)
+        const height = Math.round(bottomRight.y - topLeft.y)
+        return width > 0 && height > 0
+          ? { x: Math.round(topLeft.x), y: Math.round(topLeft.y), width, height }
+          : null
+      } catch {
+        return null
+      }
     },
     sample() {
       if (closed) throw Error(inputError)

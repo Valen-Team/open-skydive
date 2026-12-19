@@ -49,6 +49,9 @@ function fixture() {
     unicode(utf16, length, down) {
       env.events.push(['unicode', utf16.toString('utf16le'), length, down])
     },
+    windowBounds(id) {
+      return id === env.active ? env.windowBounds : null
+    },
     close() {
       env.closed++
     },
@@ -269,4 +272,18 @@ test('macOS handles negative-origin secondary display coordinates and cross-disp
     ['button', 2, -960, -200, 0, 1],
     ['move', 5, 400, 300, 0],
   ])
+})
+
+
+test('macOS driver forwards windowBounds for the focused target and fails closed after close', () => {
+  const { env, driver, api } = fixture()
+  env.windowBounds = { x: 120, y: 80, width: 640, height: 480 }
+  const target = driver.foreground()
+  assert.deepEqual(driver.windowBounds(target), env.windowBounds)
+  assert.equal(driver.windowBounds(target + 1), null)
+  delete api.windowBounds
+  assert.equal(driver.windowBounds(target), null)
+  api.windowBounds = () => env.windowBounds
+  driver.close()
+  assert.equal(driver.windowBounds(target), null)
 })

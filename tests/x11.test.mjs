@@ -95,3 +95,38 @@ test('openX11 uses screen DIP/physical mapping for negative-origin and mixed-DPI
   assert.deepEqual(driver.sample(), { x: 250, y: 150, esc: false, typing: false, buttons: 0 })
   driver.close()
 })
+
+
+test('openX11 windowBounds maps physical window geometry to DIPs across mixed-DPI monitors', () => {
+  const api = {
+    scanCode: (name) => (name === 'escape' ? 9 : 0),
+    foreground: () => 42,
+    activate() {},
+    pointer: () => ({ x: 0, y: 0, buttons: 0 }),
+    keymap: () => Buffer.alloc(32),
+    move() {},
+    button() {},
+    key() {},
+    flush() {},
+    close() {},
+    windowRect: (id) => (id === 42 ? { x: 2420, y: 300, width: 400, height: 200 } : null),
+  }
+  const screen = {
+    dipToScreenPoint({ x, y }) {
+      return x < 0 ? { x: x + 1920, y } : { x: 1920 + x * 2, y: y * 2 }
+    },
+    screenToDipPoint({ x, y }) {
+      return x < 1920 ? { x: x - 1920, y } : { x: Math.round((x - 1920) / 2), y: Math.round(y / 2) }
+    },
+  }
+  const driver = openX11(
+    { clipboard: {}, screen },
+    { id: 2, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    api,
+  )
+  assert.deepEqual(driver.windowBounds(42), { x: 250, y: 150, width: 200, height: 100 })
+  assert.equal(driver.windowBounds(1), null)
+  assert.equal(driver.windowBounds(0), null)
+  driver.close()
+  assert.equal(driver.windowBounds(42), null)
+})

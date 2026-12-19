@@ -665,6 +665,8 @@ const translations = {
   '所选显示器不可用，请重新选择屏幕': 'Selected display is unavailable. Please choose a display again.',
   '所选工作区不属于当前显示器，请重新框选': 'Selected workspace does not match this display. Please select it again.',
   '显示器已变化，已退出桌面控制，请重新选择屏幕': 'Display changed. Exited desktop control; please select a screen again.',
+  '目标窗口已移动到其他显示器或共享区域外，已退出桌面控制，请重新选择屏幕':
+    'Target window moved to another display or outside the shared area. Exited desktop control; please select a screen again.',
   '无法唯一确定所选显示器画面，请重新选择屏幕（不会回退到主屏）':
     'Could not uniquely identify the selected display source. Please choose a display again (will not fall back to the primary screen).',
   '无法获取所选显示器画面，请检查录屏权限或重新选择屏幕（不会回退到主屏）':

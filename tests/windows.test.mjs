@@ -21,6 +21,7 @@ function fixture({
   virtualScreen = { left: 0, top: 0, width: 1920, height: 1080 },
   withMetric = true,
   dipToScreenPoint,
+  screenToDipPoint,
 } = {}) {
   const monitor = {
     point: { x: 20, y: 42 },
@@ -33,6 +34,7 @@ function fixture({
         x: Math.round(x * 1.5),
         y: Math.round(y * 1.5),
       })),
+    ...(screenToDipPoint ? { screenToDipPoint } : {}),
   }
   const env = {
     batches: [],
@@ -615,4 +617,21 @@ test('Windows cross-display borrow/click/return across mixed-DPI primary (2x) an
     [4, 0],
     [MOVE_VIRTUAL, Math.round(((800 - -1920) * 65535) / 4799), Math.round((600 * 65535) / 1799)],
   ])
+})
+
+
+test('Windows windowBounds converts physical GetWindowRect bounds to DIPs for the active target', () => {
+  const { driver, env, api } = fixture({
+    screenToDipPoint: ({ x, y }) => ({ x: Math.round(x / 1.5), y: Math.round(y / 1.5) }),
+  })
+  api.windowRect = () => ({ left: 150, top: 90, right: 450, bottom: 390 })
+  const target = driver.foreground()
+  assert.deepEqual(driver.windowBounds(target), { x: 100, y: 60, width: 200, height: 200 })
+  env.pid++
+  assert.equal(driver.windowBounds(target), null)
+  env.pid--
+  api.windowRect = () => null
+  assert.equal(driver.windowBounds(target), null)
+  driver.close()
+  assert.equal(driver.windowBounds(target), null)
 })

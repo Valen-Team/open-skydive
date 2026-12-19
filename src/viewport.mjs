@@ -1,5 +1,28 @@
 import { toPoint } from './actions.mjs'
 
+export function rectsOverlap(a, b) {
+  return Boolean(
+    a &&
+      b &&
+      Number.isFinite(a.x) &&
+      Number.isFinite(a.y) &&
+      Number.isFinite(a.width) &&
+      Number.isFinite(a.height) &&
+      Number.isFinite(b.x) &&
+      Number.isFinite(b.y) &&
+      Number.isFinite(b.width) &&
+      Number.isFinite(b.height) &&
+      a.width > 0 &&
+      a.height > 0 &&
+      b.width > 0 &&
+      b.height > 0 &&
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y,
+  )
+}
+
 // Display coordinates use Electron DIPs. Screenshots may have a different pixel density.
 export function viewport(bounds, selection) {
   if (selection == null) return { ...bounds }

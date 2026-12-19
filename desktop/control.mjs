@@ -1,7 +1,7 @@
 import { delay, isAxClick, ocrTarget, toPoint, tween, visibleOnly } from '../src/actions.mjs'
 import { untilAbort } from '../src/planning-turn.mjs'
 import { verifyOcrClick } from './ocr.mjs'
-import { clearPanelPosition, panelCornerPosition, panelPointsFor, viewport } from '../src/viewport.mjs'
+import { clearPanelPosition, panelCornerPosition, panelPointsFor, rectsOverlap, viewport } from '../src/viewport.mjs'
 import {
   JitterFilter,
   findDisplayById,
@@ -29,6 +29,8 @@ function contains(rect, p) {
 }
 
 const CLICK_ACTIONS = new Set(['click', 'doubleClick', 'rightClick'])
+export const TARGET_OUTSIDE_AREA_MESSAGE =
+  '目标窗口已移动到其他显示器或共享区域外，已退出桌面控制，请重新选择屏幕'
 
 export const DEFAULT_DRIVER_CAPABILITIES = Object.freeze({
   backend: 'native',
@@ -121,6 +123,7 @@ export class Control {
     this.activePointerInput = false
     this.activeBorrow = null
     this.lastBorrowMetrics = null
+    this.targetOutOfAreaNotified = false
     this.abortController = new AbortController()
     const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
     if (!open) throw Error('此系统暂不支持控制桌面')
@@ -190,6 +193,7 @@ export class Control {
     const onPanel = hasPointer ? contains(this.panel.getBounds(), current) : false
     if (this.capabilities.focusTracking && !this.panel.isFocused()) {
       const id = this.driver.foreground()
+      if (id && id !== this.target) this.targetOutOfAreaNotified = false
       if (id) this.target = id
       this.events.focus?.(id)
     }
@@ -223,12 +227,45 @@ export class Control {
     assertScreenUnlocked(this.powerMonitor, this.driver.screenLocked)
   }
 
+  targetWindowBounds() {
+    if (this.closed || !this.capabilities.focusTracking || this.target == null) return null
+    try {
+      const rect = this.driver.windowBounds?.(this.target)
+      if (
+        !rect ||
+        !['x', 'y', 'width', 'height'].every((key) => Number.isFinite(rect[key])) ||
+        rect.width <= 0 ||
+        rect.height <= 0
+      )
+        return null
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    } catch {
+      return null
+    }
+  }
+
+  assertTargetInArea() {
+    const bounds = this.targetWindowBounds()
+    if (!bounds) return
+    if (rectsOverlap(bounds, this.area)) {
+      this.targetOutOfAreaNotified = false
+      return
+    }
+    const message = TARGET_OUTSIDE_AREA_MESSAGE
+    if (!this.targetOutOfAreaNotified) {
+      this.targetOutOfAreaNotified = true
+      this.events.displayLost?.(message)
+    }
+    throw Error(message)
+  }
+
   assertDisplay() {
     this.assertUnlocked()
     this.driver.assertActive?.()
     if (!this.isDisplayValid()) {
       throw Error('显示器已变化，请重新打开电脑控制')
     }
+    this.assertTargetInArea()
   }
 
   async restore(signal) {

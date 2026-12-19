@@ -1567,6 +1567,13 @@ function suspendCaptureAndBridge(reason = 'tray-hide') {
   if (reason === 'power-suspend') send('powerSuspend')
 }
 
+function exitDesktopForDisplay(message) {
+  if (!control && !pendingPortal) return
+  geminiLive?.notifyDisplayChanged()
+  closeSession()
+  send('error', message)
+}
+
 function closeSession() {
   stopLive('exit')
   if (control) {
@@ -1801,6 +1808,7 @@ async function configure(options, notify = true) {
           closeSession()
           send('error', reason)
         },
+        displayLost: (message) => exitDesktopForDisplay(message),
       }, portal ? () => portal : undefined)
       effectiveSettings = applyControlCapabilitiesToSettings(settings, control.capabilities)
       makePanel()
@@ -2437,11 +2445,7 @@ else app.whenReady().then(async () => {
       // The menu bar and Dock can change the work area without changing capture coordinates.
       if (metrics?.length === 1 && metrics[0] === 'workArea') return
       selecting?.destroy()
-      if (control || pendingPortal) {
-        geminiLive?.notifyDisplayChanged()
-        closeSession()
-        send('error', '显示器已变化，已退出桌面控制，请重新选择屏幕')
-      }
+      if (control || pendingPortal) exitDesktopForDisplay('显示器已变化，已退出桌面控制，请重新选择屏幕')
     })
   }
   electron.powerMonitor.on('suspend', () => {
