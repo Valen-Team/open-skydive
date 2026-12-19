@@ -56,7 +56,7 @@ export function saveAskPolicy(policy, storage = localStorage) {
 export function askPolicyNote(policy, { dual = false, migrated = false } = {}) {
   const base =
     policy === 'turbo'
-      ? 'Turbo 仅本次会话生效（切换共享范围、结束控制或重启即清除）：可加速已验证的连续编辑、导航与非敏感拖动；发送消息、终端、密码字段、删除、支付、发布、授权及高风险操作仍逐次确认。'
+      ? 'Turbo 仅本次会话生效。单脑模式下，文字指令可自动执行点击、输入、拖动、Enter 和 Shift+Enter，也可自动发送普通单行消息。语音指令发送消息、多行消息、密码字段、终端、删除、支付、发布和授权仍需确认。切换共享范围、结束控制或重启即清除。'
       : policy === 'smart'
         ? dual
           ? '智能审批（双脑）：仅在独立定位同意、当前动作获低风险票且画面与焦点仍有效时自动执行；复核失败绝不降级，发送与高风险操作始终确认。'

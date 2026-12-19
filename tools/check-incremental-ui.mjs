@@ -475,7 +475,10 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert(await $('launchAskPolicyRow').isVisible())
   assert.equal(await $('launchAskPolicy').inputValue(), 'smart')
   await $('launchAskPolicy').selectOption('turbo')
-  assert.match(await $('launchPolicyHint').innerText(), lang === 'en' ? /this session only.*Sending messages/i : /仅本次会话生效.*发送消息/)
+  assert.match(
+    await $('launchPolicyHint').innerText(),
+    lang === 'en' ? /this session only.*typed requests.*send ordinary single-line messages.*password fields/i : /仅本次会话生效.*文字指令.*自动发送普通单行消息.*密码字段/,
+  )
   await $('launchAskPolicy').selectOption('always')
   assert.equal(await $('launchAskPolicy').inputValue(), 'always')
   await $('quickCommand').fill('Tab')
@@ -486,6 +489,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await page.evaluate(() => window.applied.askPolicy), 'always')
   assert.equal(await page.evaluate(() => localStorage.getItem('askPolicy')), 'always')
   // Selecting Turbo never persists to localStorage and clears on restart/reload.
+  assert.match(await $('panelPolicy').locator('[value=turbo]').textContent(), lang === 'en' ? /auto-send/i : /自动发送/)
   await $('panelPolicy').selectOption('turbo')
   assert.equal(await page.evaluate(() => window.applied.askPolicy), 'turbo')
   assert.equal(await page.evaluate(() => localStorage.getItem('askPolicy')), 'always')

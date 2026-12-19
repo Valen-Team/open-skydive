@@ -105,6 +105,8 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     taskReview: legacyApproval && desktop && vision && !options.guide && options.taskReview === true,
     autoOrdinary: canSmart && !dual && askPolicy === 'smart',
     turbo: canTurbo && askPolicy === 'turbo',
+    // Legacy turbo opted into faster editing, not unattended delivery.
+    turboAutoSend: canTurbo && options.askPolicy === 'turbo',
     countdown: legacyApproval && !dual && options.countdown !== false,
   }
   settings.incremental = vision && !settings.verifyGoal && (options.incremental ?? native) === true

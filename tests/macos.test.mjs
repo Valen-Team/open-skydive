@@ -274,7 +274,6 @@ test('macOS handles negative-origin secondary display coordinates and cross-disp
   ])
 })
 
-
 test('macOS driver forwards windowBounds for the focused target and fails closed after close', () => {
   const { env, driver, api } = fixture()
   env.windowBounds = { x: 120, y: 80, width: 640, height: 480 }

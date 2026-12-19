@@ -436,7 +436,9 @@ test('the LA trustee must resolve to the exact current Windows identity', () => 
   const dacl = 'D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)'
   assert.equal(verifyWindowsSddl(dacl, local, () => local).ok, true)
   assert.equal(verifyWindowsSddl(dacl, other, () => local).ok, false)
-  assert.equal(verifyWindowsSddl(dacl, local, () => '').ok, false)
+  const unresolved = verifyWindowsSddl(dacl, local, () => '')
+  assert.equal(unresolved.ok, false)
+  assert.match(unresolved.error, /could not resolve/i)
   assert.equal(verifyWindowsSddl(dacl + '(A;;FR;;;WD)', local, () => local).ok, false)
 })
 

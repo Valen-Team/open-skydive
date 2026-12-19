@@ -202,8 +202,9 @@ async function image(signal, compact = false) {
 }
 
 function timing(stage, start) {
-  if (process.env.SKYDIVE_TIMINGS === '1')
-    console.info('timing', stage, Math.round(performance.now() - start))
+  const ms = Math.round(performance.now() - start)
+  if (process.env.SKYDIVE_TIMINGS === '1') console.info('timing', stage, ms)
+  else if (typeof stage === 'string' && stage.startsWith('invalidated')) console.warn('[skydive]', stage, ms + 'ms')
 }
 
 function getAxCollector() {
@@ -630,11 +631,12 @@ const host = {
     const baseline = options.baseline ?? targets.describeFrame(frame)
     return watchPlanning({
       ...options,
-      intervalMs: stream.active ? 100 : 350,
+      intervalMs: stream.active ? 100 : 500,
       initialFocus: initialFocus === undefined ? focusToken() : initialFocus,
       focus: focusToken,
       baseline,
       evidence: (sample) => sample === frame ? baseline : targets.describeFrame(sample),
+      // Match the baseline JPEG quality so compression noise cannot move a target.
       read: (signal) => recentImage(signal, compact, performance.now()),
     })
   },
@@ -963,8 +965,10 @@ const host = {
       if (!control) throw Error('桌面控制已退出')
       mark({ name: 'clearPreview' })
       await control.dodgePanelFor(a, signal)
+      const settle = cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow
+      const focusBefore = settle && a.name === 'click' ? focusToken() : null
       await control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx)
-      if (cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow) {
+      if (settle) {
         const settleMs =
           a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))
             ? 260
@@ -975,6 +979,8 @@ const host = {
                 : 0
         // Give desktop UI transitions, smooth scrolling, search popovers and dropdown results a brief window to paint.
         if (settleMs) await delay(settleMs, signal)
+        // Switching/opening another app (e.g. via Dock or background window click) takes longer to finish painting.
+        if (focusBefore != null && focusToken() !== focusBefore) await delay(280, signal)
       }
       if (stream.active) stream.invalidate()
       timing(a.name === 'scroll' ? `scroll(dy=${a.dy ?? 0},dx=${a.dx ?? 0})` : a.name, started)
@@ -984,6 +990,7 @@ const host = {
     timing(a.name, started)
   },
   preview(a) {
+    control?.rememberTarget(a)
     if (a.x != null) {
       mark({
         name: 'mark',
@@ -2445,7 +2452,7 @@ else app.whenReady().then(async () => {
       // The menu bar and Dock can change the work area without changing capture coordinates.
       if (metrics?.length === 1 && metrics[0] === 'workArea') return
       selecting?.destroy()
-      if (control || pendingPortal) exitDesktopForDisplay('显示器已变化，已退出桌面控制，请重新选择屏幕')
+      exitDesktopForDisplay('显示器已变化，已退出桌面控制，请重新选择屏幕')
     })
   }
   electron.powerMonitor.on('suspend', () => {

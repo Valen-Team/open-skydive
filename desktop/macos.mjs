@@ -140,6 +140,44 @@ function macApi({ systemPreferences }) {
       release(event)
     }
   }
+  function findWindow(pos, target) {
+    // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
+    const list = copyWindowInfo(17, 0)
+    if (!list) return null
+    try {
+      const count = arrayCount(list)
+      for (let i = 0; i < count; i++) {
+        const dict = arrayValue(list, i)
+        if (!dict) continue
+        const layerRef = kLayer && dictValue(dict, kLayer)
+        if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
+        const pidRef = kPid && dictValue(dict, kPid)
+        if (!pidRef || !cfNumber(pidRef, 3, intBuf)) continue
+        const ownerPid = intBuf.readInt32LE(0)
+        if (!ownerPid || ownerPid === process.pid || (target && ownerPid !== target)) continue
+        const alphaRef = kAlpha && dictValue(dict, kAlpha)
+        if (alphaRef && cfNumber(alphaRef, 6, doubleBuf) && doubleBuf.readDoubleLE(0) <= 0) continue
+        const boundsRef = kBounds && dictValue(dict, kBounds)
+        if (!boundsRef || !rectFromDict(boundsRef, rectBuf)) continue
+        const x = rectBuf.readDoubleLE(0)
+        const y = rectBuf.readDoubleLE(8)
+        const w = rectBuf.readDoubleLE(16)
+        const h = rectBuf.readDoubleLE(24)
+        if (w < 2 || h < 2) continue
+        if (pos && (pos.x < x || pos.x >= x + w || pos.y < y || pos.y >= y + h)) continue
+        const ownerRef = kOwner && dictValue(dict, kOwner)
+        if (ownerRef && cfStringChars(ownerRef, strBuf, strBuf.length, utf8Encoding)) {
+          const nul = strBuf.indexOf(0)
+          const owner = strBuf.toString('utf8', 0, nul >= 0 ? nul : strBuf.length)
+          if (owner === 'WindowManager') continue
+        }
+        return { ownerPid, bounds: { x, y, width: w, height: h } }
+      }
+      return null
+    } finally {
+      release(list)
+    }
+  }
   return {
     close() {
       release(source)
@@ -150,71 +188,11 @@ function macApi({ systemPreferences }) {
     screenLocked: macScreenLocked,
     windowOwnerAt(pos) {
       if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null
-      // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
-      const list = copyWindowInfo(17, 0)
-      if (!list) return null
-      try {
-        const count = arrayCount(list)
-        for (let i = 0; i < count; i++) {
-          const dict = arrayValue(list, i)
-          if (!dict) continue
-          const layerRef = kLayer && dictValue(dict, kLayer)
-          if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
-          const pidRef = kPid && dictValue(dict, kPid)
-          if (!pidRef || !cfNumber(pidRef, 3, intBuf)) continue
-          const ownerPid = intBuf.readInt32LE(0)
-          if (!ownerPid || ownerPid === process.pid) continue
-          const alphaRef = kAlpha && dictValue(dict, kAlpha)
-          if (alphaRef && cfNumber(alphaRef, 6, doubleBuf) && doubleBuf.readDoubleLE(0) <= 0) continue
-          const boundsRef = kBounds && dictValue(dict, kBounds)
-          if (!boundsRef || !rectFromDict(boundsRef, rectBuf)) continue
-          const x = rectBuf.readDoubleLE(0)
-          const y = rectBuf.readDoubleLE(8)
-          const w = rectBuf.readDoubleLE(16)
-          const h = rectBuf.readDoubleLE(24)
-          if (w < 2 || h < 2 || pos.x < x || pos.x >= x + w || pos.y < y || pos.y >= y + h) continue
-          const ownerRef = kOwner && dictValue(dict, kOwner)
-          if (ownerRef && cfStringChars(ownerRef, strBuf, strBuf.length, utf8Encoding)) {
-            const nul = strBuf.indexOf(0)
-            const owner = strBuf.toString('utf8', 0, nul >= 0 ? nul : strBuf.length)
-            if (owner === 'WindowManager') continue
-          }
-          return ownerPid
-        }
-        return null
-      } finally {
-        release(list)
-      }
+      return findWindow(pos)?.ownerPid ?? null
     },
     windowBounds(id) {
       if (!Number.isInteger(id) || id <= 0) return null
-      // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
-      const list = copyWindowInfo(17, 0)
-      if (!list) return null
-      try {
-        const count = arrayCount(list)
-        for (let i = 0; i < count; i++) {
-          const dict = arrayValue(list, i)
-          if (!dict) continue
-          const layerRef = kLayer && dictValue(dict, kLayer)
-          if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
-          const pidRef = kPid && dictValue(dict, kPid)
-          if (!pidRef || !cfNumber(pidRef, 3, intBuf) || intBuf.readInt32LE(0) !== id) continue
-          const alphaRef = kAlpha && dictValue(dict, kAlpha)
-          if (alphaRef && cfNumber(alphaRef, 6, doubleBuf) && doubleBuf.readDoubleLE(0) <= 0) continue
-          const boundsRef = kBounds && dictValue(dict, kBounds)
-          if (!boundsRef || !rectFromDict(boundsRef, rectBuf)) continue
-          const x = rectBuf.readDoubleLE(0)
-          const y = rectBuf.readDoubleLE(8)
-          const width = rectBuf.readDoubleLE(16)
-          const height = rectBuf.readDoubleLE(24)
-          if (width < 2 || height < 2) continue
-          return { x, y, width, height }
-        }
-        return null
-      } finally {
-        release(list)
-      }
+      return findWindow(null, id)?.bounds ?? null
     },
     foreground() {
       const current = workspace && object(workspace, frontSel)

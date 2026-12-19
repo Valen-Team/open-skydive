@@ -630,8 +630,9 @@ test('Same-resolution dual displays fail closed when desktopCapturer source cann
   assert.deepEqual(meta.maskRects, []) // panel on primary does not mask secondary capture
 })
 
-test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without leaking, shares settle across concurrent captures, and avoids sticky pointer state while honoring clearGraceMs', async () => {
-  let clock = 1000
+test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without leaking, shares settle across concurrent captures, and avoids sticky pointer state while honoring clearGraceMs', async (t) => {
+  const { timers } = t.mock
+  timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
   let hides = 0
   let restores = 0
   let clearedPointers = 0
@@ -652,7 +653,7 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
     },
     settleMs: 30,
     clearGraceMs: 40,
-    now: () => clock,
+    now: () => Date.now(),
   })
 
   // 1a. Abort during 30ms settle wait rolls back depth and restores overlay cleanly (no permanent black-out).
@@ -666,8 +667,11 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
     },
     ac1.signal,
   )
-  setTimeout(() => ac1.abort(Error('aborted-during-settle')), 8)
+  timers.tick(8)
+  assert.equal(guard.status().settling, true)
+  ac1.abort(Error('aborted-during-settle'))
   await assert.rejects(p1, /aborted-during-settle/)
+  assert.deepEqual(timeline, ['hide:1', 'restore:1'])
   assert.equal(hides, 1)
   assert.equal(restores, 1)
   assert.deepEqual(guard.status(), {
@@ -683,8 +687,6 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
   timeline.length = 0
   const acA = new AbortController()
   const acB = new AbortController()
-  const startedAt = performance.now()
-  let capturedBAt = 0
   const pA = withOverlayHidden(
     guard,
     async () => {
@@ -692,24 +694,30 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
     },
     acA.signal,
   )
-  await new Promise((r) => setTimeout(r, 6))
+  timers.tick(6)
   const pB = withOverlayHidden(
     guard,
     async () => {
-      capturedBAt = performance.now() - startedAt
       timeline.push('captureB')
       return 'okB'
     },
     acB.signal,
   )
-  await new Promise((r) => setTimeout(r, 6))
+  timers.tick(6)
+  assert.equal(guard.status().depth, 2)
   acA.abort(Error('abortA'))
   await assert.rejects(pA, /abortA/)
   // Overlay MUST still be hidden while B is settling/capturing!
   assert.equal(guard.status().hidden, true)
   assert.equal(guard.status().depth, 1)
+  // B shares A's 30 ms deadline, even on runners with coarse system timers.
+  timers.tick(17)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(timeline, ['hide:2'])
+  assert.equal(guard.status().settling, true)
+  timers.tick(1)
   assert.equal(await pB, 'okB')
-  assert.ok(capturedBAt >= 24, `Concurrent capture B must wait for compositor settle, got ${capturedBAt}ms`)
+  assert.deepEqual(timeline, ['hide:2', 'captureB', 'restore:2'])
   assert.equal(guard.status().hidden, false)
   assert.equal(guard.status().depth, 0)
   assert.equal(hides, 2)
@@ -717,7 +725,7 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
 
   // 1c. Pointer clear does NOT stick preview state; immediate 0ms capture honors clearGraceMs, then empty captures skip hide completely.
   guard.noteMark({ name: 'clear' })
-  clock += 100
+  timers.tick(100)
   guard.noteMark({ name: 'pointer', state: 'aim', x: 500, y: 500, preview: true })
   assert.equal(guard.status().pointerVisible, true)
   assert.equal(guard.status().preview, false)
@@ -727,23 +735,29 @@ test('Regression 1: createOverlayCaptureGuard handles mid-settle abort without l
 
   // Immediate capture within clearGraceMs (0ms later) STILL hides & settles so cleared compositor frame can't leak.
   const hidesBeforeGrace = hides
-  await withOverlayHidden(guard, async () => 'grace', new AbortController().signal)
+  const grace = withOverlayHidden(guard, async () => 'grace', new AbortController().signal)
+  assert.equal(guard.status().settling, true)
+  timers.tick(30)
+  assert.equal(await grace, 'grace')
   assert.equal(hides, hidesBeforeGrace + 1)
 
   // After clearGraceMs expires with nothing visible, capture does NOT hide or wait at all!
-  clock += 100
+  timers.tick(100)
   const hidesBeforeEmpty = hides
-  const emptyStart = performance.now()
-  await withOverlayHidden(guard, async () => 'empty', new AbortController().signal)
+  const empty = withOverlayHidden(guard, async () => 'empty', new AbortController().signal)
+  assert.equal(guard.status().settling, false)
+  assert.equal(await empty, 'empty')
   assert.equal(hides, hidesBeforeEmpty)
-  assert.ok(performance.now() - emptyStart < 20)
 
   // 1d. clearPreview followed immediately by 0ms capture also honors clearGraceMs.
   guard.noteMark({ name: 'mark', x: 300, y: 300, preview: true })
   guard.noteMark({ name: 'clearPreview' })
   assert.equal(guard.status().preview, false)
   const hidesBeforePreviewGrace = hides
-  await withOverlayHidden(guard, async () => 'after-clearPreview', new AbortController().signal)
+  const preview = withOverlayHidden(guard, async () => 'after-clearPreview', new AbortController().signal)
+  assert.equal(guard.status().settling, true)
+  timers.tick(30)
+  assert.equal(await preview, 'after-clearPreview')
   assert.equal(hides, hidesBeforePreviewGrace + 1)
   assert.equal(clearedPointers, 0)
 })
@@ -901,7 +915,6 @@ test('Regression 4: ui/app.mjs surfaces error banner on #launchError when #launc
   assert.match(match[0], /\$\('launchError'\)\.hidden\s*=\s*false/)
 })
 
-
 test('rectsOverlap requires positive intersection area and ignores edge-touching rectangles', () => {
   const a = { x: 0, y: 0, width: 100, height: 100 }
   assert.equal(rectsOverlap(a, { x: 50, y: 50, width: 100, height: 100 }), true)
@@ -980,7 +993,97 @@ test('cropped region blocks a target window that leaves the shared area on the s
   assert.equal(lost.length, 1)
 })
 
-test('missing or invalid window bounds fail open to the existing capture-based target recheck', (t) => {
+test('a reviewed click cannot follow a moved window even when it still overlaps the selected display', async (t) => {
+  const rect = { x: 200, y: 100, width: 800, height: 600 }
+  const { control, state } = makeHarness(t, { driver: { windowBounds: () => rect } })
+  const click = { name: 'click', x: 500, y: 500 }
+  control.rememberTarget(click)
+  rect.x = 1400
+  await assert.rejects(control.perform(click, { speed: 'fast' }), /目标已变化/)
+  assert.deepEqual(state.events, [])
+  // A new action in the visible part of that same window remains valid.
+  await control.perform({ name: 'click', x: 990, y: 500 }, { speed: 'fast' })
+  assert.equal(state.events.filter(([op]) => op === 'button').length, 2)
+})
+
+test('the final click check detects window motion during asynchronous verification', async (t) => {
+  let x = 200
+  const { control, state } = makeHarness(t, {
+    driver: { windowBounds: () => ({ x, y: 100, width: 800, height: 600 }) },
+  })
+  await assert.rejects(
+    control.perform({ name: 'click', x: 500, y: 500 }, { speed: 'fast' }, null, null, async () => { x = 1300 }),
+    /目标已变化/,
+  )
+  assert.deepEqual(state.events, [])
+})
+
+test('keys check the restored foreground and text checks each native dispatch', async (t) => {
+  const inside = { x: 100, y: 100, width: 500, height: 300 }
+  const outside = { ...inside, x: 1500 }
+  let bounds = inside
+  const lost = []
+  const { control, state, driver } = makeHarness(t, {
+    callbacks: { displayLost: (message) => lost.push(message) },
+    driver: { windowBounds: () => bounds },
+  })
+  state.panelFocused = true
+  driver.activate = () => { bounds = outside }
+  await assert.rejects(control.perform({ name: 'key', key: 'enter' }, {}), /目标窗口已移动/)
+  bounds = inside
+  driver.type = async (text, signal, check) => {
+    bounds = outside
+    check?.()
+    state.events.push(['paste', text])
+  }
+  await assert.rejects(control.perform({ name: 'type', text: 'Hello' }, {}), /目标窗口已移动/)
+  assert.deepEqual(state.events, [])
+  assert.equal(lost.length, 2)
+})
+
+test('an initially unrelated foreground window does not end capture or receive keyboard input', async (t) => {
+  const lost = []
+  const { control, state } = makeHarness(t, {
+    callbacks: { displayLost: (message) => lost.push(message) },
+    driver: { windowBounds: () => ({ x: 1500, y: 100, width: 500, height: 300 }) },
+  })
+  assert.doesNotThrow(() => control.assertDisplay())
+  await assert.rejects(control.perform({ name: 'type', text: 'test' }, {}), /目标窗口不在共享区域/)
+  assert.deepEqual(state.events, [])
+  await control.perform({ name: 'click', x: 500, y: 500 }, { speed: 'fast' })
+  assert.equal(state.events.filter(([op]) => op === 'button').length, 2)
+  assert.deepEqual(lost, [])
+})
+
+test('a foreground change before the next poll uses the live window for keyboard safety', async (t) => {
+  const { control, state } = makeHarness(t, {
+    driver: { windowBounds: (id) => ({ x: id === 10 ? 100 : 1500, y: 100, width: 500, height: 300 }) },
+  })
+  state.foreground = 20
+  await assert.rejects(control.perform({ name: 'key', key: 'enter' }, {}), /目标窗口不在共享区域/)
+  assert.deepEqual(state.events, [])
+})
+
+test('a window leaving the selected display during a drag releases the button before further motion', async (t) => {
+  let x = 200
+  const { control, state, driver } = makeHarness(t, {
+    driver: { windowBounds: () => ({ x, y: 100, width: 800, height: 600 }) },
+  })
+  const button = driver.button
+  driver.button = (...args) => {
+    button(...args)
+    if (args[1]) x = 1500
+  }
+  await assert.rejects(
+    control.perform({ name: 'drag', x: 500, y: 500, x2: 700, y2: 700 }, { speed: 'fast' }),
+    /目标窗口已移动/,
+  )
+  assert.deepEqual(state.events.slice(-2).map((event) => event.slice(0, 3)), [
+    ['button', 'left', true], ['button', 'left', false],
+  ])
+})
+
+test('missing or invalid window bounds fall back to the existing capture-based target recheck', (t) => {
   const primary = {
     id: 1,
     scaleFactor: 1,

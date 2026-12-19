@@ -1,7 +1,7 @@
 import { delay, isAxClick, ocrTarget, toPoint, tween, visibleOnly } from '../src/actions.mjs'
 import { untilAbort } from '../src/planning-turn.mjs'
 import { verifyOcrClick } from './ocr.mjs'
-import { clearPanelPosition, panelCornerPosition, panelPointsFor, rectsOverlap, viewport } from '../src/viewport.mjs'
+import { clearPanelPosition, panelCornerPosition, panelPointsFor, rectsOverlap, validRect, viewport } from '../src/viewport.mjs'
 import {
   JitterFilter,
   findDisplayById,
@@ -123,7 +123,7 @@ export class Control {
     this.activePointerInput = false
     this.activeBorrow = null
     this.lastBorrowMetrics = null
-    this.targetOutOfAreaNotified = false
+    this.reviewTargets = new WeakMap()
     this.abortController = new AbortController()
     const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
     if (!open) throw Error('此系统暂不支持控制桌面')
@@ -193,7 +193,6 @@ export class Control {
     const onPanel = hasPointer ? contains(this.panel.getBounds(), current) : false
     if (this.capabilities.focusTracking && !this.panel.isFocused()) {
       const id = this.driver.foreground()
-      if (id && id !== this.target) this.targetOutOfAreaNotified = false
       if (id) this.target = id
       this.events.focus?.(id)
     }
@@ -227,45 +226,53 @@ export class Control {
     assertScreenUnlocked(this.powerMonitor, this.driver.screenLocked)
   }
 
-  targetWindowBounds() {
-    if (this.closed || !this.capabilities.focusTracking || this.target == null) return null
+  targetWindowBounds(target = this.target) {
+    if (this.closed || !this.capabilities.focusTracking || target == null) return null
     try {
-      const rect = this.driver.windowBounds?.(this.target)
-      if (
-        !rect ||
-        !['x', 'y', 'width', 'height'].every((key) => Number.isFinite(rect[key])) ||
-        rect.width <= 0 ||
-        rect.height <= 0
-      )
-        return null
-      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+      const rect = this.driver.windowBounds?.(target)
+      return validRect(rect) ? { ...rect } : null
     } catch {
       return null
     }
   }
 
-  assertTargetInArea() {
-    const bounds = this.targetWindowBounds()
-    if (!bounds) return
-    if (rectsOverlap(bounds, this.area)) {
-      this.targetOutOfAreaNotified = false
-      return
-    }
-    const message = TARGET_OUTSIDE_AREA_MESSAGE
-    if (!this.targetOutOfAreaNotified) {
-      this.targetOutOfAreaNotified = true
-      this.events.displayLost?.(message)
-    }
-    throw Error(message)
+  // Tie the approval to the window under the proposed point, without treating
+  // a deliberate click into another app as a click in the foreground window.
+  rememberTarget(a) {
+    if (!CLICK_ACTIONS.has(a.name)) return
+    const target = this.assertDisplay()
+    if (target && contains(target.bounds, toPoint(a, this.area))) this.reviewTargets.set(a, target)
   }
 
-  assertDisplay() {
+  assertDisplay(expected, keyboard = false) {
     this.assertUnlocked()
     this.driver.assertActive?.()
-    if (!this.isDisplayValid()) {
-      throw Error('显示器已变化，请重新打开电脑控制')
+    if (!this.isDisplayValid()) throw Error('显示器已变化，请重新打开电脑控制')
+    if (!this.capabilities.focusTracking || !this.driver.windowBounds) return null
+    // The poller can be one frame behind. Only the panel borrows the last external focus.
+    const id = this.panel.isFocused() ? this.target : this.driver.foreground()
+    const bounds = this.targetWindowBounds(id)
+    if (bounds && !rectsOverlap(bounds, this.area)) {
+      // When sharing a second display, the first foreground app can be on the
+      // original screen. Allow selecting a target, but never type into that app.
+      if (this.inAreaTarget !== id && !expected) {
+        if (keyboard) throw Error('目标窗口不在共享区域内，请先切换到所选屏幕')
+        return null
+      }
+      if (this.lostTarget !== id) {
+        this.lostTarget = id
+        this.events.displayLost?.(TARGET_OUTSIDE_AREA_MESSAGE)
+      }
+      throw Error(TARGET_OUTSIDE_AREA_MESSAGE)
     }
-    this.assertTargetInArea()
+    if (bounds) {
+      this.inAreaTarget = id
+      this.lostTarget = null
+    }
+    if (expected && (expected.id !== id || !sameRect(expected.bounds, bounds))) {
+      throw Error('目标已变化，请重新下令')
+    }
+    return bounds ? { id, bounds } : null
   }
 
   async restore(signal) {
@@ -348,7 +355,8 @@ export class Control {
   async perform(a, cfg, parentSignal, assertFocus, beforePress, verifyAx) {
     const signal = parentSignal ? AbortSignal.any([parentSignal, this.abortController.signal]) : this.abortController.signal
     signal.throwIfAborted()
-    this.assertDisplay()
+    const keyboard = a.name === 'key' || a.name === 'type'
+    const initial = this.assertDisplay(this.reviewTargets.get(a), keyboard)
     if (visibleOnly.has(a.name)) {
       if (['mark', 'arrow', 'draw', 'clear'].includes(a.name)) this.events.overlay(a)
       return
@@ -357,19 +365,22 @@ export class Control {
     if (this.capabilities.mode === 'guide-only') {
       throw Error('当前 Wayland 会话无法保证紧急停止或输入接管，已降级为仅标注模式，禁止鼠标和键盘控制')
     }
-    if (a.name === 'key' || a.name === 'type') {
+    if (keyboard) {
       if (!this.capabilities.focusTracking || !this.capabilities.keyboardInject) {
         throw Error('Wayland 会话无法确认目标窗口焦点归属，已禁用键盘输入与快捷键注入')
       }
       await this.restore(signal)
-      signal.throwIfAborted()
-      this.assertUnlocked()
-      if (this.panel.isFocused() || !this.driver.foreground()) throw Error('无法确认输入焦点')
-      assertFocus?.()
+      const checkInput = () => {
+        signal.throwIfAborted()
+        this.assertDisplay(null, true)
+        if (this.panel.isFocused() || !this.driver.foreground()) throw Error('无法确认输入焦点')
+        assertFocus?.()
+      }
+      checkInput()
       if (a.name === 'key') {
         const res = this.driver.key(a.key)
         if (res && typeof res.then === 'function') await res
-      } else await this.driver.type(a.text, signal, assertFocus)
+      } else await this.driver.type(a.text, signal, checkInput)
       return
     }
     if (!this.capabilities.pointerInject) {
@@ -449,6 +460,7 @@ export class Control {
       const actionStart = performance.now()
       const end = targetPoint
       guard(end)
+      const expected = (!ownerAtTarget || ownerAtTarget === initial?.id) && contains(initial?.bounds, end) ? initial : null
 
       this.observe()
       signal.throwIfAborted()
@@ -484,7 +496,7 @@ export class Control {
           signal.throwIfAborted()
           this.observe()
           signal.throwIfAborted()
-          this.assertDisplay()
+          this.assertDisplay(expected)
           guard(end)
           assertCursorStill()
         }
@@ -495,7 +507,7 @@ export class Control {
           await verifyOcrClick(a, this.events.locate, signal)
           this.observe()
           signal.throwIfAborted()
-          this.assertDisplay()
+          this.assertDisplay(expected)
           guard(end)
           assertCursorStill()
         }
@@ -503,7 +515,7 @@ export class Control {
         // Pre-borrow readiness check: yield immediately if the user is pressing a button, dragging, or actively moving.
         this.observe()
         signal.throwIfAborted()
-        this.assertDisplay()
+        this.assertDisplay(expected)
         guard(end)
         assertCursorStill()
         if (verifyAx?.checkProtected?.(end)) throw Error('落点位于受保护区域，已取消点击')
@@ -535,7 +547,7 @@ export class Control {
           signal.throwIfAborted()
           this.observe()
           signal.throwIfAborted()
-          this.assertDisplay()
+          this.assertDisplay(expected)
           guard(end)
           assertCursorStill()
           if (verifyAx?.checkProtected?.(end)) throw Error('落点位于受保护区域，已取消点击')
@@ -574,7 +586,7 @@ export class Control {
           const checkPointer = (count) => {
             this.observe()
             signal.throwIfAborted()
-            this.assertDisplay()
+            this.assertDisplay(expected)
             guard(this.sample)
             if (axClick) verifyAx?.assertBinding?.()
             if (
@@ -679,6 +691,7 @@ export class Control {
       const emit = (p) => {
         this.observe()
         signal.throwIfAborted()
+        this.assertDisplay()
         if (dragging) {
           guard(p)
           if (verifyAx?.checkProtected?.(p)) throw Error('落点位于受保护区域，已取消点击')

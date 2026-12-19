@@ -184,6 +184,17 @@ export function isHighRiskText(text) {
   return HIGH_RISK_EN_RE.test(s) || HIGH_RISK_ZH_RE.test(s)
 }
 
+// Only an ordinary messaging control qualifies. "Send money" and "发送红包"
+// still match the high-risk rule, even when a planner supplies messageReview.
+const isPlainSend = (s) => /^(?:send(?: message)?|发送(?:消息)?)$/i.test(s.trim())
+const mentionsEveryone = (s) => /@(?:everyone\b|here\b|channel\b|all\b|所有人|全体成员|全员)/i.test(s)
+const bulkRecipient = (s) => mentionsEveryone(s) || /^(?:everyone|all (?:staff|members|employees)|所有人|全体成员|全员)$/i.test(s.trim())
+const sensitiveText = (s) => looksLikeSecretText(s) || isSensitiveLabel(s)
+
+export function needsDraftReview(text) {
+  return sensitiveText(text) || hasMultilineText(text) || mentionsEveryone(text)
+}
+
 const EDITABLE_ROLES = new Set([
   'textbox',
   'searchbox',
@@ -282,9 +293,25 @@ function collectTargetTexts(a, ctx) {
   return texts
 }
 
+export function isSendAction(a, ctx) {
+  return Boolean(a.messageReview) || (a.name === 'key' && isSubmitKey(a.key)) ||
+    (a.name === 'click' && collectTargetTexts(a, ctx).some(isPlainSend))
+}
+
 export function assessSafetyFloor(a, ctx = {}) {
   if (!a || typeof a !== 'object') return { blocked: true, reason: 'risk-unknown', message: FLOOR_MESSAGES['risk-unknown'] }
-  if (a.messageReview) return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
+  const submit = a.name === 'key' && isSubmitKey(a.key)
+  const turboSend = ctx.allowTurboSend && (a.name === 'click' || submit)
+  if (a.messageReview) {
+    const { recipient, text } = a.messageReview
+    if (sensitiveText(text) || sensitiveText(recipient)) {
+      return { blocked: true, reason: 'sensitive-field', message: FLOOR_MESSAGES['sensitive-field'] }
+    }
+    if (!turboSend || hasMultilineText(text) || isHighRiskText(recipient) ||
+        bulkRecipient(recipient) || mentionsEveryone(text) || (ctx.draft && ctx.draft !== text)) {
+      return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
+    }
+  }
   if (a.review) return { blocked: true, reason: 'explicit-review', message: a.review }
   if (ctx.protectedHit) return { blocked: true, reason: 'protected-rect', message: FLOOR_MESSAGES['protected-rect'] }
   if (a.name === 'type' && hasMultilineText(a.text)) {
@@ -308,6 +335,12 @@ export function assessSafetyFloor(a, ctx = {}) {
     return { blocked: true, reason: 'sensitive-field', message: FLOOR_MESSAGES['sensitive-field'] }
   }
   const targetTexts = collectTargetTexts(a, ctx)
+  // A reviewed draft or a previous send is not consent to send again via a different control.
+  const unknownClick = a.name === 'click' && !hasLocalClickEvidence(a, ctx)
+  if (turboSend && ((ctx.sensitiveDraft && unknownClick) ||
+    ((ctx.previousSend || ctx.sensitiveDraft) && isSendAction(a, ctx)))) {
+    return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
+  }
   if (targetTexts.some(isSensitiveLabel) || (a.name === 'type' && looksLikeSecretText(a.text))) {
     return { blocked: true, reason: 'sensitive-field', message: FLOOR_MESSAGES['sensitive-field'] }
   }
@@ -322,7 +355,11 @@ export function assessSafetyFloor(a, ctx = {}) {
           ctx.controlLabel,
         ].filter(Boolean)
       : targetTexts
-  if (riskTexts.some(isHighRiskText)) {
+  const riskyTarget = riskTexts.some((text) => {
+    if (turboSend && isPlainSend(text)) return false
+    return isHighRiskText(text) || (turboSend && /\btransfer\b/i.test(text))
+  })
+  if (riskyTarget) {
     return { blocked: true, reason: 'high-risk-action', message: FLOOR_MESSAGES['high-risk-action'] }
   }
   if (ctx.risk === 'needs_review') {
@@ -395,8 +432,25 @@ export function evaluateApproval(a, config, ctx = {}) {
     }
   }
 
+  const allowTurboSend =
+    explicitPolicy === 'turbo' &&
+    config.turboAutoSend !== false &&
+    config.mode === 'vision' &&
+    config.brain === 'single' &&
+    !config.guide &&
+    !config.fastDecision &&
+    ctx.focus != null &&
+    ctx.risk !== 'unknown' &&
+    !ctx.crossCheck &&
+    !ctx.local &&
+    !ctx.external &&
+    !ctx.voice &&
+    !ctx.flow
+
   // Stage ②: Unwaivable safety floor across all three policies.
-  const floor = assessSafetyFloor(a, ctx)
+  // Session-only single-brain Turbo permits ordinary message sends while still
+  // enforcing password/secret, terminal, protected, destructive, payment, publish and auth gates.
+  const floor = assessSafetyFloor(a, { ...ctx, allowTurboSend })
   if (floor.blocked) {
     return {
       policy,
@@ -544,8 +598,9 @@ export function evaluateApproval(a, config, ctx = {}) {
   }
 
   // Turbo policy (session-only, single-brain desktop vision):
-  // Safety floor already blocked messageReview, review, protectedRects, sensitive fields,
-  // terminals, high-risk actions, multiline type, and dangerous shortcuts.
+  // Runs ordinary interactions, message sends, and Enter/Shift+Enter automatically.
+  // Hard safety floor still blocks flagged reviews, protectedRects, sensitive/secret
+  // fields, terminals, destructive/payment/publish/auth actions, multiline type, and dangerous shortcuts.
   if (policy === 'turbo') {
     const canTurboBrain = config.brain === 'single' && !ctx.crossCheck
     let ok = false
@@ -555,7 +610,7 @@ export function evaluateApproval(a, config, ctx = {}) {
       } else if (a.name === 'type') {
         ok = ctx.focus != null
       } else if (a.name === 'key') {
-        ok = safeKey
+        ok = safeKey || allowTurboSend
       } else if (a.name === 'drag') {
         // Non-sensitive drag within verified focus/scope and clear of protectedRects.
         ok = ctx.focus != null

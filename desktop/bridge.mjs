@@ -108,7 +108,8 @@ function localAdminSid() {
     cachedLocalAdminSid = execFileSync(
       exe,
       ['-NoProfile', '-NonInteractive', '-Command', "[System.Security.Principal.SecurityIdentifier]::new('LA').Value"],
-      { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] },
+      // A cold PowerShell launch can take more than five seconds on Windows CI.
+      { encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim()
     return cachedLocalAdminSid
   } catch {
@@ -146,7 +147,9 @@ export function verifyWindowsSddl(sddl, currentUserSid, resolveAdmin = localAdmi
     if (aceType === 'A' || aceType === 'OA') {
       let sid = trustee.trim().toUpperCase()
       if (sid === 'LA') {
-        if (resolveAdmin() !== currentUserSid) return { ok: false, error: 'Local administrator is not the current user.' }
+        const localSid = resolveAdmin()
+        if (!localSid) return { ok: false, error: 'Could not resolve the local administrator SID.' }
+        if (localSid !== currentUserSid) return { ok: false, error: 'Local administrator is not the current user.' }
         sid = currentUserSid
       }
       if (!sid || !allowed.has(sid)) {

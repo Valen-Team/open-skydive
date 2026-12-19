@@ -82,9 +82,9 @@ Choose **Single** to plan each step with one vision model. In **Dual**, the defa
 | --- | --- |
 | **Ask every time** (`always`) | Prompts for explicit confirmation on every real click, drag, text entry and key press. Disables automatic countdown and grouped approvals. |
 | **Smart (Recommended)** (`smart`) | Runs verified low-risk steps automatically. In Dual, an automatic click needs independent agreement on an unmarked screenshot and a low-risk verdict. Text entry needs its own verdict. A failed check cannot switch the click to Single. |
-| **Turbo (this session only)** (`turbo`) | Single only. Speeds up verified editing, navigation and non-sensitive drags. Changing scope, leaving desktop control or restarting clears Turbo. |
+| **Turbo (this session only)** (`turbo`) | Single only. For typed requests, Turbo can click Send, press Enter or Shift+Enter and send ordinary single-line messages without asking. It also speeds up editing, navigation and non-sensitive drags. Changing scope, leaving desktop control or restarting clears Turbo. |
 
-**All three tiers** require confirmation for sending, deleting, paying, publishing, granting access, terminal input, sensitive fields, protected regions, dangerous shortcuts and multiline text.
+Smart and Always ask before sending messages. **All three tiers** ask before sending by voice, sending bulk messages or drafts containing secrets, deleting, paying, publishing, granting access, entering terminal commands, interacting with sensitive fields or protected regions, using dangerous shortcuts or entering multiline text.
 
 **v0.6.1** has separate options for typed requests, including **Group keyboard approvals** and, in Single, **Auto-run routine steps**. AX clicks still require confirmation.
 

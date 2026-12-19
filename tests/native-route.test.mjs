@@ -5,6 +5,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 import { loadConfig, selectModel } from '../desktop/config.mjs'
 import { executionSettings, nativePlanner, verifyScreenGoal, visualReviewer } from '../desktop/native-route.mjs'
 import { needsReview } from '../src/actions.mjs'
+import { evaluateApproval } from '../src/safety-floor.mjs'
 import { canCountdown } from '../src/session.mjs'
 
 const config = loadConfig(devNull, {
@@ -535,6 +536,8 @@ test('executionSettings enables turbo only on single-brain desktop vision and cl
     const enabled = executionSettings(opts, visionCfg)
     assert.equal(enabled.askPolicy, 'turbo')
     assert.equal(enabled.turbo, true)
+    const send = { name: 'key', key: 'enter', messageReview: { recipient: 'Alex', text: 'Hello' } }
+    assert.equal(evaluateApproval(send, enabled, { focus: 'chat' }).autoAllowed, opts.askPolicy === 'turbo')
     assert.equal(enabled.autoOrdinary, false)
     assert.equal(enabled.countdown, false)
   }

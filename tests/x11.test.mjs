@@ -96,7 +96,6 @@ test('openX11 uses screen DIP/physical mapping for negative-origin and mixed-DPI
   driver.close()
 })
 
-
 test('openX11 windowBounds maps physical window geometry to DIPs across mixed-DPI monitors', () => {
   const api = {
     scanCode: (name) => (name === 'escape' ? 9 : 0),
@@ -124,7 +123,22 @@ test('openX11 windowBounds maps physical window geometry to DIPs across mixed-DP
     { id: 2, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
     api,
   )
-  assert.deepEqual(driver.windowBounds(42), { x: 250, y: 150, width: 200, height: 100 })
+  const right = openX11(
+    { clipboard: {}, screen },
+    { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1440, height: 900 } },
+    api,
+  )
+  assert.deepEqual(right.windowBounds(42), { x: 250, y: 150, width: 200, height: 100 })
+  assert.deepEqual(driver.windowBounds(42), { x: 500, y: 300, width: 400, height: 200 })
+  api.windowRect = () => ({ x: 1800, y: 500, width: 400, height: 400 })
+  assert.deepEqual(right.windowBounds(42), { x: -60, y: 250, width: 200, height: 200 })
+  assert.deepEqual(driver.windowBounds(42), { x: -120, y: 500, width: 400, height: 400 })
+  right.close()
+  // The right edge touches the 2x screen. Its scale must not shrink the height to zero.
+  api.windowRect = () => ({ x: 1420, y: 500, width: 500, height: 400 })
+  assert.deepEqual(driver.windowBounds(42), { x: -500, y: 500, width: 500, height: 400 })
+  api.windowRect = () => null
+  assert.equal(driver.windowBounds(42), null)
   assert.equal(driver.windowBounds(1), null)
   assert.equal(driver.windowBounds(0), null)
   driver.close()

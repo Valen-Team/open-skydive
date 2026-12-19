@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import { delay, keys } from '../src/actions.mjs'
+import { projectWindowBounds } from '../src/viewport.mjs'
 
 const GUI_THREAD_INFO_SIZE = 72 // Win64 GUITHREADINFO
 
@@ -72,6 +73,7 @@ function user32() {
   const owner = lib.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const lastInput = lib.func('int GetLastInputInfo(void *)')
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
+  const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
   const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
   const rectBuf = Buffer.alloc(16)
   const gui = Buffer.alloc(GUI_THREAD_INFO_SIZE)
@@ -79,7 +81,10 @@ function user32() {
   info.writeUInt32LE(info.length)
   return {
     windowRect(hwnd) {
-      if (!getRect(hwnd, rectBuf)) return null
+      // GetWindowRect can leave an invisible resize border on the previous display.
+      const DWMWA_EXTENDED_FRAME_BOUNDS = 9
+      if (frameBounds(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, rectBuf, rectBuf.length) !== 0 && !getRect(hwnd, rectBuf))
+        return null
       const left = rectBuf.readInt32LE(0)
       const top = rectBuf.readInt32LE(4)
       const right = rectBuf.readInt32LE(8)
@@ -174,7 +179,7 @@ function mouse(flags, delta = 0, dx = 0, dy = 0) {
   return packet
 }
 
-export function openWindows({ screen }, _display, api = user32(), now = () => performance.now()) {
+export function openWindows({ screen }, display, api = user32(), now = () => performance.now()) {
   let held = null
   let closed = false
   let previous
@@ -273,10 +278,16 @@ export function openWindows({ screen }, _display, api = user32(), now = () => pe
         if (windowId(hwnd) !== target) return null
         const bounds = api.windowRect?.(hwnd)
         if (!bounds) return null
-        const toDip = screen?.screenToDipPoint
-        if (typeof toDip !== 'function') return null
-        const topLeft = toDip({ x: bounds.left, y: bounds.top })
-        const bottomRight = toDip({ x: bounds.right, y: bounds.bottom })
+        const { left, top, right, bottom } = bounds
+        const rect = { x: left, y: top, width: right - left, height: bottom - top }
+        if (display?.bounds && display.scaleFactor && screen.dipToScreenPoint) {
+          const { x, y } = display.bounds
+          return projectWindowBounds(rect, display, screen.dipToScreenPoint({ x, y }))
+        }
+        // The exclusive bottom-right corner can already belong to a different DPI.
+        if (screen.screenToDipRect) return screen.screenToDipRect(null, rect)
+        const topLeft = screen.screenToDipPoint({ x: left, y: top })
+        const bottomRight = screen.screenToDipPoint({ x: right, y: bottom })
         if (!topLeft || !bottomRight || ![topLeft.x, topLeft.y, bottomRight.x, bottomRight.y].every(Number.isFinite))
           return null
         const width = Math.round(bottomRight.x - topLeft.x)

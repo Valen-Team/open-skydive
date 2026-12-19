@@ -138,6 +138,7 @@ const translations = {
   每次询问: 'Ask every time',
   '智能审批（推荐）': 'Smart (Recommended)',
   'Turbo（仅本次生效）': 'Turbo (this session only)',
+  'Turbo（自动发送）': 'Turbo (auto-send)',
   智能: 'Smart',
   未知的审批策略: 'Unknown approval policy.',
   '每次询问：每次真实点击、拖动、键入和按键都需明确确认，禁用自动倒计时与合并批准。':
@@ -146,8 +147,8 @@ const translations = {
     'Smart (Recommended): automatically runs low-risk steps with verified control evidence. Unlabeled icons, send, delete, payment, publish, authorization, terminals and password fields always ask.',
   '智能审批（双脑）：仅在独立定位同意、当前动作获低风险票且画面与焦点仍有效时自动执行；复核失败绝不降级，发送与高风险操作始终确认。':
     'Smart (Dual): runs automatically only when independent location agrees, the action has a low-risk verdict, and the screen and focus stay valid. Reviewer failures never downgrade; send and high-risk actions always ask.',
-  'Turbo 仅本次会话生效（切换共享范围、结束控制或重启即清除）：可加速已验证的连续编辑、导航与非敏感拖动；发送消息、终端、密码字段、删除、支付、发布、授权及高风险操作仍逐次确认。':
-    'Turbo applies to this session only (cleared on scope change, exit, or restart): accelerates verified editing, navigation and non-sensitive drags. Sending messages, terminals, password fields, delete, pay, publish, authorize and flagged actions still require confirmation each time.',
+  'Turbo 仅本次会话生效。单脑模式下，文字指令可自动执行点击、输入、拖动、Enter 和 Shift+Enter，也可自动发送普通单行消息。语音指令发送消息、多行消息、密码字段、终端、删除、支付、发布和授权仍需确认。切换共享范围、结束控制或重启即清除。':
+    'Turbo applies to this session only. In Single, typed requests can automatically click, type, drag, press Enter or Shift+Enter and send ordinary single-line messages. Voice sends, multiline messages, password fields, terminal input, deletion, payment, publishing and authorization still require confirmation. Changing scope, leaving desktop control or restarting clears Turbo.',
   '发送消息前需要你明确确认。': 'Confirm before sending this message.',
   '该操作已标记为需要人工确认。': 'This action requires manual confirmation.',
   '操作落点位于受保护区域，需要你明确确认。': 'Target is inside a protected region and requires confirmation.',
@@ -664,6 +665,7 @@ const translations = {
   移动鼠标即接管: 'Move mouse to take over',
   '所选显示器不可用，请重新选择屏幕': 'Selected display is unavailable. Please choose a display again.',
   '所选工作区不属于当前显示器，请重新框选': 'Selected workspace does not match this display. Please select it again.',
+  '目标窗口不在共享区域内，请先切换到所选屏幕': 'The target window is outside the shared area. Switch to the selected display first.',
   '显示器已变化，已退出桌面控制，请重新选择屏幕': 'Display changed. Exited desktop control; please select a screen again.',
   '目标窗口已移动到其他显示器或共享区域外，已退出桌面控制，请重新选择屏幕':
     'Target window moved to another display or outside the shared area. Exited desktop control; please select a screen again.',
@@ -673,6 +675,11 @@ const translations = {
     'Could not capture the selected display. Check screen recording access or re-select a display (will not fall back to the primary screen).',
   '检测到手动输入，已取消点击': 'Manual input detected. Click cancelled.',
   '检测到鼠标移动，已取消点击': 'Mouse movement detected. Click cancelled.',
+  '界面持续变化，请等画面稳定后重试': 'The screen kept changing. Wait for it to settle and try again.',
+  '目标位置持续变化，请等界面稳定后重试': 'The target kept changing. Wait for the screen to settle and try again.',
+  '屏幕画面读取超时，请重试': 'Screen capture timed out. Please try again.',
+  '无法读取屏幕画面，请重试': 'Could not capture the screen. Please try again.',
+  '显示器状态持续变化，请稍后重试': 'Display state kept changing. Please try again shortly.',
 }
 const setupErrors = {
   'Choose a provider.': '请选择服务商',

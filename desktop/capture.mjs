@@ -105,22 +105,55 @@ function targetArea({ width, height }, action) {
 
 // Reject blank or obscured targets even when both frames are identical.
 // This is a local stability check, not a replacement for OCR or approval.
-export function inspectTarget(before, after, click) {
+// Only the planning watcher can opt into ignoring a blinking caret.
+export function inspectTarget(before, after, click, { tolerateCaret = false } = {}) {
   if (!comparable(before, after)) return false
   const area = targetArea(before, click)
   if (!area) return false
   const a = features.get(before),
     b = features.get(after)
+  const localSize = (area.right - area.left + 1) * (area.bottom - area.top + 1)
+  const maxInk = tolerateCaret && localSize >= 400 ? Math.min(20, Math.floor(localSize * 0.015)) : 0
   let horizontal = 0,
-    vertical = 0
+    vertical = 0,
+    ink = 0,
+    rows = 0,
+    lastRow = -1,
+    first = -1,
+    minX = Infinity,
+    maxX = -1,
+    minY = Infinity,
+    maxY = -1
   for (let y = area.top; y <= area.bottom; y++) {
     for (let x = area.left; x <= area.right; x++) {
       const i = y * before.width + x
-      if (a[i] === masked || b[i] === masked || distance(a[i], b[i]) >= 24) return false
+      if (a[i] === masked || b[i] === masked) return false
+      const delta = distance(a[i], b[i])
+      if (delta >= 24) {
+        if (!maxInk) return false
+        // A shifted stroke removes ink on one side and adds it on the other.
+        if (first < 0) first = i
+        else if ((a[i] < b[i]) !== (a[first] < b[first])) return false
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+        if (maxX - minX > 1 || maxY - minY > 18) return false
+        // JPEG resizing can leave a faint fringe around a continuous stroke.
+        if (delta >= 48) {
+          if (++ink > maxInk) return false
+          if (lastRow !== y) {
+            if (rows && y !== lastRow + 1) return false
+            rows++
+            lastRow = y
+          }
+        }
+      }
       if (x > area.left && distance(a[i], a[i - 1]) >= 48) horizontal++
       if (y > area.top && distance(a[i], a[i - before.width]) >= 48) vertical++
     }
   }
+  if (first >= 0 && (rows < 5 || maxY - minY + 1 > rows + 2)) return false
   return horizontal >= 4 && vertical >= 4
 }
 

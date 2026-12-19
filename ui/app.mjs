@@ -491,6 +491,7 @@ function configure(settings) {
     $('panelPolicy').querySelector('[value=turbo]').disabled = cfg.brain === 'dual'
     $('panelPolicy').value = cfg.brain === 'dual' && activePolicy === 'turbo' ? 'smart' : activePolicy
     $('panelPolicy').dataset.policy = $('panelPolicy').value
+    $('panelPolicy').title = askPolicyNote($('panelPolicy').value, { dual: cfg.brain === 'dual' })
   }
   if (native && model && !model.textOnly) localStorage.setItem('brain', cfg.brain || 'single')
   $('model').title = $('model').textContent
@@ -689,8 +690,8 @@ function notice() {
   if (mode === 'valen')
     parts.push(
       en
-        ? 'No API key required on the default endpoint. High-risk clicks (send, delete, pay, credentials) always require approval.'
-        : '默认免费接口无需 API 密钥。发送、删除、付款或凭据等高风险点击始终需要确认。',
+        ? 'No API key required on the default endpoint. Deletions, payments and credential fields always require approval.'
+        : '默认免费接口无需 API 密钥。删除、付款或凭据等高风险操作始终需要确认。',
     )
   if (mode === 'codex')
     parts.push(

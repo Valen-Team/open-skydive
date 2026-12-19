@@ -1,4 +1,4 @@
-import { assessSafetyFloor, hasMultilineText, isDangerousKey, isSubmitKey } from './safety-floor.mjs'
+import { assessSafetyFloor, hasMultilineText, isDangerousKey } from './safety-floor.mjs'
 
 // The planner speaks in thousandths of the visible viewport, including both edges.
 export const keys = new Set([
@@ -581,14 +581,10 @@ export function canAutoRunOrdinary(a) {
 }
 
 export function canAutoRunTurbo(a) {
-  // Sending messages (messageReview), flagged actions, multiline text, dangerous shortcuts,
-  // and safety-floor targets always require explicit confirmation even in Turbo.
-  if (!a || a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
-  if (a.name === 'type' && hasMultilineText(a.text)) return false
-  if (a.name === 'key' && isDangerousKey(a.key)) return false
-  if (assessSafetyFloor(a, { observedLabel: a[observedLabel], ocrTarget: a[ocrTarget] }).blocked) return false
-  if (canAutoRunOrdinary(a)) return true
-  return a.name === 'drag' || (a.name === 'key' && !isSubmitKey(a.key))
+  // Action eligibility only. evaluateApproval also checks the session and focus.
+  if (!a || a[ocrTarget] || isAxClick(a) || a[actionRisk] === 'unknown') return false
+  if (assessSafetyFloor(a, { observedLabel: a[observedLabel], risk: a[actionRisk], allowTurboSend: true }).blocked) return false
+  return ordinaryActions.has(a.name) || a.name === 'type' || a.name === 'drag' || a.name === 'key'
 }
 
 export function delay(ms, signal) {

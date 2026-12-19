@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   action,
+  actionRisk,
   axTarget,
   canAutoRunOrdinary,
   canAutoRunTurbo,
@@ -24,6 +25,7 @@ import {
   evaluateApproval,
   isDangerousKey,
   isHighRiskText,
+  isSendAction,
   isSensitiveLabel,
   isTerminalApp,
   migrateAskPolicy,
@@ -115,7 +117,7 @@ test('only message drafts accept line breaks and preserve their normalized text 
   ]) assert.throws(() => action(a), /控制字符/)
   const newline = action({ name: 'key', key: 'shift+enter' })
   assert.equal(canAutoRunOrdinary(newline), false)
-  assert.equal(canAutoRunTurbo(newline), false)
+  assert.equal(canAutoRunTurbo(newline), true)
 })
 
 test('scroll, mark, needsReview, describe and toPoint handle boundary values', () => {
@@ -418,24 +420,41 @@ test('safety floor is unwaivable across always/smart/turbo and handles terminals
   assert.equal(assessSafetyFloor({ name: 'type', text: 'hello\nworld' }).reason, 'multiline-type')
   assert.equal(assessSafetyFloor({ name: 'type', text: 'hello\rworld' }).reason, 'multiline-type')
 
-  // Safety floor cannot be waived in always, smart, or turbo — even with lowRiskClick or forged JSON fields.
+  // Safety floor cannot be waived in always, smart, or turbo for hard risks;
+  // messageReview and plain Send auto-run only in session-only single-brain Turbo.
   const messageClick = action({ name: 'click', x: 900, y: 900, messageReview: { recipient: 'Alex', text: 'Hi' } })
   messageClick[lowRiskClick] = true
-  assert.equal(canAutoRunTurbo(messageClick), false)
+  const secretMessageClick = action({
+    name: 'click',
+    x: 900,
+    y: 900,
+    messageReview: { recipient: 'Alex', text: 'Here is sk-1234567890abcdef' },
+  })
+  assert.equal(canAutoRunOrdinary(messageClick), false)
+  assert.equal(canAutoRunTurbo(messageClick), true)
+  for (const risk of ['unknown', 'needs_review']) {
+    assert.equal(canAutoRunTurbo({ ...messageClick, [actionRisk]: risk }), false)
+  }
+  assert.equal(canAutoRunTurbo(secretMessageClick), false)
   assert.equal(canAutoRunTurbo(action({ name: 'key', key: 'delete' })), false)
   assert.equal(canAutoRunTurbo(action({ name: 'key', key: 'primary+x' })), false)
 
   for (const askPolicy of ['always', 'smart', 'turbo']) {
     const cfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy, fastDecision: false }
-    for (const [label, act, ctx] of [
-      ['messageReview', messageClick, { focus: 'chat', lowRiskClick: true }],
+    const hardCases = [
+      ['secret-message', secretMessageClick, { focus: 'chat', lowRiskClick: true }],
       ['terminal-type', action({ name: 'type', text: 'ls' }), { focus: 't1', focusName: 'iTerm2', verifiedTarget: { focus: 't1', editable: true } }],
       ['password-field', action({ name: 'type', text: 'abc' }), { focus: 'w1', axFocusedControl: { role: 'AXSecureTextField', name: 'Password' } }],
       ['delete-button', action({ name: 'click', x: 10, y: 20, [observedLabel]: 'Delete' }), { focus: 'w1', observedLabel: 'Delete', lowRiskClick: true }],
+      ['broadcast-button', action({ name: 'click', x: 10, y: 20, [observedLabel]: '群发' }), { focus: 'w1', observedLabel: '群发', lowRiskClick: true }],
       ['multiline', { name: 'type', text: 'a\nb' }, { focus: 'w1', verifiedTarget: { focus: 'w1', editable: true } }],
       ['dangerous-key', action({ name: 'key', key: 'delete' }), { focus: 'w1', verifiedTarget: { focus: 'w1', editable: true } }],
       ['protected-rect', action({ name: 'click', x: 50, y: 50 }), { focus: 'w1', protectedHit: true, lowRiskClick: true }],
-    ]) {
+    ]
+    if (askPolicy !== 'turbo') {
+      hardCases.unshift(['messageReview', messageClick, { focus: 'chat', lowRiskClick: true }])
+    }
+    for (const [label, act, ctx] of hardCases) {
       const res = evaluateApproval(act, cfg, ctx)
       assert.equal(res.requiresReview, true, `${askPolicy}:${label}`)
       assert.equal(res.allowCountdown, false, `${askPolicy}:${label}`)
@@ -443,6 +462,13 @@ test('safety floor is unwaivable across always/smart/turbo and handles terminals
       assert.ok(res.safetyFloor, `${askPolicy}:${label}`)
     }
   }
+  const turboSend = evaluateApproval(
+    messageClick,
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', fastDecision: false },
+    { focus: 'chat', observedLabel: '发送' },
+  )
+  assert.equal(turboSend.requiresReview, false)
+  assert.equal(turboSend.safetyFloor, null)
 
   // Bookmarks button is NOT blocked by keyword floor and can auto-run in smart when locally labeled.
   const bookmarksClick = action({ name: 'click', x: 120, y: 80, [observedLabel]: 'Bookmarks' })
@@ -465,16 +491,98 @@ test('safety floor is unwaivable across always/smart/turbo and handles terminals
   assert.equal(smartUnlabeled.allowCountdown, false)
 })
 
-test('a low risk vote or Turbo cannot authorize Enter without a current search field', () => {
-  for (const [brain, askPolicy] of [['single', 'smart'], ['single', 'turbo'], ['dual', 'smart']]) {
+test('smart mode and dual brain cannot authorize Enter without a current search field, while single-brain Turbo allows it outside terminals and sensitive fields', () => {
+  for (const [brain, askPolicy] of [['single', 'smart'], ['dual', 'smart'], ['dual', 'turbo']]) {
     const cfg = { desktop: true, brain, askPolicy, fastDecision: brain === 'dual' }
     for (const axFocusedControl of [null, { role: 'textbox', name: 'Message' }, { role: 'button', name: 'Search' }]) {
       const ctx = { focus: 'app', risk: 'low', axFocusedControl, verifiedTarget: { focus: 'app', label: 'Search' } }
       for (const key of ['enter', 'shift+enter']) {
         const press = action({ name: 'key', key })
         assert.ok(evaluateApproval(press, cfg, ctx).requiresReview)
-        assert.equal(canAutoRunTurbo(press), false)
       }
+    }
+  }
+  const turboCfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', fastDecision: false }
+  for (const key of ['enter', 'shift+enter']) {
+    const press = action({ name: 'key', key })
+    assert.equal(canAutoRunTurbo(press), true)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', focusName: 'Feishu' }).requiresReview, false)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'term', focusName: 'Terminal' }).requiresReview, true)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', sensitiveFocused: true }).requiresReview, true)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true }).requiresReview, true)
+  }
+})
+
+test('only focused, typed Single desktop vision sessions can auto-send in explicit Turbo', () => {
+  const config = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
+  const messageReview = { recipient: 'Alex', text: 'See you soon' }
+  const click = { name: 'click', x: 100, y: 50 }
+  const enter = { name: 'key', key: 'enter' }
+  const ctx = { focus: 'chat' }
+  for (const [raw, evidence] of [
+    [{ ...click, messageReview }, {}],
+    [{ ...enter, messageReview }, {}],
+    [click, { observedLabel: 'Send' }],
+    [click, { observedLabel: '发送' }],
+    [enter, {}],
+    [{ name: 'key', key: 'shift+enter' }, {}],
+  ]) {
+    const a = action(raw)
+    const check = (options, extra) => evaluateApproval(a, { ...config, ...options }, { ...ctx, ...evidence, ...extra })
+    assert.equal(check().autoAllowed, true)
+    for (const options of [
+      { askPolicy: 'always' }, { askPolicy: 'smart' }, { brain: 'dual' },
+      { mode: 'local' }, { guide: true }, { askPolicy: null, turbo: true },
+    ]) assert.equal(check(options).requiresReview, true, JSON.stringify(options))
+    for (const extra of [
+      { voice: true }, { flow: true }, { local: true }, { external: true }, { crossCheck: true },
+      { focus: null }, { focusName: 'Terminal' }, { sensitiveFocused: true }, { protectedHit: true },
+      { risk: 'unknown' }, { risk: 'needs_review' },
+    ]) assert.equal(check({}, extra).requiresReview, true, JSON.stringify(extra))
+  }
+})
+
+test('Turbo recognizes Send from an accessibility binding even without a planner label', () => {
+  const cfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
+  const click = { name: 'click' }
+  const ctx = { focus: 'chat', axClick: true, axBinding: { role: 'button', name: 'Send' } }
+  assert.equal(isSendAction(click, ctx), true)
+  assert.equal(evaluateApproval(click, cfg, ctx).autoAllowed, true)
+  for (const flag of ['previousSend', 'sensitiveDraft']) {
+    assert.equal(evaluateApproval(click, cfg, { ...ctx, [flag]: true }).requiresReview, true)
+  }
+})
+
+test('Turbo does not treat money transfers, bulk sends or sensitive drafts as ordinary messages', () => {
+  const cfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
+  const click = { name: 'click', x: 100, y: 50 }
+  const smart = evaluateApproval(click, { ...cfg, askPolicy: 'smart' }, { focus: 'files', observedLabel: 'File transfer' })
+  assert.equal(smart.autoAllowed, true)
+  for (const label of ['Send money', 'Send to all', 'Confirm send', '发送红包', '发送给所有人', '群发', 'Transfer']) {
+    const a = action({ ...click, [observedLabel]: label })
+    assert.equal(canAutoRunTurbo(a), false, label)
+    assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: label }).requiresReview, true, label)
+  }
+  for (const messageReview of [
+    { recipient: 'Alex', text: 'one\ntwo' },
+    { recipient: 'Alex', text: 'OTP 123456' },
+    { recipient: 'Alex', text: '4111 1111 1111 1111' },
+    { recipient: 'Alex', text: 'sk-1234567890abcdef' },
+    { recipient: '@everyone', text: 'Hello' },
+    { recipient: 'All staff', text: 'Hello' },
+    { recipient: 'All employees', text: 'Hello' },
+    { recipient: 'Team', text: '@here urgent' },
+    { recipient: '全体成员', text: 'Hello' },
+    { recipient: 'Team', text: '@所有人 集合' },
+    { recipient: '群发', text: 'Hello' },
+  ]) {
+    for (const raw of [click, { name: 'key', key: 'enter' }]) {
+      const a = action({ ...raw, messageReview })
+      assert.equal(canAutoRunTurbo(a), false)
+      const decision = evaluateApproval(a, cfg, { focus: 'chat' })
+      assert.equal(decision.requiresReview, true)
+      assert.equal(decision.allowCountdown, false)
+      assert.equal(decision.allowGrouped, false)
     }
   }
 })
