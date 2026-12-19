@@ -11,15 +11,17 @@ const providerButtons = {
   launchOpenAI: 'openai',
   launchDeepSeek: 'deepseek',
   launchGemini: 'gemini',
+  launchNvidia: 'nvidia',
   launchCodex: 'codex',
   launchLocal: 'local',
   launchCustom: 'proxy',
 }
-const LAUNCH_MODELS = {
+export const LAUNCH_MODELS = {
   openai: DEFAULT_OPENAI_MODEL,
   gemini: 'gemini-2.5-flash',
   anthropic: 'claude-sonnet-4-5',
   openrouter: 'anthropic/claude-sonnet-4.5',
+  nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 }
 const PROVIDER_LABELS = {
   openai: 'OpenAI',
@@ -27,6 +29,7 @@ const PROVIDER_LABELS = {
   gemini: 'Gemini',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
+  nvidia: 'NVIDIA NIM',
 }
 
 function isLoopbackOrigin(url) {
@@ -626,6 +629,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       gemini: 'Gemini API 密钥',
       anthropic: 'Anthropic API 密钥',
       openrouter: 'OpenRouter API 密钥',
+      nvidia: 'NVIDIA NIM API 密钥',
     }
     const createKeyLabels = {
       openai: '创建 OpenAI API 密钥',
@@ -633,6 +637,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       gemini: '创建 Gemini API 密钥',
       anthropic: '创建 Anthropic API 密钥',
       openrouter: '创建 OpenRouter API 密钥',
+      nvidia: '创建 NVIDIA NIM API 密钥',
     }
     const keyHints = {
       openai: 'OpenAI · ' + DEFAULT_OPENAI_MODEL + ' · api.openai.com',
@@ -640,6 +645,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       gemini: 'Gemini · ' + LAUNCH_MODELS.gemini + ' · generativelanguage.googleapis.com',
       anthropic: 'Anthropic · ' + LAUNCH_MODELS.anthropic + ' · api.anthropic.com',
       openrouter: 'OpenRouter · ' + LAUNCH_MODELS.openrouter + ' · openrouter.ai',
+      nvidia: 'NVIDIA NIM · ' + LAUNCH_MODELS.nvidia + ' · integrate.api.nvidia.com',
     }
     $('launchKeyLabel').textContent = t(keyLabels[provider] || 'OpenAI API 密钥')
     $('launchCreateKey').textContent = t(createKeyLabels[provider] || '创建 OpenAI API 密钥')
@@ -922,7 +928,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
               ? 'gemini'
               : provider === 'anthropic'
                 ? 'anthropic'
-                : provider === 'openrouter'
+                : provider === 'openrouter' || provider === 'nvidia'
                   ? 'chat'
                   : 'primary'
         if (unlock || next.defaultVisionSlot !== expectedSlot) return

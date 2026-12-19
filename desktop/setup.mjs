@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { devNull } from 'node:os'
 import { join } from 'node:path'
+import { providerHost } from '../src/key-detect.mjs'
 import { isOllamaCloudModel } from './local-discovery.mjs'
 import { loadConfig } from './config.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
@@ -28,7 +29,7 @@ function proxyUrl(value) {
   return url.href
 }
 
-const PROVIDERS = ['openai', 'proxy', 'deepseek', 'gemini', 'anthropic', 'openrouter', 'ollama', 'lmstudio', 'codex']
+const PROVIDERS = ['openai', 'proxy', 'deepseek', 'gemini', 'anthropic', 'openrouter', 'nvidia', 'ollama', 'lmstudio', 'codex']
 const LOCAL_DEFAULTS = { ollama: 'http://127.0.0.1:11434/v1', lmstudio: 'http://127.0.0.1:1234/v1' }
 
 function connection(input) {
@@ -72,6 +73,8 @@ function connection(input) {
   }
   const model = modelId(input.model)
   if (provider === 'anthropic') return { provider, token, model, alternate: '', baseUrl: '' }
+  if (provider === 'nvidia')
+    return { provider, token, model, protocol: 'chat', baseUrl: providerHost(provider) + '/v1' }
   if (provider === 'openrouter') {
     return { provider, token, model, alternate: '', baseUrl: 'https://openrouter.ai/api/v1' }
   }

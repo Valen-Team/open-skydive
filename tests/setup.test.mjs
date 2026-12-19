@@ -375,6 +375,19 @@ test('native DeepSeek needs only its own key, including after restore', (t) => {
   assert.equal(again.config, base)
 })
 
+test('NVIDIA NIM restores the fixed chat endpoint even with stale proxy fields', (t) => {
+  const { start } = fixture(t)
+  const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+  start().save({ ...proxy, provider: 'nvidia', token: 'nvapi-test-key', model })
+  const { config } = start()
+  assert.equal(defaultVisionSlot(config), 'chat')
+  const chat = selectModel(config, 'chat')
+  assert.equal(chat.chatUrl.href, 'https://integrate.api.nvidia.com/v1/chat/completions')
+  assert.equal(chat.model, model)
+  assert.equal(chat.chatKey, 'nvapi-test-key')
+  assert.doesNotMatch(JSON.stringify(modelMenu(config)), /nvapi-test-key/)
+})
+
 test('each selected adapter receives only its own credential', () => {
   const config = loadConfig(devNull, {
     AUTH_TOKEN: 'proxy-secret',

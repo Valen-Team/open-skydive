@@ -8,6 +8,7 @@ export const PROVIDER_HOSTS = Object.freeze({
   gemini: 'https://generativelanguage.googleapis.com',
   anthropic: 'https://api.anthropic.com',
   openrouter: 'https://openrouter.ai',
+  nvidia: 'https://integrate.api.nvidia.com',
 })
 
 export const PROVIDER_NAMES = Object.freeze({
@@ -16,6 +17,7 @@ export const PROVIDER_NAMES = Object.freeze({
   gemini: 'Gemini',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
+  nvidia: 'NVIDIA NIM',
   proxy: 'Custom endpoint',
 })
 
@@ -54,6 +56,9 @@ export function inspectApiKey(raw) {
       candidates: ['openrouter'],
       endpoint: PROVIDER_HOSTS.openrouter,
     }
+  }
+  if (/^nvapi-[\x21-\x7e]+$/.test(token)) {
+    return { kind: 'suggested', provider: 'nvidia', candidates: ['nvidia'], endpoint: PROVIDER_HOSTS.nvidia }
   }
   if (/^sk-[\x21-\x7e]{4,}$/.test(token)) {
     return {

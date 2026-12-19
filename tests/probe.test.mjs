@@ -306,6 +306,20 @@ test('Gemini probes the official generateContent endpoint with x-goog-api-key an
   }
 })
 
+test('NVIDIA NIM tests vision with the built-in image at its official endpoint', async () => {
+  const input = { ...draft, provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }
+  const send = async (url, init) => {
+    assert.equal(url.href, 'https://integrate.api.nvidia.com/v1/chat/completions')
+    assert.equal(init.headers.Authorization, 'Bearer ' + draft.token)
+    const body = JSON.parse(init.body)
+    assert.equal(body.model, input.model)
+    assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,/)
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] })
+  }
+  assert.equal(await probeConnection(input, { send }), 'vision')
+  assert.equal(await probeConnection(input, { send: async () => Response.json(chat) }), 'invalid')
+})
+
 test('chat probe accepts end_turn, keyless local Ollama, and cancels oversized streams', async () => {
   const openrouterReply = {
     choices: [{ message: { content: [{ type: 'text', text: 'OK' }] }, finish_reason: 'end_turn' }],

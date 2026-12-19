@@ -16,6 +16,7 @@ import {
   createLaunch,
   displayShortName,
   dualDisclosure,
+  LAUNCH_MODELS,
   preferredAskPolicy,
   preferredBrain,
   preferredMoveTakeover,
@@ -1624,7 +1625,7 @@ if (native) {
           $('provider').value = provider
           $('provider').onchange()
           const targetId =
-            { deepseek: 'apiKey', gemini: 'apiKey', anthropic: 'apiKey', openrouter: 'apiKey', openai: 'openaiModel', ollama: 'baseUrl', lmstudio: 'baseUrl', proxy: 'baseUrl', codex: 'modelId' }[
+            { deepseek: 'apiKey', gemini: 'apiKey', anthropic: 'apiKey', openrouter: 'apiKey', nvidia: 'apiKey', openai: 'openaiModel', ollama: 'baseUrl', lmstudio: 'baseUrl', proxy: 'baseUrl', codex: 'modelId' }[
               provider
             ] || 'provider'
           $(targetId).focus()
@@ -1671,6 +1672,7 @@ if (native) {
     gemini: 'Gemini',
     anthropic: 'Anthropic',
     openrouter: 'OpenRouter',
+    nvidia: 'NVIDIA NIM',
     proxy: t('自定义服务'),
   }
   function hasValidCustomBaseUrl() {
@@ -1860,7 +1862,7 @@ if (native) {
       $('secondModel').hidden =
       $('secondModel').disabled =
         !(provider === 'openai' || (custom && !customChat))
-    const imageTest = provider === 'openai' || provider === 'deepseek' || provider === 'gemini' || customChat
+    const imageTest = ['openai', 'deepseek', 'gemini', 'nvidia'].includes(provider) || customChat
     $('testNote').textContent = codex
       ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，消耗 Codex 账号额度。')
       : imageTest
@@ -1869,7 +1871,7 @@ if (native) {
           ? t('请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。')
           : t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。')
     if (custom) $('testNote').textContent += ' ' + t('请先核对服务地址，测试会将密钥发给该服务。HTTP 为明文传输。')
-    if (provider === 'deepseek' || provider === 'gemini')
+    if (provider === 'deepseek' || provider === 'gemini' || provider === 'nvidia')
       $('testNote').textContent += ' ' + t('应用连接后，请先确认画面共享范围。')
   }
   $('apiProtocol').onchange = updateProtocol
@@ -2024,6 +2026,7 @@ if (native) {
       gemini: 'gemini-2.5-flash',
       anthropic: 'claude-sonnet-4-5',
       openrouter: 'anthropic/claude-sonnet-4.5',
+      nvidia: LAUNCH_MODELS.nvidia,
       ollama: 'qwen2.5vl',
       lmstudio: 'qwen2.5-vl-7b-instruct',
     }
@@ -2069,6 +2072,7 @@ if (native) {
       gemini: ['粘贴 Google AI Studio 创建的 Gemini API 密钥（通常以 AIza 开头）。', '创建 Gemini API 密钥'],
       anthropic: ['粘贴 Anthropic Console 创建的 API 密钥（通常以 sk-ant- 开头）。', '创建 Anthropic API 密钥'],
       openrouter: ['粘贴 OpenRouter 创建的 API 密钥（通常以 sk-or-v1- 开头）。', '创建 OpenRouter API 密钥'],
+      nvidia: ['粘贴 NVIDIA 创建的 API 密钥（通常以 nvapi- 开头）。', '创建 NVIDIA NIM API 密钥'],
     }
     const help = keyHelpMap[provider]
     $('providerKeyHelp').hidden = !help

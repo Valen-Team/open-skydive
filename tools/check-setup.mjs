@@ -108,6 +108,14 @@ try {
       await $('launchTest').click()
       await p.waitForFunction(() => !document.querySelector('#launchTest').disabled)
       assert.match(await $('launchTestResult').innerText(), /图片测试通过|Image test passed/)
+      await $('launchKey').fill('nvapi-local-test-key')
+      assert(await $('launchTest').isDisabled())
+      await $('launchKeyDetect').locator('button', { hasText: 'NVIDIA' }).click()
+      assert.equal(await $('launchNvidia').getAttribute('aria-pressed'), 'true')
+      assert.match(await $('launchKeyHint').innerText(), /integrate\.api\.nvidia\.com/)
+      assert.match(await $('launchDisclosure').innerText(), /NVIDIA NIM/)
+      assert(await $('launchTest').isEnabled())
+      await $('launchOpenAI').click()
       // AIza prefix locally recommends Gemini without sending until user confirms and clicks Test.
       const countBeforeGemini = await app.evaluate(() => globalThis.testFetchCount)
       await $('launchKey').fill('AIzaLocalGeminiTestKey123')
@@ -548,6 +556,7 @@ try {
     ['launchDeepSeek', 'deepseek'],
     ['launchOpenAI', 'openai'],
     ['launchGemini', 'gemini'],
+    ['launchNvidia', 'nvidia'],
     ['launchLocal', 'ollama'],
     ['launchCustom', 'proxy'],
   ]) {

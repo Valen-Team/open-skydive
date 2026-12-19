@@ -53,6 +53,7 @@ const translations = {
   'Gemini API 密钥': 'Gemini API key',
   'Anthropic API 密钥': 'Anthropic API key',
   'OpenRouter API 密钥': 'OpenRouter API key',
+  'NVIDIA NIM API 密钥': 'NVIDIA NIM API key',
   本机模型: 'Local models',
   '本机模型（Ollama / LM Studio）': 'Local models (Ollama / LM Studio)',
   重新检测: 'Rescan',
@@ -85,6 +86,8 @@ const translations = {
   '粘贴 OpenRouter 创建的 API 密钥（通常以 sk-or-v1- 开头）。':
     'Paste the API key created on OpenRouter (usually starts with sk-or-v1-).',
   '创建 OpenRouter API 密钥': 'Create an OpenRouter API key',
+  '粘贴 NVIDIA 创建的 API 密钥（通常以 nvapi- 开头）。': 'Paste your NVIDIA API key (usually starts with nvapi-).',
+  '创建 NVIDIA NIM API 密钥': 'Create an NVIDIA NIM API key',
   '未配置 Gemini API 密钥': 'Enter a Gemini API key in Controls.',
   'Gemini 模型名称无效': 'Invalid Gemini model ID.',
   'Gemini 截图无效': 'Invalid screenshot for Gemini.',

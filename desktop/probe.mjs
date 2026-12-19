@@ -298,7 +298,7 @@ export async function probeConnection(input, { send = fetch, timeout, codex } = 
   const openai = input.provider === 'openai'
   const gemini = input.provider === 'gemini'
   const localChat = input.provider === 'ollama' || input.provider === 'lmstudio'
-  const customChat = input.provider === 'proxy' && input.protocol === 'chat'
+  const customChat = input.provider === 'nvidia' || (input.provider === 'proxy' && input.protocol === 'chat')
   const controller = new AbortController()
   const { signal } = controller
   const timer = setTimeout(

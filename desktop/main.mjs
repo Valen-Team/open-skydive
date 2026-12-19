@@ -2103,6 +2103,7 @@ function register() {
           if (data === 'gemini') await shell.openExternal('https://aistudio.google.com/apikey')
           if (data === 'anthropic') await shell.openExternal('https://console.anthropic.com/settings/keys')
           if (data === 'openrouter') await shell.openExternal('https://openrouter.ai/keys')
+          if (data === 'nvidia') await shell.openExternal('https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b')
           break
         case 'discoverLocalModels':
           if (control || selecting) throw Error('请先退出桌面控制')
