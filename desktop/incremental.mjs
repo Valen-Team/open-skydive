@@ -144,6 +144,11 @@ export class IncrementalPlan {
     const signal = job.controller.signal
     const observation = await this.read(signal, job.intent)
     if (this.sealed || !this.valid(job) || !observation) return null
+    // A partial AX match is never a proposal or a reusable control binding.
+    if (this.settings.axTree) {
+      if (observation.candidates.filter(c => c.name === job.intent.label).length === 1) this.stage('located')
+      return null
+    }
     job.scene = observation.id
     // A warm visual match is feedback only. Avoid painting into the next
     // screenshot or sending the same label to the model a second time.

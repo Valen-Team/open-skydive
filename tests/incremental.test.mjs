@@ -63,6 +63,24 @@ test('a verified warm label can give feedback before the endpoint but never auth
   assert.deepEqual(marks, [])
 })
 
+test('partial AX speech only reports a unique local match and never prepares a reusable action', async (t) => {
+  const { draft, calls, marks, stages, tick } = setup(t, {
+    settings: { ...settings, axTree: true, localOcr: false },
+    route: 'vision',
+    read: async () => ({ candidates: [{ name: 'Sunset' }, { name: 'Forest' }, { name: 'Forest' }] }),
+  })
+  draft.partial('Click Forest')
+  await tick()
+  assert.ok(!stages.includes('located'))
+  draft.partial('Click Sunset')
+  await tick()
+  assert.equal(stages.at(-1), 'located')
+  draft.seal('Click Sunset')
+  assert.equal(await draft.match('Click Sunset', { id: 'committed' }, signal), null)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(marks, [])
+})
+
 test('incremental speech requires explicit consent and an eligible route', () => {
   assert.equal(speechRoute(settings, { textOnly: true }), 'text')
   assert.equal(speechRoute({ ...settings, modelSlot: 'alternate' }, { textOnly: true }), 'text')

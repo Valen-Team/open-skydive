@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Session } from '../src/session.mjs'
-import { action, axTarget, createAxContext, delay, isAxClick, modelAction, needsReview, ocrTarget, parseResult, toPoint } from '../src/actions.mjs'
+import { createLabelObserver } from '../desktop/dual-brain.mjs'
+import { action, axTarget, createAxContext, delay, isAxClick, modelAction, needsReview, observedLabel, ocrTarget, parseResult, toPoint } from '../src/actions.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { planLocal } from '../src/local.mjs'
 
@@ -1774,19 +1775,23 @@ test('streamed leading click waits for its batched type before deciding initial 
   }
 })
 
-test('autoOrdinary runs routine typed desktop actions without prompts while keeping send, enter, AX, and protected clicks manual', async () => {
+test('smart askPolicy runs evidenced navigation and draft input without prompts while keeping unlabeled clicks, send, enter, risky AX, terminal, and protected clicks manual', async () => {
   const messageReview = { recipient: 'OpenSkydive-Test', text: 'Hi' }
-  const openSearch = { name: 'click', x: 145, y: 33 }
+  const openSearch = { name: 'click', x: 145, y: 33, [observedLabel]: 'Search' }
   const typeQuery = { name: 'type', text: 'Hi' }
   const closeSearch = { name: 'key', key: 'escape' }
   const hoverMsg = { name: 'move', x: 400, y: 300 }
-  const rightClickMsg = { name: 'rightClick', x: 400, y: 300 }
+  const unlabeledIcon = { name: 'click', x: 420, y: 300, expectedEffect: 'Safe unlabeled icon' }
   const enterKey = { name: 'key', key: 'enter' }
   const send = { name: 'click', x: 970, y: 960, messageReview }
+  let recheckCalls = 0
   const { session, actions, states } = harness(
     {
       focusToken: () => 'feishu',
-      recheck() {},
+      focusName: () => 'Feishu',
+      recheck() {
+        recheckCalls++
+      },
       hitTest: () => ({ ok: true, matched: true }),
       async plan(task) {
         await task.observeAfterInput(async () => String(task.rounds), String)
@@ -1794,13 +1799,33 @@ test('autoOrdinary runs routine typed desktop actions without prompts while keep
         if (task.rounds === 1) return [openSearch, typeQuery]
         if (task.rounds === 2) return [closeSearch]
         if (task.rounds === 3) return [hoverMsg]
-        if (task.rounds === 4) return [rightClickMsg]
-        if (task.rounds === 5) return [enterKey]
-        if (task.rounds === 6) {
-          const ctx = task.recordObservation(axObs('obs-auto-1'))
+        if (task.rounds === 4) {
+          // Low-risk AX click (Profile / Bookmarks) auto-runs after AX lock + recheck + hitTest!
+          const ctx = task.recordObservation(
+            axObs('obs-auto-safe-ax', {
+              candidates: [{ id: 'c1', role: 'button', name: 'Bookmarks', context: 'Toolbar', x: 200, y: 300, width: 80, height: 30 }],
+              bindings: {
+                c1: { id: 'c1', windowId: 'pid:42:win:1', role: 'button', name: 'Bookmarks', context: 'Toolbar', rawRect: { x: 260, y: 185, width: 80, height: 30 } },
+              },
+            }),
+          )
           return [modelAction({ name: 'click', target: 'c1' }, null, ctx)]
         }
+        if (task.rounds === 5) return [unlabeledIcon]
+        if (task.rounds === 6) return [enterKey]
         if (task.rounds === 7) {
+          // High-risk AX click (Delete) MUST pause even in smart mode.
+          const ctx = task.recordObservation(
+            axObs('obs-auto-risky-ax', {
+              candidates: [{ id: 'c1', role: 'button', name: 'Delete', context: 'Toolbar', x: 320, y: 300, width: 80, height: 30 }],
+              bindings: {
+                c1: { id: 'c1', windowId: 'pid:42:win:1', role: 'button', name: 'Delete', context: 'Toolbar', rawRect: { x: 380, y: 185, width: 80, height: 30 } },
+              },
+            }),
+          )
+          return [modelAction({ name: 'click', target: 'c1' }, null, ctx)]
+        }
+        if (task.rounds === 8) {
           task.recordObservation(
             axObs('obs-auto-prot', {
               candidates: [],
@@ -1810,123 +1835,598 @@ test('autoOrdinary runs routine typed desktop actions without prompts while keep
           )
           return [{ name: 'click', x: 500, y: 500 }]
         }
-        if (task.rounds === 8) return [send]
+        if (task.rounds === 9) return [send]
         return [done]
       },
     },
-    { desktop: true, mode: 'vision', brain: 'single', autoOrdinary: true, countdown: false, quick: false },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart', countdown: false, quick: false },
   )
   const waitReview = async (prevId = 0) => {
-    for (let i = 0; i < 40 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
+    for (let i = 0; i < 60 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
       await new Promise((r) => setTimeout(r, 10))
     }
     return session.state
   }
-  const work = session.submit('Message OpenSkydive-Test Hi')
+  const work = session.submit('Open search box, type draft, then send')
   try {
-    // Rounds 1-4 all ran with 0 reviews; paused on round 5 enter key with no countdown.
+    // Rounds 1-4 (evidenced Search click, draft type, Escape, move, safe Bookmarks AX click) all ran with 0 reviews;
+    // paused on round 5 unlabeled icon click with no countdown.
     const r1 = await waitReview()
     assert.equal(r1.phase, 'review')
     assert.equal(r1.countdownMs, 0)
-    assert.deepEqual(actions, [openSearch, typeQuery, closeSearch, hoverMsg, rightClickMsg])
+    assert.equal(actions.length, 5)
+    assert.equal(isAxClick(actions[4]), true)
+    assert.ok(recheckCalls >= 2)
     session.review(r1.id, true)
-    // Round 6 AX click still pauses with no countdown.
+    // Round 6 enter key in non-search context pauses with no countdown.
     const r2 = await waitReview(r1.id)
     assert.equal(r2.phase, 'review')
     assert.equal(r2.countdownMs, 0)
     assert.equal(actions.length, 6)
     session.review(r2.id, true)
-    // Round 7 protectedRects click still pauses with no countdown.
+    // Round 7 Delete AX click pauses with no countdown.
     const r3 = await waitReview(r2.id)
     assert.equal(r3.phase, 'review')
     assert.equal(r3.countdownMs, 0)
     assert.equal(actions.length, 7)
     session.review(r3.id, true)
-    // Round 8 messageReview send still pauses with recipient/text and no countdown.
+    // Round 8 protectedRects click pauses with no countdown.
     const r4 = await waitReview(r3.id)
     assert.equal(r4.phase, 'review')
-    assert.deepEqual(r4.messageReview, messageReview)
     assert.equal(r4.countdownMs, 0)
     assert.equal(actions.length, 8)
     session.review(r4.id, true)
+    // Round 9 messageReview send pauses with recipient/text and no countdown.
+    const r5 = await waitReview(r4.id)
+    assert.equal(r5.phase, 'review')
+    assert.deepEqual(r5.messageReview, messageReview)
+    assert.equal(r5.countdownMs, 0)
+    assert.equal(actions.length, 9)
+    session.review(r5.id, true)
     await work
     assert.equal(session.state.phase, 'done')
-    assert.equal(actions.length, 9)
-    assert.equal(states.filter((s) => s.phase === 'review').length, 4)
+    assert.equal(actions.length, 10)
+    assert.equal(states.filter((s) => s.phase === 'review').length, 5)
   } finally {
     session.stop()
     await work
   }
-  // Voice tasks do not bypass review even when autoOrdinary is enabled.
+
+  // Confirmed voice follows the same smart askPolicy: evidenced Search + draft runs without prompt, while Send pauses!
+  const voiceSteps = [
+    [openSearch, typeQuery],
+    [send],
+    [done],
+  ]
   const voiceHarness = harness(
-    { plan: (task) => (task.rounds === 1 ? [openSearch] : [done]) },
-    { desktop: true, mode: 'vision', brain: 'single', autoOrdinary: true, countdown: false, quick: false },
+    {
+      focusToken: () => 'feishu',
+      focusName: () => 'Feishu',
+      recheck() {},
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        task.recordEvidence({ frame: task.rounds })
+        return voiceSteps[task.rounds - 1]
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart', countdown: false, quick: false },
   )
-  const spoken = voiceHarness.session.submit('Click search', { voice: true })
+  const spoken = voiceHarness.session.submit('Open search box, type draft, then send', { voice: true })
   try {
-    await tick()
+    for (let i = 0; i < 60 && voiceHarness.session.state.phase !== 'review'; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
     assert.equal(voiceHarness.session.state.phase, 'review')
-    assert.equal(voiceHarness.actions.length, 0)
+    assert.deepEqual(voiceHarness.session.state.messageReview, messageReview)
+    assert.equal(voiceHarness.actions.length, 2)
   } finally {
     voiceHarness.session.stop()
     await spoken
   }
 })
 
-test('turbo auto-runs typed clicks, typing, drag, enter and messageReview sends without prompts while keeping flagged review and voice manual', async () => {
+test('turbo accelerates verified edits, navigation and non-sensitive drags while STILL requiring manual confirmation for messageReview sends, flagged reviews, dangerous keys, and terminals', async () => {
   const messageReview = { recipient: 'Alex', text: 'Sounds good' }
   const sendClick = { name: 'click', x: 960, y: 950, messageReview }
   const sendEnter = { name: 'key', key: 'enter', messageReview }
   const drag = { name: 'drag', x: 200, y: 200, x2: 400, y2: 200 }
   const riskyClick = { name: 'click', x: 500, y: 500, review: 'Delete permanently' }
+  const dangerousKey = { name: 'key', key: 'delete' }
   const rounds = [
     [{ name: 'rightClick', x: 480, y: 630 }],
     [{ name: 'click', x: 520, y: 650 }, { name: 'type', text: 'Sounds good' }],
+    [drag],
     [sendClick],
     [sendEnter],
-    [drag],
+    [dangerousKey],
     [riskyClick],
     [done],
   ]
   const { session, states, actions } = harness(
     {
+      focusToken: () => 'notes',
+      focusName: () => 'Notes',
       plan(task) {
         task.observe({ hash: 'turbo-frame-' + task.rounds })
         return rounds[task.rounds - 1] ?? [done]
       },
     },
-    { desktop: true, mode: 'vision', brain: 'single', speed: 'fast', turbo: true, countdown: false, quick: false },
+    { desktop: true, mode: 'vision', brain: 'single', speed: 'fast', askPolicy: 'turbo', countdown: false, quick: false },
   )
-  const work = session.submit('Reply to Alex and send')
-  try {
-    for (let i = 0; i < 120 && session.state.phase !== 'review'; i++) {
+  const waitReview = async (prevId = 0) => {
+    for (let i = 0; i < 80 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
       await new Promise((r) => setTimeout(r, 10))
     }
-    assert.equal(session.state.phase, 'review')
-    assert.equal(session.state.countdownMs, 0)
+    return session.state
+  }
+  const work = session.submit('Reply to Alex and send')
+  try {
+    // Rounds 1-3 (rightClick, click+type, non-sensitive drag) auto-ran; round 4 messageReview sendClick MUST prompt!
+    const r1 = await waitReview()
+    assert.equal(r1.phase, 'review')
+    assert.deepEqual(r1.messageReview, messageReview)
+    assert.equal(r1.countdownMs, 0)
+    assert.equal(actions.length, 4)
+    session.review(r1.id, true)
+    // Round 5 messageReview sendEnter MUST ALSO prompt individually!
+    const r2 = await waitReview(r1.id)
+    assert.equal(r2.phase, 'review')
+    assert.deepEqual(r2.messageReview, messageReview)
+    assert.equal(r2.countdownMs, 0)
+    assert.equal(actions.length, 5)
+    session.review(r2.id, true)
+    // Round 6 dangerous delete key MUST prompt!
+    const r3 = await waitReview(r2.id)
+    assert.equal(r3.phase, 'review')
+    assert.equal(r3.countdownMs, 0)
     assert.equal(actions.length, 6)
-    session.review(session.state.id, true)
+    session.review(r3.id, true)
+    // Round 7 flagged review MUST prompt!
+    const r4 = await waitReview(r3.id)
+    assert.equal(r4.phase, 'review')
+    assert.equal(r4.countdownMs, 0)
+    assert.equal(actions.length, 7)
+    session.review(r4.id, true)
     await work
     assert.equal(session.state.phase, 'done')
-    assert.equal(actions.length, 7)
-    assert.equal(states.filter((s) => s.phase === 'review').length, 1)
+    assert.equal(actions.length, 8)
+    assert.equal(states.filter((s) => s.phase === 'review').length, 4)
   } finally {
     session.stop()
     await work
   }
-  const voiceHarness = harness(
-    { plan: (task) => (task.rounds === 1 ? [sendClick] : [done]) },
-    { desktop: true, mode: 'vision', brain: 'single', turbo: true, countdown: false, quick: false },
+
+  // Terminal app input MUST pause even in Turbo!
+  const termHarness = harness(
+    {
+      focusToken: () => 'term-1',
+      focusName: () => 'Terminal',
+      plan: (task) => (task.rounds === 1 ? [{ name: 'type', text: 'rm -rf /tmp/test' }] : [done]),
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', countdown: false, quick: false },
   )
-  const spoken = voiceHarness.session.submit('Send now', { voice: true })
+  const termWork = termHarness.session.submit('Run command')
   try {
     await tick()
-    assert.equal(voiceHarness.session.state.phase, 'review')
-    assert.equal(voiceHarness.actions.length, 0)
+    assert.equal(termHarness.session.state.phase, 'review')
+    assert.equal(termHarness.session.state.countdownMs, 0)
+    assert.equal(termHarness.actions.length, 0)
   } finally {
-    voiceHarness.session.stop()
-    await spoken
+    termHarness.session.stop()
+    await termWork
   }
+})
+
+test('transient focus departure and return aborts pending action and clears verified editable target', async () => {
+  let focus = 'winA'
+  const gate = Promise.withResolvers()
+  const { session, actions } = harness(
+    {
+      focusToken: () => focus,
+      focusName: () => 'Notes',
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        task.recordEvidence({ frame: task.rounds })
+        if (task.rounds === 1) return [{ name: 'click', x: 120, y: 80, [observedLabel]: 'Search' }]
+        if (task.rounds === 2) return [{ name: 'type', text: 'draft' }]
+        return [done]
+      },
+      async recheck() {
+        await gate.promise
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart', countdown: false, quick: false },
+  )
+  const work = session.submit('Open search and type draft')
+  await tick()
+  // Focus briefly leaves to winB and returns to winA during recheck!
+  session.observeFocus('winB')
+  session.observeFocus('winA')
+  gate.resolve()
+  await work
+  assert.equal(session.state.phase, 'error')
+  assert.match(session.state.text, /无法确认目标窗口/)
+  assert.deepEqual(actions, [])
+})
+
+test('always askPolicy prompts every click, drag, type, and key with countdown and grouped approval disabled', async () => {
+  const { session, actions, states } = harness(
+    {
+      focusToken: () => 'browser',
+      focusName: () => 'Firefox',
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        if (task.rounds === 1) return [{ name: 'click', x: 120, y: 80, [observedLabel]: 'Search' }, { name: 'type', text: 'draft' }]
+        if (task.rounds === 2) return [{ name: 'key', key: 'tab' }]
+        if (task.rounds === 3) return [{ name: 'drag', x: 100, y: 100, x2: 200, y2: 100 }]
+        return [done]
+      },
+    },
+    {
+      desktop: true,
+      mode: 'vision',
+      brain: 'single',
+      askPolicy: 'always',
+      fastClicks: true,
+      taskReview: true,
+      countdown: true,
+      quick: false,
+    },
+  )
+  const work = session.submit('Search and edit')
+  for (let i = 0; i < 80 && session.state.phase !== 'done' && session.state.phase !== 'error'; i++) {
+    if (session.state.phase === 'review') {
+      assert.equal(session.state.countdownMs, 0)
+      assert.equal(session.state.taskReview, undefined)
+      session.review(session.state.id, true)
+    }
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  await work
+  assert.equal(session.state.phase, 'done')
+  assert.equal(actions.length, 4)
+  assert.equal(states.filter((s) => s.phase === 'review').length, 4)
+})
+
+test('Enter uses the current AX field, never a previous Search click in the same window', async () => {
+  for (const name of ['Message', null, 'Search']) {
+    const { session, actions } = harness({
+      focusToken: () => 'browser',
+      recheck() {},
+      hitTest: () => ({ ok: true, matched: true }),
+      async plan(task) {
+        await task.observeAfterInput(async () => String(task.rounds), String)
+        task.recordEvidence({ frame: task.rounds })
+        if (task.rounds > 2) return [done]
+        const obs = axObs('frame-' + task.rounds)
+        const field = { role: 'textbox', name: task.rounds === 1 ? 'Search' : name, context: 'Search panel' }
+        Object.assign(obs.candidates[0], field, { focused: task.rounds === 2 && !!name })
+        Object.assign(obs.bindings.c1, field)
+        const ax = task.recordObservation(obs)
+        return task.rounds === 1 ? [modelAction({ name: 'click', target: 'c1' }, null, ax)] : [{ name: 'key', key: 'enter' }]
+      },
+    }, { desktop: true, mode: 'vision', axTree: true, askPolicy: 'smart', quick: false })
+    const work = session.submit('Open search')
+    try {
+      await tick()
+      assert.equal(session.state.phase, name === 'Search' ? 'done' : 'review', name)
+      assert.deepEqual(actions.map(a => a.name), name === 'Search' ? ['click', 'key'] : ['click'])
+    } finally {
+      session.stop()
+      await work
+    }
+  }
+})
+
+test('scrubAxAction preserves explicit review on benign AX clicks under smart and turbo without leaking AX labels', async () => {
+  for (const askPolicy of ['smart', 'turbo']) {
+    const { session, actions, states } = harness(
+      {
+        focusToken: () => 'winA',
+        focusName: () => 'Firefox',
+        recheck() {},
+        hitTest: () => ({ ok: true, matched: true }),
+        plan(task) {
+          task.observe({ hash: 'h-' + task.rounds })
+          task.recordEvidence({ frame: task.rounds })
+          if (task.rounds > 1) return [done]
+          const ctx = task.recordObservation(
+            axObs('obs-ax-rev-' + askPolicy, {
+              candidates: [{ id: 'c1', role: 'button', name: 'Continue', context: 'SECRET_CTX_404', x: 200, y: 300, width: 80, height: 30 }],
+              bindings: {
+                c1: { id: 'c1', windowId: 'pid:42:win:1', role: 'button', name: 'Continue', context: 'SECRET_CTX_404', rawRect: { x: 260, y: 185, width: 80, height: 30 } },
+              },
+            }),
+          )
+          return [modelAction({ name: 'click', target: 'c1', review: 'Confirm destructive action on SECRET_CTX_404' }, null, ctx)]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy, countdown: true, quick: false },
+    )
+    const run = session.submit('Continue')
+    await tick()
+    assert.equal(session.state.phase, 'review', askPolicy)
+    assert.equal(session.state.countdownMs, 0, askPolicy)
+    assert.ok(session.state.review.includes('Confirm destructive action'), askPolicy)
+    assert.equal(JSON.stringify(states).includes('SECRET_CTX_404'), false, askPolicy)
+    assert.equal(actions.length, 0, askPolicy)
+    session.review(session.state.id, true)
+    await run
+    assert.equal(session.state.phase, 'done', askPolicy)
+    assert.equal(actions.length, 1, askPolicy)
+  }
+})
+
+test('focused password field, focus-shifting keys, turbo missing focus, and protectedRects drags all require manual review', async () => {
+  // 1. AX sensitiveFocused blocks type and key even in smart and turbo!
+  for (const askPolicy of ['smart', 'turbo']) {
+    for (const act of [{ name: 'type', text: 'my-secret' }, { name: 'key', key: 'enter' }]) {
+      const { session, actions } = harness(
+        {
+          focusToken: () => 'browser',
+          focusName: () => 'Firefox',
+          plan(task) {
+            task.observe({ hash: 'h-' + task.rounds })
+            if (task.rounds > 1) return [done]
+            task.recordObservation(
+              axObs('obs-pwd-' + askPolicy, {
+                candidates: [],
+                bindings: {},
+                sensitiveFocused: true,
+                protectedRects: [{ rawRect: { x: 100, y: 100, width: 200, height: 30 }, focused: true }],
+              }),
+            )
+            return [act]
+          },
+        },
+        { desktop: true, mode: 'vision', brain: 'single', askPolicy, countdown: true, quick: false },
+      )
+      const work = session.submit('Fill password')
+      await tick()
+      assert.equal(session.state.phase, 'review', `${askPolicy}:${act.name}`)
+      assert.equal(session.state.countdownMs, 0, `${askPolicy}:${act.name}`)
+      assert.equal(actions.length, 0, `${askPolicy}:${act.name}`)
+      session.stop()
+      await work
+    }
+  }
+
+  // 2. Smart mode: Username -> Tab clears verifiedTarget; follow-up type MUST pause (even without sensitiveFocused)!
+  {
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        recheck() {},
+        async plan(task) {
+          await task.observeAfterInput(async () => String(task.rounds), String)
+          task.recordEvidence({ frame: task.rounds })
+          if (task.rounds === 1) return [{ name: 'click', x: 140, y: 100, [observedLabel]: 'Username' }]
+          if (task.rounds === 2) return [{ name: 'key', key: 'tab' }]
+          if (task.rounds === 3) return [{ name: 'type', text: 'after-tab' }]
+          return [done]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart', countdown: false, quick: false },
+    )
+    const work = session.submit('Login')
+    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(session.state.phase, 'review')
+    assert.deepEqual(actions.map((a) => a.name), ['click', 'key'])
+    session.stop()
+    await work
+  }
+
+  // 3. Smart mode: active axContext with non-editable or null focused control does NOT fall back to stale verifiedTarget!
+  {
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        recheck() {},
+        async plan(task) {
+          await task.observeAfterInput(async () => String(task.rounds), String)
+          task.recordEvidence({ frame: task.rounds })
+          if (task.rounds === 1) return [{ name: 'click', x: 140, y: 100, [observedLabel]: 'Search' }]
+          if (task.rounds === 2) {
+            task.recordObservation(
+              axObs('obs-non-edit', {
+                candidates: [{ id: 'c1', role: 'button', name: 'Menu', focused: true, x: 50, y: 50, width: 40, height: 24 }],
+                bindings: { c1: { id: 'c1', windowId: 'pid:42:win:1', role: 'button', name: 'Menu', rawRect: { x: 150, y: 75, width: 40, height: 24 } } },
+              }),
+            )
+            return [{ name: 'type', text: 'oops' }]
+          }
+          return [done]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart', countdown: false, quick: false },
+    )
+    const work = session.submit('Search')
+    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(session.state.phase, 'review')
+    assert.deepEqual(actions.map((a) => a.name), ['click'])
+    session.stop()
+    await work
+  }
+
+  // 4. Turbo with null focusToken MUST ask on type, key, and drag.
+  for (const act of [
+    { name: 'type', text: 'hello' },
+    { name: 'key', key: 'tab' },
+    { name: 'drag', x: 100, y: 100, x2: 200, y2: 100 },
+  ]) {
+    const { session, actions } = harness(
+      {
+        focusToken: () => null,
+        plan: () => [act],
+      },
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', countdown: false, quick: false },
+    )
+    const work = session.submit('Act')
+    await tick()
+    assert.equal(session.state.phase, 'review', act.name)
+    assert.equal(actions.length, 0, act.name)
+    session.stop()
+    await work
+  }
+
+  // 5. Turbo drag intersecting protectedRects (start, end, or path across it) MUST pause for review!
+  for (const [label, drag] of [
+    ['start-in', { name: 'drag', x: 500, y: 500, x2: 800, y2: 500 }],
+    ['end-in', { name: 'drag', x: 100, y: 500, x2: 500, y2: 500 }],
+    ['crosses-box', { name: 'drag', x: 200, y: 500, x2: 800, y2: 500 }],
+  ]) {
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        plan(task) {
+          task.observe({ hash: 'h-' + task.rounds })
+          // area (100,50,1000,500): (500,500) -> raw (600,300), protectedRect covers (580..620, 280..320)
+          task.recordObservation(
+            axObs('obs-drag-' + label, {
+              candidates: [],
+              bindings: {},
+              protectedRects: [{ rawRect: { x: 580, y: 280, width: 40, height: 40 } }],
+            }),
+          )
+          return [drag]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', countdown: false, quick: false },
+    )
+    const work = session.submit('Drag text')
+    await tick()
+    assert.equal(session.state.phase, 'review', label)
+    assert.equal(session.state.countdownMs, 0, label)
+    assert.equal(actions.length, 0, label)
+    session.stop()
+    await work
+  }
+})
+
+test('single-brain non-AX desktop uses observeLabel for smart evidence and turbo high-risk floor, and gracefully asks when OCR is absent', async () => {
+  // 1. Smart mode with observeLabel: "Search" auto-clicks + enables draft type; "Send" pauses; missing OCR pauses!
+  {
+    const frames = new WeakMap()
+    const scans = []
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        recheck() {},
+        observeLabel: createLabelObserver(frames, async (frame) => {
+          scans.push(frame)
+          if (frame === 1) return [{ x: 145, y: 33, text: 'Search' }]
+          if (frame === 3) return [{ x: 900, y: 900, text: 'Send' }]
+          throw Error('OCR unavailable')
+        }),
+        async plan(task) {
+          frames.set(task.activity, task.rounds)
+          await task.observeAfterInput(async () => String(task.rounds), String)
+          task.recordEvidence({ frame: task.rounds })
+          if (task.rounds === 1) return [{ name: 'click', x: 145, y: 33 }, { name: 'type', text: 'draft' }]
+          if (task.rounds === 2) return [{ name: 'click', x: 300, y: 300 }]
+          if (task.rounds === 3) return [{ name: 'click', x: 900, y: 900 }]
+          return [done]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', axTree: false, askPolicy: 'smart', countdown: false, quick: false },
+    )
+    const waitReview = async (prevId = 0) => {
+      for (let i = 0; i < 60 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      return session.state
+    }
+    const work = session.submit('Open search, type draft, then send')
+    try {
+      // Round 1 (Search + draft type) ran automatically; round 2 (no OCR label) paused!
+      const r1 = await waitReview()
+      assert.equal(r1.phase, 'review')
+      assert.deepEqual(actions.map((a) => a.name), ['click', 'type'])
+      assert.equal(actions[0][observedLabel], 'Search')
+      assert.deepEqual(scans, [1, 2])
+      session.review(r1.id, true)
+      // Round 3 ("Send" OCR label) paused via safety floor!
+      const r2 = await waitReview(r1.id)
+      assert.equal(r2.phase, 'review')
+      assert.equal(r2.countdownMs, 0)
+      assert.equal(actions.length, 3)
+      session.review(r2.id, true)
+      await work
+      assert.equal(session.state.phase, 'done')
+    } finally {
+      session.stop()
+      await work
+    }
+  }
+
+  // 2. Turbo mode with observeLabel: "Delete" OCR label STILL pauses via safety floor!
+  {
+    const frames = new WeakMap()
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        observeLabel: createLabelObserver(frames, async () => [{ x: 500, y: 500, text: 'Delete' }]),
+        plan(task) {
+          frames.set(task.activity, 'frame')
+          return [{ name: 'click', x: 500, y: 500 }]
+        },
+      },
+      { desktop: true, mode: 'vision', brain: 'single', axTree: false, askPolicy: 'turbo', countdown: false, quick: false },
+    )
+    const work = session.submit('Click button')
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.countdownMs, 0)
+    assert.equal(actions.length, 0)
+    session.stop()
+    await work
+  }
+})
+
+test('single-brain VoiceFlow beforePress uses recheck and never calls revalidatePlan', async () => {
+  const issued = { key: 'click bookmarks' }
+  const flow = { issued, index: 0, units: [issued] }
+  let recheckCalls = 0
+  let revalidateCalls = 0
+  const { session, actions } = harness(
+    {
+      focusToken: () => 'browser',
+      focusName: () => 'Firefox',
+      plan(task) {
+        task.observe({ hash: String(task.rounds) })
+        task.recordEvidence({ frame: task.rounds })
+        return task.history.length ? [done] : [{ name: 'click', x: 120, y: 80, [observedLabel]: 'Bookmarks' }]
+      },
+      recheck() {
+        recheckCalls++
+      },
+      revalidatePlan() {
+        revalidateCalls++
+        return false
+      },
+      async perform(a, _cfg, _sig, assertFocus, beforePress) {
+        assert.equal(typeof beforePress, 'function')
+        const release = session.holdVoiceInput(flow)
+        const waiting = beforePress()
+        flow.ended = true
+        release()
+        await waiting
+        assertFocus()
+        actions.push(a)
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', fastDecision: false, askPolicy: 'smart', quick: false },
+  )
+  await session.submit('Click Bookmarks', { voice: true, flow })
+  assert.equal(session.state.phase, 'done')
+  assert.equal(revalidateCalls, 0)
+  assert.equal(recheckCalls, 2)
+  assert.equal(actions.length, 1)
 })
 
 test('desktop vision self-corrects a repeated field click once via validationFeedback and stops if repeated again', async () => {

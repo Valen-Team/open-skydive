@@ -11,9 +11,10 @@ import { promisify } from 'node:util'
 import manifest from '../package.json' with { type: 'json' }
 import { action, describe } from '../src/actions.mjs'
 import { planLocal } from '../src/local.mjs'
-import { overlayActions } from './bridge.mjs'
+import { bridgeDiscoveryPath, defaultBridgeDir, overlayActions, readBridgeDiscovery } from './bridge.mjs'
+import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { choiceAnswer } from './decision-answer.mjs'
-import { createOcrReader, resolveLabel } from './ocr.mjs'
+import { createOcrReader, resolveLabel, tesseractEnv } from './ocr.mjs'
 import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } from './valen-decision.mjs'
 
 const exec = promisify(execFile)
@@ -120,6 +121,11 @@ export async function captureNative(
 
 const BRIDGE_TIMEOUT_MS = 10000
 const BRIDGE_STOP_TIMEOUT_MS = 5000
+const STATUS_BRIDGE_TIMEOUT_MS = 2500
+
+function hasExplicitBridgeEnv(env = process.env) {
+  return Boolean(String(env?.SKYDIVE_MCP_PORT ?? '').trim() || String(env?.SKYDIVE_MCP_TOKEN ?? '').trim())
+}
 
 function bridgeUrlFromEnv(env = process.env) {
   const raw = String(env?.SKYDIVE_MCP_PORT ?? '').trim()
@@ -139,7 +145,13 @@ export function createBridgeClient({
   timeoutMs = BRIDGE_TIMEOUT_MS,
   stopTimeoutMs = BRIDGE_STOP_TIMEOUT_MS,
 } = {}) {
-  if (!url) return null
+  const cleanToken = String(token || '').trim()
+  if (!url) {
+    if (cleanToken) {
+      throw Error('SKYDIVE_MCP_PORT is required when SKYDIVE_MCP_TOKEN is set')
+    }
+    return null
+  }
   const base = new URL(url)
   if (!['http:', 'https:'].includes(base.protocol)) {
     throw Error('Bridge URL must use http or https')
@@ -147,7 +159,6 @@ export function createBridgeClient({
   if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(base.hostname)) {
     throw Error('Bridge URL must point to localhost / 127.0.0.1 / ::1')
   }
-  const cleanToken = String(token || '').trim()
   if (!cleanToken) throw Error('Bridge token is required when bridge URL is set')
   const defaultTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : BRIDGE_TIMEOUT_MS
   const stopTimeout = Number.isFinite(stopTimeoutMs) && stopTimeoutMs > 0 ? stopTimeoutMs : BRIDGE_STOP_TIMEOUT_MS
@@ -170,7 +181,11 @@ export function createBridgeClient({
       if (limit.aborted) throw limit.reason
       data = {}
     }
-    if (!res.ok) throw Error(data.error || `Desktop bridge returned HTTP ${res.status}`)
+    if (!res.ok) {
+      const err = Error(data.error || `Desktop bridge returned HTTP ${res.status}`)
+      err.status = res.status
+      throw err
+    }
     return data
   }
   return {
@@ -187,7 +202,7 @@ export const TOOLS = [
   {
     name: 'skydive_observe',
     description:
-      'Capture the current desktop screen (or load a local image) and optionally extract text labels with local Tesseract OCR.',
+      'Observe the screen or load a supplied local image, with optional local offline Tesseract OCR. When connected to the Open Skydive desktop bridge, captures only the currently shared desktop area (region or screen) and never expands it; in standalone mode (no bridge), captures the full primary display. Refuses to fall back to standalone full-screen capture if a desktop bridge was connected or configured.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -201,7 +216,7 @@ export const TOOLS = [
   {
     name: 'skydive_locate',
     description:
-      'Locate any UI element, icon or button on screen by natural language using Valen-Decision bbox (free API by default, no key required). Returns normalized 0..1000 coordinates.',
+      'Locate a UI element, icon, or button by natural language via the configured Valen-Decision endpoint (hosted by default unless VALEN_API_URL is local). Sends the observed image (desktop shared area when bridged, full primary display when standalone, or supplied image_path/image_url) and target prompt. Returns normalized 0..1000 coordinates; optional annotate: true draws a click-through overlay mark without clicking.',
     inputSchema: {
       type: 'object',
       required: ['target'],
@@ -222,7 +237,7 @@ export const TOOLS = [
   {
     name: 'skydive_decide',
     description:
-      'Ask 1 to 8 typed questions (predicate, choice, score, bbox) about the current screen or text using Valen-Decision in a single forward pass.',
+      'Ask 1 to 8 typed questions (predicate, choice, score, bbox) via the configured Valen-Decision endpoint (hosted by default unless VALEN_API_URL is local). Sends text and/or an image (desktop shared area when bridged, full primary display when standalone, or supplied image).',
     inputSchema: {
       type: 'object',
       required: ['questions'],
@@ -249,7 +264,7 @@ export const TOOLS = [
   {
     name: 'skydive_annotate',
     description:
-      'Draw click-through visual annotations (mark, arrow, draw, clear) on the desktop overlay without clicking anything. Uses dry-run validation if no desktop bridge is connected.',
+      'Draw click-through visual annotations (mark, arrow, draw, clear) on the desktop overlay without clicking or expanding screen sharing. Uses dry-run validation in standalone mode when no desktop bridge is configured.',
     inputSchema: {
       type: 'object',
       required: ['actions'],
@@ -267,7 +282,7 @@ export const TOOLS = [
   {
     name: 'skydive_act',
     description:
-      'Validate and optionally execute desktop actions (click, doubleClick, rightClick, move, drag, scroll, type, key, wait) or a natural local command. Dry-run by default; pass live: true with an active Open Skydive desktop bridge to run through the approval gate and pointer takeover monitor.',
+      'Validate and optionally execute desktop actions (click, doubleClick, rightClick, move, drag, scroll, type, key, wait) or a natural local command. Dry-run by default; pass live: true with an active Open Skydive desktop bridge to execute within the current shared area while strictly obeying Guide-only mode, action approval gates, and pointer takeover.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -284,7 +299,7 @@ export const TOOLS = [
   {
     name: 'skydive_verify',
     description:
-      'Send the current screen or supplied image, expected outcome, optional context and any requested OCR evidence to the configured Valen endpoint for a read-only check. Returns verified, failed, or uncertain with a short explanation.',
+      'Read-only outcome check without taking desktop actions. Sends the observed image (desktop shared area when bridged, full primary display when standalone, or supplied image), expected outcome, optional context, and any requested local OCR labels to the configured Valen endpoint. Returns verified, failed, or uncertain with a short explanation.',
     inputSchema: {
       type: 'object',
       required: ['expected'],
@@ -396,15 +411,108 @@ function cleanLabel(text) {
     .slice(0, 60)
 }
 
+function isRetryableDiscoveryError(err, signal) {
+  if (signal?.aborted) return false
+  if (err?.status === 401) return true
+  if (err?.status !== undefined) return false
+  return err?.name !== 'AbortError'
+}
+
 export function createMcpServer({
   capture = captureNative,
   ocr = createOcrReader(),
   env = process.env,
-  bridge = createBridgeClient({ env }),
+  bridge,
+  bridgeDir,
+  fetcher = fetch,
+  discovery = readBridgeDiscovery,
   valen = { ask: askValen, locate: locateWithValen },
 } = {}) {
+  let fixedMode = 'discovery'
+  let fixedBridge = null
+  if (bridge !== undefined) {
+    fixedMode = bridge === null ? 'standalone' : 'injected'
+    fixedBridge = bridge
+  } else if (hasExplicitBridgeEnv(env)) {
+    fixedMode = 'env'
+    fixedBridge = createBridgeClient({ env, fetcher })
+  }
+
+  let bridgeBound = fixedMode === 'injected' || fixedMode === 'env'
+  let cachedDiscovery = null
   let pending = new AbortController()
   const activeRequests = new Map()
+
+  function resolveBridge() {
+    if (fixedMode === 'injected') return { client: fixedBridge, source: 'injected', state: 'ready', error: null }
+    if (fixedMode === 'env') return { client: fixedBridge, source: 'env', state: 'ready', error: null }
+    if (fixedMode === 'standalone') return { client: null, source: 'none', state: 'disabled', error: null }
+
+    const dir = bridgeDir !== undefined ? bridgeDir : defaultBridgeDir({ env })
+    if (!dir) {
+      cachedDiscovery = null
+      if (bridgeBound || env?.SKYDIVE_MCP_BRIDGE_ONLY === '1') {
+        return {
+          client: null,
+          source: 'discovery',
+          state: 'offline',
+          error:
+            'Desktop bridge is offline or turned off. Re-enable local MCP auto-discovery in Open Skydive Settings (refusing to fall back to standalone full-screen capture).',
+        }
+      }
+      return { client: null, source: 'none', state: 'missing', error: null }
+    }
+
+    const found = discovery({ dir, env })
+    if (found.ok) {
+      bridgeBound = true
+      const host = found.host || '127.0.0.1'
+      if (
+        !cachedDiscovery ||
+        cachedDiscovery.host !== host ||
+        cachedDiscovery.port !== found.port ||
+        cachedDiscovery.token !== found.token
+      ) {
+        cachedDiscovery = {
+          host,
+          port: found.port,
+          token: found.token,
+          client: createBridgeClient({
+            url: `http://${host === '::1' ? '[::1]' : host}:${found.port}`,
+            token: found.token,
+            fetcher,
+          }),
+        }
+      }
+      return {
+        client: cachedDiscovery.client,
+        source: 'discovery',
+        state: 'ready',
+        error: null,
+      }
+    }
+
+    cachedDiscovery = null
+    if (found.reason === 'missing') {
+      if (bridgeBound || env?.SKYDIVE_MCP_BRIDGE_ONLY === '1') {
+        return {
+          client: null,
+          source: 'discovery',
+          state: 'offline',
+          error:
+            'Desktop bridge is offline or turned off. Re-enable local MCP auto-discovery in Open Skydive Settings (refusing to fall back to standalone full-screen capture).',
+        }
+      }
+      return { client: null, source: 'none', state: 'missing', error: null }
+    }
+
+    return {
+      client: null,
+      source: 'discovery',
+      state: found.reason,
+      error: `${found.error || 'Desktop bridge discovery file cannot be trusted.'} Refusing to fall back to standalone full-screen capture.`,
+    }
+  }
 
   function abortPending(reason) {
     const previous = pending
@@ -452,13 +560,32 @@ export function createMcpServer({
   }
 
   async function getImage(args = {}, signal) {
-    if (args.image_url !== undefined) {
-      splitDataUrl(args.image_url)
-      return args.image_url
+    if (args.image_url !== undefined || args.image_path !== undefined) {
+      if (args.image_url !== undefined) splitDataUrl(args.image_url)
+      const client = args.annotate ? resolveBridge().client : null
+      const dataUrl = args.image_url ?? (await readImageFile(args.image_path))
+      return { dataUrl, source: 'input', captureScope: 'supplied-image', client }
     }
-    if (args.image_path !== undefined) return readImageFile(args.image_path)
-    if (bridge) return bridge.observe(signal)
-    return capture(signal)
+    const resolved = resolveBridge()
+    if (resolved.error) throw Error(resolved.error)
+    if (!resolved.client) {
+      return { dataUrl: await capture(signal), source: 'native', captureScope: 'full-screen', client: null }
+    }
+
+    // Only a read can be retried. A lost response does not tell us whether
+    // the previous desktop already accepted an action, annotation or stop.
+    let { client } = resolved
+    let dataUrl
+    try {
+      dataUrl = await client.observe(signal)
+    } catch (err) {
+      if (resolved.source !== 'discovery' || !isRetryableDiscoveryError(err, signal)) throw err
+      const fresh = resolveBridge()
+      if (!fresh.client || fresh.client === client) throw err
+      client = fresh.client
+      dataUrl = await client.observe(signal)
+    }
+    return { dataUrl, source: 'bridge', captureScope: 'desktop-shared', client }
   }
 
   async function runTool(name, args = {}, signal) {
@@ -475,10 +602,10 @@ export function createMcpServer({
       const ocrLang = args.include_ocr
         ? validateOcrLang(args.ocr_lang ?? (env?.SKYDIVE_OCR_LANG || 'eng'))
         : undefined
-      const dataUrl = await getImage(args, signal)
+      const { dataUrl, source, captureScope } = await getImage(args, signal)
       signal.throwIfAborted()
       const { mimeType, data } = splitDataUrl(dataUrl)
-      const meta = { source: args.image_url || args.image_path ? 'input' : bridge ? 'bridge' : 'native', mimeType }
+      const meta = { source, captureScope, mimeType }
       if (args.include_ocr) {
         meta.ocr = await ocr.scan(dataUrl, signal, ocrLang)
       }
@@ -503,14 +630,18 @@ export function createMcpServer({
       if (args.model !== undefined && (typeof args.model !== 'string' || !args.model.trim())) {
         throw Error('model must be a non-empty string')
       }
-      const dataUrl = await getImage(args, signal)
+      const { dataUrl, source, captureScope, client } = await getImage(args, signal)
       signal.throwIfAborted()
-      const result = await valen.locate({
-        image: dataUrl,
-        target: args.target,
-        ...valenConfig(args.model),
-        signal,
-      })
+      const result = {
+        ...(await valen.locate({
+          image: dataUrl,
+          target: args.target,
+          ...valenConfig(args.model),
+          signal,
+        })),
+        source,
+        captureScope,
+      }
       signal.throwIfAborted()
       if (args.annotate) {
         const label = cleanLabel(args.label || args.target)
@@ -524,8 +655,11 @@ export function createMcpServer({
           color: args.color || 'blue',
           ...(label && { label }),
         })
-        if (bridge) {
-          await bridge.annotate([markAction], signal)
+        const resolved = resolveBridge()
+        if (resolved.error) throw Error(resolved.error)
+        if (resolved.client !== client) throw Error('Desktop bridge changed during locate. Run locate again.')
+        if (client) {
+          await client.annotate([markAction], signal)
           result.annotated = true
         } else {
           result.annotated = false
@@ -559,21 +693,28 @@ export function createMcpServer({
       if (args.model !== undefined && (typeof args.model !== 'string' || !args.model.trim())) {
         throw Error('model must be a non-empty string')
       }
-      const attach = args.image_url !== undefined || args.image_path !== undefined || (args.include_screen ?? args.text === undefined)
+      const attach =
+        args.image_url !== undefined || args.image_path !== undefined || (args.include_screen ?? args.text === undefined)
       if (!attach && !args.text?.trim()) {
         throw Error('skydive_decide requires an image or non-empty text')
       }
-      const dataUrl = attach ? await getImage(args, signal) : undefined
+      const imageInfo = attach ? await getImage(args, signal) : null
       signal.throwIfAborted()
       const result = await valen.ask({
-        image: dataUrl,
+        image: imageInfo?.dataUrl,
         text: args.text,
         questions: args.questions,
         ...valenConfig(args.model),
         temperature: args.temperature,
         signal,
       })
-      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] }
+      const payload = {
+        ...result,
+        ...(imageInfo
+          ? { source: imageInfo.source, captureScope: imageInfo.captureScope }
+          : { captureScope: 'text-only' }),
+      }
+      return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] }
     }
 
     if (name === 'skydive_annotate') {
@@ -584,7 +725,9 @@ export function createMcpServer({
       if (list.some((a) => !overlayActions.has(a.name))) {
         throw Error('skydive_annotate only accepts visual actions: mark, arrow, draw, clear')
       }
-      if (!bridge) {
+      const resolved = resolveBridge()
+      if (!resolved.client) {
+        if (resolved.error) throw Error(resolved.error)
         return {
           content: [
             {
@@ -594,7 +737,7 @@ export function createMcpServer({
                   mode: 'dry-run',
                   actions: list,
                   descriptions: list.map(describe),
-                  note: 'Start Open Skydive with SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN to draw live annotations on screen.',
+                  note: 'Enable local MCP auto-discovery in Open Skydive Settings (or set SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN) to draw live annotations on screen.',
                 },
                 null,
                 2,
@@ -603,7 +746,7 @@ export function createMcpServer({
           ],
         }
       }
-      const res = await bridge.annotate(list, signal)
+      const res = await resolved.client.annotate(list, signal)
       return {
         content: [
           {
@@ -627,14 +770,18 @@ export function createMcpServer({
       const live = args.live === true
       const cmd = !args.actions && typeof args.command === 'string' ? args.command.trim() : ''
       if (live && cmd) {
-        if (!bridge) {
-          throw Error('Desktop bridge not configured. Set SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN on both Open Skydive and the MCP server.')
+        const resolved = resolveBridge()
+        if (!resolved.client) {
+          throw Error(
+            resolved.error ||
+              'Desktop bridge not configured. Enable local MCP auto-discovery in Open Skydive Settings, or set SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN on both Open Skydive and the MCP server.',
+          )
         }
         // Validate syntax locally first, then hand the command to the desktop Session so
         // local OCR and post-hover verifyOcrClick execute against the live screen.
         const planned = planLocal(cmd).filter((a) => a.name !== 'done')
         if (!planned.length || planned.length > 8) throw Error('Command did not produce 1 to 8 actions')
-        const res = await bridge.submit(cmd, signal)
+        const res = await resolved.client.submit(cmd, signal)
         return {
           content: [
             {
@@ -668,12 +815,12 @@ export function createMcpServer({
         : undefined
       let labels = null
       if (needsOcr) {
-        const dataUrl = await getImage(args, signal)
+        const { dataUrl } = await getImage(args, signal)
         signal.throwIfAborted()
         labels = await ocr.scan(dataUrl, signal, ocrLang)
         signal.throwIfAborted()
       }
-      const resolved = raw.map((item) =>
+      const resolvedActions = raw.map((item) =>
         item.name === 'locate' ? action(resolveLabel(item, labels)) : action(item),
       )
       if (!live) {
@@ -684,8 +831,8 @@ export function createMcpServer({
               text: JSON.stringify(
                 {
                   mode: 'dry-run',
-                  actions: resolved,
-                  descriptions: resolved.map(describe),
+                  actions: resolvedActions,
+                  descriptions: resolvedActions.map(describe),
                   note: 'Pass live: true with an active Open Skydive desktop bridge to execute with approval and pointer takeover.',
                 },
                 null,
@@ -695,16 +842,20 @@ export function createMcpServer({
           ],
         }
       }
-      if (!bridge) {
-        throw Error('Desktop bridge not configured. Set SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN on both Open Skydive and the MCP server.')
+      const resolved = resolveBridge()
+      if (!resolved.client) {
+        throw Error(
+          resolved.error ||
+            'Desktop bridge not configured. Enable local MCP auto-discovery in Open Skydive Settings, or set SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN on both Open Skydive and the MCP server.',
+        )
       }
-      const res = await bridge.act(resolved, args.goal || 'MCP action', signal)
+      const res = await resolved.client.act(resolvedActions, args.goal || 'MCP action', signal)
       return {
         content: [
           {
             type: 'text',
             text: JSON.stringify(
-              { mode: 'live', count: res.count, state: res.state, descriptions: resolved.map(describe) },
+              { mode: 'live', count: res.count, state: res.state, descriptions: resolvedActions.map(describe) },
               null,
               2,
             ),
@@ -735,7 +886,7 @@ export function createMcpServer({
       const ocrLang = args.include_ocr
         ? validateOcrLang(args.ocr_lang ?? (env?.SKYDIVE_OCR_LANG || 'eng'))
         : undefined
-      const dataUrl = await getImage(args, signal)
+      const { dataUrl, source, captureScope } = await getImage(args, signal)
       signal.throwIfAborted()
       const ocrLabels = args.include_ocr ? await ocr.scan(dataUrl, signal, ocrLang) : undefined
       signal.throwIfAborted()
@@ -759,7 +910,8 @@ export function createMcpServer({
       const payload = {
         ...verdict,
         expected,
-        source: args.image_url || args.image_path ? 'input' : bridge ? 'bridge' : 'native',
+        source,
+        captureScope,
         model: result?.model || cfg.model,
         ...(ocrLabels && { ocr: ocrLabels }),
       }
@@ -768,12 +920,23 @@ export function createMcpServer({
 
     if (name === 'skydive_stop') {
       abortPending(Error('Cancelled by skydive_stop'))
-      if (!bridge) {
+      const resolved = resolveBridge()
+      if (!resolved.client) {
+        if (resolved.error) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ mode: 'offline', stopped: false, note: resolved.error }, null, 2),
+              },
+            ],
+          }
+        }
         return {
           content: [{ type: 'text', text: JSON.stringify({ mode: 'dry-run', stopped: false }, null, 2) }],
         }
       }
-      await bridge.stop(args.clear !== false, signal)
+      await resolved.client.stop(args.clear !== false, signal)
       return {
         content: [{ type: 'text', text: JSON.stringify({ mode: 'live', stopped: true }, null, 2) }],
       }
@@ -975,6 +1138,315 @@ export function createMcpServer({
   return { handleMessage, runTool, startStdio }
 }
 
+function sanitizeEndpointInfo(rawUrl) {
+  const value = String(rawUrl || DEFAULT_VALEN_URL).trim() || DEFAULT_VALEN_URL
+  const parsed = URL.parse(value)
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    return { configured: false, endpointOrigin: null, isLocalEndpoint: false }
+  }
+  return {
+    configured: true,
+    endpointOrigin: parsed.origin,
+    isLocalEndpoint: isLoopbackUrl(parsed) || isPrivateNetworkUrl(parsed),
+  }
+}
+
+async function probeTesseract({ exec: run = exec, env = process.env, platform = process.platform } = {}) {
+  const defaultLang = String(env?.SKYDIVE_OCR_LANG || 'eng').trim() || 'eng'
+  try {
+    const { stdout } = await run('tesseract', ['--list-langs'], {
+      timeout: 3000,
+      windowsHide: true,
+      env: tesseractEnv(env, platform),
+    })
+    const languages = String(stdout)
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith('List of available'))
+      .slice(0, 20)
+    return { available: true, defaultLang, languages }
+  } catch {
+    return { available: false, defaultLang, languages: [] }
+  }
+}
+
+export async function getMcpStatus({
+  env = process.env,
+  platform = process.platform,
+  nodeVersion = process.versions.node,
+  bridgeDir,
+  fetcher = fetch,
+  discovery = readBridgeDiscovery,
+  exec: run = exec,
+  timeoutMs = STATUS_BRIDGE_TIMEOUT_MS,
+} = {}) {
+  const dir = bridgeDir !== undefined ? bridgeDir : defaultBridgeDir({ env, platform })
+  const discoveryFile = dir ? bridgeDiscoveryPath({ dir, platform }) : null
+  const explicitEnv = hasExplicitBridgeEnv(env)
+
+  const bridge = {
+    source: 'none',
+    online: false,
+    host: null,
+    port: null,
+    pid: null,
+    startedAt: null,
+    discoveryFile,
+    discoveryState: 'missing',
+    error: null,
+  }
+  let desktop = null
+  let client = null
+
+  if (explicitEnv) {
+    bridge.source = 'env'
+    bridge.discoveryState = 'not-used'
+    try {
+      const url = bridgeUrlFromEnv(env)
+      if (url) {
+        const parsedUrl = new URL(url)
+        bridge.host = parsedUrl.hostname
+        bridge.port = Number(parsedUrl.port)
+      }
+      client = createBridgeClient({ env, fetcher, timeoutMs })
+    } catch (err) {
+      bridge.error = err?.message || 'Invalid bridge environment configuration'
+    }
+  } else {
+    const found = dir ? discovery({ dir, env, platform }) : { ok: false, reason: 'missing', file: null, error: null }
+    bridge.discoveryState = found.ok ? 'ready' : found.reason
+    if (found.ok) {
+      bridge.source = 'discovery'
+      bridge.host = found.host || '127.0.0.1'
+      bridge.port = found.port
+      bridge.pid = found.pid
+      bridge.startedAt = found.startedAt
+      client = createBridgeClient({
+        url: `http://${bridge.host === '::1' ? '[::1]' : bridge.host}:${found.port}`,
+        token: found.token,
+        fetcher,
+        timeoutMs,
+      })
+    } else if (found.reason !== 'missing') {
+      bridge.source = 'discovery'
+      bridge.pid = found.pid ?? null
+      bridge.port = found.port ?? null
+      bridge.startedAt = found.startedAt ?? null
+      bridge.error = found.error || `Discovery file is ${found.reason}`
+    }
+  }
+
+  if (client) {
+    try {
+      const data = await client.status()
+      bridge.online = true
+      if (Number.isInteger(data?.pid) && data.pid > 0) bridge.pid = data.pid
+      const sharing = Boolean(data?.sharing ?? data?.desktop)
+      // Older bridges report that sharing is on, but omit its scope and OCR setting.
+      const scope = !sharing ? 'none' : ['screen', 'region'].includes(data.scope) ? data.scope : 'unknown'
+      const region =
+        sharing && Number.isFinite(data?.region?.width) && Number.isFinite(data?.region?.height)
+          ? { width: Math.round(data.region.width), height: Math.round(data.region.height) }
+          : null
+      desktop = {
+        sharing,
+        scope,
+        region,
+        guideOnly: Boolean(data?.guide),
+        localOcr: typeof data?.localOcr === 'boolean' ? data.localOcr : null,
+        phase: typeof data?.phase === 'string' ? data.phase : 'unknown',
+      }
+    } catch (err) {
+      bridge.online = false
+      if (err?.status === 401) {
+        bridge.discoveryState = bridge.source === 'discovery' ? 'unauthorized' : bridge.discoveryState
+        bridge.error = 'Desktop bridge rejected authentication (HTTP 401).'
+      } else {
+        bridge.discoveryState = bridge.source === 'discovery' ? 'unreachable' : bridge.discoveryState
+        bridge.error = 'Desktop bridge is unreachable.'
+      }
+    }
+  }
+
+  const tesseract = await probeTesseract({ exec: run, env, platform })
+  const valenEndpoint = sanitizeEndpointInfo(env?.VALEN_API_URL)
+  const valenModel = String(env?.VALEN_MODEL || DEFAULT_VALEN_MODEL).trim() || DEFAULT_VALEN_MODEL
+  const bridgeBlocked = !bridge.online && (bridge.source !== 'none' || env?.SKYDIVE_MCP_BRIDGE_ONLY === '1')
+
+  const permissions = {
+    observe: bridge.online
+      ? desktop?.sharing
+        ? desktop.scope === 'unknown'
+          ? 'desktop-shared'
+          : `desktop-shared-${desktop.scope}`
+        : 'blocked-not-sharing'
+      : bridgeBlocked
+        ? 'blocked-bridge-unavailable'
+        : 'standalone-full-screen',
+    annotate: bridge.online
+      ? desktop?.sharing
+        ? 'live'
+        : 'blocked-not-sharing'
+      : bridgeBlocked
+        ? 'blocked-bridge-unavailable'
+        : 'dry-run-only',
+    act: bridge.online
+      ? !desktop?.sharing
+        ? 'blocked-not-sharing'
+        : desktop.guideOnly
+          ? 'blocked-guide-only'
+          : 'approval-gated-live'
+      : 'dry-run-only',
+    remoteVerify: {
+      ...valenEndpoint,
+      model: valenModel,
+      apiKeyConfigured: Boolean(typeof env?.VALEN_API_KEY === 'string' && env.VALEN_API_KEY.trim()),
+    },
+  }
+
+  return {
+    version: manifest.version,
+    platform,
+    node: nodeVersion,
+    bridge,
+    desktop,
+    permissions,
+    tesseract,
+  }
+}
+
+export const SUPPORTED_CLIENTS = ['claude', 'codex', 'cursor', 'opencode']
+
+function shellQuote(arg) {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg
+  return `'${arg.replace(/'/g, "'\\''")}'`
+}
+
+export function formatClientConfig(client, { scriptPath } = {}) {
+  const key = String(client || '')
+    .trim()
+    .toLowerCase()
+  if (!SUPPORTED_CLIENTS.includes(key)) {
+    throw Error(`Unsupported client "${client || ''}". Choose one of: ${SUPPORTED_CLIENTS.join(', ')}`)
+  }
+  const resolved = scriptPath || realpathSync(fileURLToPath(import.meta.url))
+  const quoted = shellQuote(resolved)
+  const envNote = [
+    '# Bridge discovery: OFF by default in Open Skydive Desktop (current source build / upcoming releases).',
+    '# Enable Settings -> Speech and action options -> Allow local MCP auto-discovery,',
+    '# or pass explicit SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN environment variables (env takes priority; required for published v0.6.0-v0.6.1 installers).',
+    '# Packaging note: desktop/mcp.mjs runs from a source checkout (Node.js 22.12+);',
+    '# packaged desktop installers do not bundle desktop/mcp.mjs but can connect via the same local bridge.',
+  ].join('\n')
+
+  if (key === 'claude') {
+    return [
+      '# Claude Code',
+      `claude mcp add open-skydive -- node ${quoted}`,
+      '',
+      envNote,
+    ].join('\n')
+  }
+  if (key === 'codex') {
+    return [
+      '# Codex (~/.codex/config.toml)',
+      '[mcp_servers.open-skydive]',
+      'command = "node"',
+      `args = [${JSON.stringify(resolved)}]`,
+      '',
+      envNote,
+    ].join('\n')
+  }
+  if (key === 'cursor') {
+    const json = JSON.stringify(
+      {
+        mcpServers: {
+          'open-skydive': {
+            command: 'node',
+            args: [resolved],
+          },
+        },
+      },
+      null,
+      2,
+    )
+    return ['# Cursor (.cursor/mcp.json)', json, '', envNote].join('\n')
+  }
+  const opencodeJson = JSON.stringify(
+    {
+      $schema: 'https://opencode.ai/config.json',
+      mcp: {
+        servers: {
+          'open-skydive': {
+            type: 'local',
+            command: ['node', resolved],
+          },
+        },
+      },
+    },
+    null,
+    2,
+  )
+  return [
+    '# OpenCode (CLI)',
+    `opencode mcp add open-skydive -- node ${quoted}`,
+    '# OpenCode 2 saves to the current project (add --global before -- for all projects).',
+    '# OpenCode 1.19.6 writes to user config; use opencode.json below for project-only setup.',
+    '',
+    '# OpenCode (manual opencode.json / opencode.jsonc)',
+    opencodeJson,
+    '',
+    envNote,
+  ].join('\n')
+}
+
+export async function runCli(
+  argv = process.argv.slice(2),
+  {
+    env = process.env,
+    platform = process.platform,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    scriptPath,
+    statusOptions = {},
+  } = {},
+) {
+  if (!argv.length) return { handled: false, exitCode: 0 }
+  const first = argv[0]
+  if (first === '--help' || first === '-h') {
+    stdout.write(
+      [
+        'Usage: node desktop/mcp.mjs [options]',
+        '',
+        'Options:',
+        '  (no flags)                          Start the stdio MCP server',
+        '  --status                            Print JSON bridge, desktop, permission, and Tesseract status (read-only, no secrets)',
+        `  --print-config <${SUPPORTED_CLIENTS.join('|')}>  Print MCP client configuration for this checkout`,
+        '  -h, --help                          Show this help text',
+      ].join('\n') + '\n',
+    )
+    return { handled: true, exitCode: 0 }
+  }
+  if (first === '--status') {
+    const report = await getMcpStatus({ env, platform, ...statusOptions })
+    stdout.write(JSON.stringify(report, null, 2) + '\n')
+    return { handled: true, exitCode: 0 }
+  }
+  if (first === '--print-config' || first.startsWith('--print-config=')) {
+    const client = first.includes('=') ? first.slice('--print-config='.length) : argv[1]
+    try {
+      const output = formatClientConfig(client, { scriptPath })
+      stdout.write(output + '\n')
+      return { handled: true, exitCode: 0 }
+    } catch (err) {
+      stderr.write((err?.message || 'Invalid --print-config client') + '\n')
+      return { handled: true, exitCode: 1 }
+    }
+  }
+  stderr.write(`Unknown option: ${first}\nRun with --help for usage.\n`)
+  return { handled: true, exitCode: 1 }
+}
+
 function isMain() {
   if (!process.argv[1]) return false
   try {
@@ -985,5 +1457,10 @@ function isMain() {
 }
 
 if (isMain()) {
-  createMcpServer().startStdio()
+  const cli = await runCli()
+  if (cli.handled) {
+    process.exitCode = cli.exitCode
+  } else {
+    createMcpServer().startStdio()
+  }
 }

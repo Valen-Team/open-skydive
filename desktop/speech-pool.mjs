@@ -1,35 +1,119 @@
 import { Worker } from 'node:worker_threads'
 
-// Load only on start(). Keep a single recognizer, never a recording, between runs.
+const DEFAULT_STOP_IDLE_MS = 45000
+const DEFAULT_WARM_IDLE_MS = 120000
+
+// Keep a single local recognizer worker, never a microphone or recording, between runs.
+// warm() loads model weights in the background without opening audio capture or network.
 export class SpeechPool {
-  constructor(WorkerType = Worker) {
+  constructor(WorkerType = Worker, { stopIdleMs = DEFAULT_STOP_IDLE_MS, warmIdleMs = DEFAULT_WARM_IDLE_MS } = {}) {
     this.WorkerType = WorkerType
+    this.stopIdleMs = stopIdleMs
+    this.warmIdleMs = warmIdleMs
+    this.worker = null
+    this.run = null
     this.generation = 0
+    this.warmed = false
+    this.warming = false
+    this.warmWaiters = []
+  }
+
+  get state() {
+    if (this.run) return 'running'
+    if (this.worker && this.warmed) return 'warm'
+    if (this.worker && this.warming) return 'warming'
+    return 'idle'
+  }
+
+  isWarmFor({ path, speed = 'normal' } = {}) {
+    return Boolean(this.worker && this.warmed && this.path === path && this.speed === speed)
+  }
+
+  spawnWorker(path, speed) {
+    this.path = path
+    this.speed = speed
+    this.warmed = false
+    this.warming = false
+    this.active = new Uint32Array(new SharedArrayBuffer(4))
+    const worker = (this.worker = new this.WorkerType(new URL('./speech-worker.mjs', import.meta.url), {
+      workerData: { path, speed, active: this.active },
+    }))
+    worker.on('error', (error) => this.fail(worker, error))
+    worker.on('exit', (code) => this.fail(worker, Error('Speech worker exited: ' + code)))
+    worker.on('message', (data) => {
+      if (worker !== this.worker) return
+      if (data?.warmed) {
+        this.warmed = true
+        this.warming = false
+        for (const waiter of this.warmWaiters.splice(0)) waiter.onWarm?.()
+        return
+      }
+      const run = this.run
+      if (!run || data.generation !== run.generation) return
+      if (data.drained) {
+        this.pendingDrain?.(true)
+        this.stop()
+        return
+      }
+      if (data.ready) {
+        this.warmed = true
+        this.warming = false
+        for (const waiter of this.warmWaiters.splice(0)) waiter.onWarm?.()
+        const ready = run.onReady
+        run.onReady = null
+        ready?.()
+      } else {
+        run.onText(data.text, data.final)
+      }
+    })
+    return worker
+  }
+
+  scheduleIdle(ms) {
+    clearTimeout(this.timer)
+    if (!Number.isFinite(ms) || ms <= 0) return
+    this.timer = setTimeout(() => {
+      if (!this.run) this.close()
+    }, ms)
+    this.timer.unref?.()
+  }
+
+  // Preload local recognizer weights without opening a microphone or accepting PCM.
+  warm({ path, speed = 'normal', idleMs = this.warmIdleMs, onWarm, onError } = {}) {
+    if (this.run) {
+      if (this.path === path && this.speed === speed && this.warmed) onWarm?.()
+      return false
+    }
+    if (this.worker && (path !== this.path || speed !== this.speed)) this.close()
+    clearTimeout(this.timer)
+    if (this.worker && this.warmed) {
+      this.scheduleIdle(idleMs)
+      onWarm?.()
+      return true
+    }
+    if (onWarm || onError) this.warmWaiters.push({ onWarm, onError })
+    try {
+      if (!this.worker) this.spawnWorker(path, speed)
+      if (!this.warming) {
+        this.warming = true
+        this.worker.postMessage({ type: 'warm' })
+      }
+      this.scheduleIdle(idleMs)
+      return true
+    } catch (error) {
+      this.fail(this.worker, error)
+      return false
+    }
   }
 
   start({ path, speed = 'normal', onText, onReady, onError, lookahead = false }) {
-    if (path !== this.path || speed !== this.speed) this.close()
+    if (this.worker && (path !== this.path || speed !== this.speed)) this.close()
     else this.stop()
     clearTimeout(this.timer)
     const generation = (this.generation = (this.generation + 1) >>> 0 || 1)
-    this.run = { generation, onText, onReady, onError }
+    this.run = { generation, onText, onReady, onError, lookahead }
     try {
-      if (!this.worker) {
-        this.path = path
-        this.speed = speed
-        this.active = new Uint32Array(new SharedArrayBuffer(4))
-        const worker = (this.worker = new this.WorkerType(new URL('./speech-worker.mjs', import.meta.url), {
-          workerData: { path, speed, active: this.active },
-        }))
-        worker.on('error', (error) => this.fail(worker, error))
-        worker.on('exit', (code) => this.fail(worker, Error('Speech worker exited: ' + code)))
-        worker.on('message', (data) => {
-          const run = this.run
-          if (worker !== this.worker || !run || data.generation !== run.generation) return
-          if (data.ready) run.onReady?.()
-          else run.onText(data.text, data.final)
-        })
-      }
+      if (!this.worker) this.spawnWorker(path, speed)
       Atomics.store(this.active, 0, generation)
       this.worker.postMessage({ type: 'start', generation, lookahead: speed === 'fast' && lookahead })
     } catch (error) {
@@ -46,7 +130,33 @@ export class SpeechPool {
     }
   }
 
+  drain(timeoutMs = 350) {
+    if (!this.run || !this.worker) return Promise.resolve(false)
+    const { generation } = this.run
+    return new Promise((resolve) => {
+      const finish = (ok) => {
+        clearTimeout(timer)
+        this.pendingDrain = null
+        resolve(ok)
+      }
+      const timer = setTimeout(() => this.stop(), timeoutMs)
+      this.pendingDrain = finish
+      try {
+        this.worker.postMessage({ type: 'drain', generation })
+      } catch {
+        this.close()
+      }
+    })
+  }
+
+  // Rotate the generation on the same worker. This revokes both queued PCM
+  // and transcripts already in transit, without reopening the microphone.
+  flush() {
+    if (this.run) this.start({ path: this.path, speed: this.speed, ...this.run })
+  }
+
   stop() {
+    this.pendingDrain?.(false)
     if (!this.run) return
     const { generation } = this.run
     this.run = null
@@ -58,20 +168,27 @@ export class SpeechPool {
       this.close()
       return
     }
-    this.timer = setTimeout(() => this.close(), 45000)
-    this.timer.unref?.()
+    this.scheduleIdle(this.stopIdleMs)
   }
 
   fail(worker, error) {
     if (worker !== this.worker) return
     const run = this.run
+    const waiters = this.warmWaiters.splice(0)
     this.close()
+    for (const waiter of waiters) waiter.onError?.(error)
     run?.onError?.(error)
   }
 
   close() {
+    this.pendingDrain?.(false)
     clearTimeout(this.timer)
     this.run = null
+    this.warmed = false
+    this.warming = false
+    this.warmWaiters.length = 0
+    this.path = undefined
+    this.speed = undefined
     const worker = this.worker
     this.worker = null
     if (worker) {

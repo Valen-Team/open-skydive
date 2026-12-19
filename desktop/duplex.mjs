@@ -60,10 +60,82 @@ export function speechEvidence({ id, text, final, captured, decision, openedAgo,
   }
 }
 
+// Enforce at most one active audio input owner (mic, PTT, Live) and one
+// active playback source (local TTS, Live audio) across the desktop app.
+export class AudioCoordinator {
+  inputOwner = null
+  outputOwner = null
+
+  claimInput(owner) {
+    if (!owner || typeof owner.id !== 'string' || typeof owner.stop !== 'function')
+      throw Error('Invalid audio input owner')
+    this.stopOutput('input-claimed')
+    if (this.inputOwner && this.inputOwner.id !== owner.id) {
+      const prev = this.inputOwner
+      this.inputOwner = null
+      prev.stop('superseded')
+    }
+    this.inputOwner = owner
+  }
+
+  releaseInput(id) {
+    if (this.inputOwner?.id === id) this.inputOwner = null
+  }
+
+  claimOutput(owner) {
+    if (!owner || typeof owner.id !== 'string' || typeof owner.stop !== 'function')
+      throw Error('Invalid audio output owner')
+    if (this.outputOwner && this.outputOwner.id !== owner.id) {
+      const prev = this.outputOwner
+      this.outputOwner = null
+      prev.stop('superseded')
+    }
+    this.outputOwner = owner
+  }
+
+  releaseOutput(id) {
+    if (this.outputOwner?.id === id) this.outputOwner = null
+  }
+
+  stopOutput(reason = 'manual') {
+    const prev = this.outputOwner
+    this.outputOwner = null
+    if (!prev) return false
+    return prev.stop(reason) !== false
+  }
+
+  stopInput(reason = 'manual') {
+    const prev = this.inputOwner
+    this.inputOwner = null
+    if (!prev) return false
+    return prev.stop(reason) !== false
+  }
+
+  stopAll(reason = 'manual') {
+    const stoppedOutput = this.stopOutput(reason)
+    const stoppedInput = this.stopInput(reason)
+    return stoppedOutput || stoppedInput
+  }
+}
+
 // Exactly one utterance may submit a task. A draft can prepare but never submit.
 // Keep its identity after commit so a late withdrawal can stop that same task.
 export class SpeechTurns {
-  constructor({ preview, takeover, transcript, submit, stop, timing, prepare, incomplete, createFlow, classify, holdInput }) {
+  constructor({
+    preview,
+    takeover,
+    transcript,
+    submit,
+    stop,
+    timing,
+    prepare,
+    incomplete,
+    createFlow,
+    classify,
+    holdInput,
+    onBargeIn,
+    isEcho,
+  }) {
     Object.assign(this, {
       preview,
       takeover,
@@ -76,6 +148,8 @@ export class SpeechTurns {
       createFlow,
       classify,
       holdInput,
+      onBargeIn,
+      isEcho,
     })
   }
 
@@ -84,6 +158,7 @@ export class SpeechTurns {
   // During a growing utterance its semantic gate already owns the input.
   onset(active = () => true) {
     this.discardSegment = false
+    this.onBargeIn?.('onset')
     if (this.acoustic || (this.current && !this.current.committed)) return false
     const release = this.holdInput?.()
     if (!release && !this.current?.decision) return false
@@ -125,6 +200,13 @@ export class SpeechTurns {
     this.discardSegment = missingFinal
   }
 
+  // An echo is not a new command. Release an onset-only hold, discard a
+  // provisional draft and leave the last committed command alone.
+  discardPending() {
+    this.takeGuard()?.release?.()
+    if (this.current && !this.current.committed) this.reset(true)
+  }
+
   begin() {
     const guard = this.takeGuard()
     this.reset(true)
@@ -152,6 +234,11 @@ export class SpeechTurns {
       if (final) this.discardSegment = false
       return
     }
+    if (this.isEcho?.(text, final)) {
+      if (final) this.discardPending()
+      return
+    }
+    this.onBargeIn?.('speech')
     const raw = text
     const turn = this.current && !this.current.committed ? this.current : this.begin()
     clearTimeout(turn.wait)

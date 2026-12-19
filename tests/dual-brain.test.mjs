@@ -2,10 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as flush } from 'node:timers/promises'
 import { SpeechTurns } from '../desktop/duplex.mjs'
-import { actionEvidence, checkRisk, confirmListSelection, createDecider, decisionQuestion, decisionReviewer, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
-import { action, observedLabel, sameAction } from '../src/actions.mjs'
+import { actionEvidence, checkRisk, confirmListSelection, createDecider, decisionQuestion, decisionReviewer, matchObservedLabel, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
+import { action, actionRisk, lowRiskClick, observedLabel, sameAction } from '../src/actions.mjs'
 import { Session, defaults } from '../src/session.mjs'
-import { lowRiskClick } from '../src/actions.mjs'
 
 const { signal } = new AbortController()
 const click = { name: 'click', x: 250, y: 400, expectedEffect: 'The draft opens.' }
@@ -546,4 +545,244 @@ test('observedLabel feeds risk checks and invalidates unlabeled preparedRisk wit
   await review(click, signal)
   assert.equal(await review.preparedRisk(click, { frame: 'frame', state: {} }), 'low')
   assert.equal(review.preparedRisk(labeled, { frame: 'frame', state: {} }), undefined)
+})
+
+test('dual-brain checkRisk evaluates focus, control, text and key semantics, and blocks safety floor locally without remote call', async () => {
+  let remoteCalls = 0
+  const calls = []
+  const decide = async ({ input }) => {
+    remoteCalls++
+    calls.push(input)
+    return [answer('risk', 'low', 0.96)]
+  }
+  // Safe draft typing sends focused app, control, and non-sensitive text metadata.
+  const draftRisk = await checkRisk(decide, {
+    action: { name: 'type', text: 'project alpha' },
+    scene: { frame: 'f1', state: { focusedApp: 'Notes', focusedTarget: 'Search' } },
+    focusName: 'Notes',
+    control: 'Search',
+    signal,
+  })
+  assert.equal(draftRisk, 'low')
+  assert.equal(remoteCalls, 1)
+  assert.equal(calls[0].proposed_action.text_length, 'project alpha'.length)
+  assert.equal(Object.hasOwn(calls[0].proposed_action, 'text'), false)
+  assert.doesNotMatch(JSON.stringify(calls[0]), /project alpha/)
+  assert.equal(calls[0].proposed_action.multiline, false)
+  assert.equal(calls[0].focus.app, 'Notes')
+  assert.equal(calls[0].control, 'Search')
+
+  // Key semantics are included for Enter in Search.
+  const enterRisk = await checkRisk(decide, {
+    action: { name: 'key', key: 'enter' },
+    scene: { frame: 'f1', state: { focusedApp: 'Firefox', focusedTarget: 'Search' } },
+    focusName: 'Firefox',
+    control: 'Search',
+    signal,
+  })
+  assert.equal(enterRisk, 'low')
+  assert.equal(calls[1].proposed_action.key_semantics, 'submit_or_confirm')
+
+  // Terminal app, password field, multiline text, and secret-looking text fail closed locally with ZERO remote calls.
+  const beforeCalls = remoteCalls
+  for (const [act, opts] of [
+    [{ name: 'type', text: 'ls -la' }, { focusName: 'iTerm2', control: 'Shell' }],
+    [{ name: 'type', text: 'hunter2' }, { focusName: 'Firefox', control: 'Password' }],
+    [{ name: 'type', text: 'line1\nline2' }, { focusName: 'Notes', control: 'Draft' }],
+    [{ name: 'type', text: 'sk-1234567890abcdef' }, { focusName: 'Notes', control: 'Draft' }],
+    [{ name: 'key', key: 'delete' }, { focusName: 'Notes', control: 'Draft' }],
+  ]) {
+    const r = await checkRisk(decide, { action: act, scene: { frame: 'f1', state: {} }, signal, ...opts })
+    assert.equal(r, 'needs_review')
+  }
+  assert.equal(remoteCalls, beforeCalls)
+})
+
+test('dual-brain smart policy runs low-risk click and separately verified type, never carries click ticket to type, and never downgrades on reviewer/decider failure', async () => {
+  // 1. Click gets low-risk ticket, follow-up type gets its own low-risk vote -> both auto-run; Send still prompts!
+  {
+    const performed = []
+    const assessed = []
+    const send = { name: 'click', x: 900, y: 900, messageReview: { recipient: 'Alex', text: 'draft' } }
+    const session = new Session(
+      {
+        focusToken: () => 'chat',
+        focusName: () => 'Feishu',
+        plan(task) {
+          task.observe({ hash: String(task.rounds) })
+          task.setReviewer(() => {})
+          if (task.rounds === 1) return [click, { name: 'type', text: 'draft' }]
+          if (task.rounds === 2) return [send]
+          return [{ name: 'done', text: 'Sent' }]
+        },
+        assessAction(a) {
+          assessed.push(a.name)
+          if (a.messageReview) return a
+          const out = { ...a }
+          Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
+          if (a.name === 'click') out[lowRiskClick] = true
+          return out
+        },
+        revalidatePlan: () => true,
+        recordAction() {},
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: true,
+      askPolicy: 'smart',
+      quick: false,
+    }
+    const work = session.submit('Open search box, type draft, then send')
+    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(session.state.phase, 'review')
+    assert.deepEqual(session.state.messageReview, send.messageReview)
+    assert.deepEqual(performed.map((a) => a.name), ['click', 'type'])
+    assert.deepEqual(assessed, ['click', 'type', 'click'])
+    session.review(session.state.id, false)
+    await work
+  }
+
+  // 2. Click gets low-risk ticket, follow-up type risk returns 'unknown' (timeout/abstention) -> click ticket NEVER carries over!
+  {
+    const performed = []
+    const session = new Session(
+      {
+        focusToken: () => 'chat',
+        focusName: () => 'Feishu',
+        plan(task) {
+          task.observe({ hash: String(task.rounds) })
+          task.setReviewer(() => {})
+          if (task.rounds === 1) return [click, { name: 'type', text: 'draft' }]
+          return [{ name: 'done', text: 'Done' }]
+        },
+        assessAction(a) {
+          const out = { ...a }
+          if (a.name === 'click') {
+            Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
+            out[lowRiskClick] = true
+          } else {
+            Object.defineProperty(out, actionRisk, { value: 'unknown', enumerable: false })
+          }
+          return out
+        },
+        revalidatePlan: () => true,
+        recordAction() {},
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: true,
+      askPolicy: 'smart',
+      quick: false,
+    }
+    const work = session.submit('Open search box and type draft')
+    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.countdownMs, 0)
+    assert.deepEqual(performed.map((a) => a.name), ['click'])
+    session.stop()
+    await work
+  }
+
+  // 3. Dual-brain without fastDecision (or reviewer failure) NEVER downgrades to single-brain auto-click!
+  {
+    const performed = []
+    const session = new Session(
+      {
+        focusToken: () => 'browser',
+        focusName: () => 'Firefox',
+        plan(task) {
+          task.observe({ hash: String(task.rounds) })
+          task.setReviewer(() => {
+            throw Error('视觉核验未完成，已取消点击')
+          })
+          return [{ name: 'click', x: 250, y: 400, [observedLabel]: 'Bookmarks' }]
+        },
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: false,
+      askPolicy: 'smart',
+      quick: false,
+    }
+    await session.submit('Open Bookmarks')
+    assert.equal(session.state.phase, 'error')
+    assert.deepEqual(performed, [])
+  }
+})
+
+test('matchObservedLabel resolves unique exact or padded OCR hits and rejects ambiguous overlaps', () => {
+  const labels = [
+    { text: 'Search', x: 150, y: 40, width: 60, height: 24 },
+    { text: 'Send', x: 900, y: 900, width: 50, height: 24 },
+    { text: 'Alpha', x: 400, y: 400, width: 40, height: 20 },
+    { text: 'Beta', x: 410, y: 400, width: 40, height: 20 },
+  ]
+  assert.equal(matchObservedLabel({ x: 150, y: 40 }, labels), 'Search')
+  // Slight button padding around text still matches uniquely.
+  assert.equal(matchObservedLabel({ x: 185, y: 40 }, labels), 'Search')
+  // Overlapping boxes at (405, 400) are ambiguous -> null.
+  assert.equal(matchObservedLabel({ x: 405, y: 400 }, labels), null)
+  assert.equal(matchObservedLabel({ x: 600, y: 600 }, labels), null)
+})
+
+test('dual-brain batched [click, type] sets task.inputAt after click so assessAction refreshes scene before typing risk check', async () => {
+  const seenInputAt = []
+  const performed = []
+  const session = new Session(
+    {
+      focusToken: () => 'chat',
+      focusName: () => 'Feishu',
+      plan(task) {
+        task.observe({ hash: String(task.rounds) })
+        task.setReviewer(() => {})
+        if (task.rounds === 1) return [click, { name: 'type', text: 'draft' }]
+        return [{ name: 'done', text: 'Done' }]
+      },
+      assessAction(a, task) {
+        seenInputAt.push({ name: a.name, hadInputAt: task.inputAt != null })
+        const out = { ...a }
+        Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
+        if (a.name === 'click') out[lowRiskClick] = true
+        return out
+      },
+      revalidatePlan: () => true,
+      recordAction() {},
+      perform: (a) => performed.push(a),
+    },
+    () => {},
+  )
+  session.config = {
+    ...defaults,
+    mode: 'vision',
+    desktop: true,
+    brain: 'dual',
+    fastDecision: true,
+    askPolicy: 'smart',
+    quick: false,
+  }
+  await session.submit('Open search and type draft')
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(seenInputAt, [
+    { name: 'click', hadInputAt: false },
+    { name: 'type', hadInputAt: true },
+  ])
+  assert.deepEqual(performed.map((a) => a.name), ['click', 'type'])
 })

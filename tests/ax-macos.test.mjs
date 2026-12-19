@@ -1581,3 +1581,46 @@ test('same-titled AXRow items in distinct containers stay disambiguated while st
   assert.equal(reader.hitTest({ binding: deleteBind, point: { x: 275, y: 54 }, area }).ok, true)
   assert.equal(api.activeRefs, 0)
 })
+
+test('focused AXSecureTextField sets sensitiveFocused and protectedRects.focused without reading title or value', () => {
+  const area = { x: 0, y: 0, width: 900, height: 600 }
+  const SECRET = 'SUPER_SECRET_PASSWORD_991'
+  const windows = [{ id: 901, pid: 5000, layer: 0, alpha: 1, rect: area }]
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { cgWinId: 901, AXRole: 'AXWindow', rect: area, children: ['pwd', 'btnOk'] }],
+    [
+      'pwd',
+      {
+        parent: 'win1',
+        window: 'win1',
+        AXRole: 'AXTextField',
+        AXSubrole: 'AXSecureTextField',
+        AXFocused: true,
+        AXTitle: SECRET,
+        AXValue: SECRET,
+        rect: { x: 100, y: 120, width: 220, height: 32 },
+      },
+    ],
+    [
+      'btnOk',
+      {
+        parent: 'win1',
+        window: 'win1',
+        AXRole: 'AXButton',
+        AXTitle: 'Continue',
+        AXEnabled: true,
+        rect: { x: 100, y: 200, width: 90, height: 32 },
+      },
+    ],
+  ])
+  const api = makeFakeApi({ pid: 5000, windows, nodes })
+  const snap = createMacAxReader(api).snapshot({ pid: 5000, area })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.sensitiveFocused, true)
+  assert.equal(snap.observation.protectedRects.length, 1)
+  assert.equal(snap.observation.protectedRects[0].focused, true)
+  assert.equal(JSON.stringify(snap).includes(SECRET), false)
+  assert.equal(api.reads.some(([id, attr]) => id === 'pwd' && (attr === 'AXTitle' || attr === 'AXValue')), false)
+  assert.equal(api.activeRefs, 0)
+})

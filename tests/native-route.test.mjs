@@ -9,6 +9,7 @@ import { canCountdown } from '../src/session.mjs'
 
 const config = loadConfig(devNull, {
   DEEPSEEK_API_KEY: 'key-deepseek',
+  GEMINI_API_KEY: 'key-gemini',
   BASE_URL: 'https://proxy.invalid',
   AUTH_TOKEN: 'key-proxy',
   SKYDIVE_MODEL: 'image-a',
@@ -137,6 +138,10 @@ test('every native planner sends an image to only the selected endpoint with its
         output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
       })
     if (pathname === '/v1/messages') return Response.json({ content: [{ type: 'text', text }] })
+    if (pathname.startsWith('/v1beta/models/'))
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }],
+      })
     if (pathname === '/v1/decisions') return Response.json({ answers: [] })
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: text } }] })
   })
@@ -144,6 +149,7 @@ test('every native planner sends an image to only the selected endpoint with its
     ['primary', 'https://proxy.invalid/v1/responses', 'key-proxy'],
     ['alternate', 'https://proxy.invalid/v1/responses', 'key-proxy'],
     ['deepseek', 'https://api.deepseek.com/chat/completions', 'key-deepseek'],
+    ['gemini', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse', 'key-gemini'],
     ['chat', 'https://chat.invalid/v1/chat/completions', 'key-chat'],
     ['anthropic', 'https://api.anthropic.com/v1/messages', 'key-anthropic'],
     ['valen', 'https://valen.invalid/v1/decisions', 'key-valen'],
@@ -160,12 +166,16 @@ test('every native planner sends an image to only the selected endpoint with its
       assert.equal(requests.length, 1)
       const sent = requests.pop()
       assert.equal(sent.url, url)
-      assert.equal(sent.headers.get('authorization'), slot === 'anthropic' ? null : 'Bearer ' + credential)
+      assert.equal(
+        sent.headers.get('authorization'),
+        slot === 'anthropic' || slot === 'gemini' ? null : 'Bearer ' + credential,
+      )
       assert.equal(sent.headers.get('x-api-key'), slot === 'anthropic' ? credential : null)
-      assert.equal(sent.body.model, provider.model)
-      assert.equal(sent.body.stream, slot !== 'valen' ? true : undefined)
+      assert.equal(sent.headers.get('x-goog-api-key'), slot === 'gemini' ? credential : null)
+      if (slot !== 'gemini') assert.equal(sent.body.model, provider.model)
+      assert.equal(sent.body.stream, slot !== 'valen' && slot !== 'gemini' ? true : undefined)
       assert.match(JSON.stringify(sent.body), /QUJDRA==/)
-      assert.doesNotMatch(JSON.stringify(sent.body), /key-(proxy|deepseek|anthropic|chat|valen)/)
+      assert.doesNotMatch(JSON.stringify(sent.body), /key-(proxy|deepseek|gemini|anthropic|chat|valen)/)
     }
   }
 })
@@ -351,13 +361,14 @@ test('an independent reviewer can distinguish the latest correction from the ori
   await review(click, signal)
 })
 
-test('executionSettings enforces macOS single-brain vision opt-in for axTree and disables speculative voice paths', () => {
+test('executionSettings enforces macOS single-brain vision opt-in for axTree while allowing streaming and disabling prelocate', () => {
   const darwin = { platform: 'darwin', env: {} }
   const visionCfg = loadConfig('/missing', {
     OPENAI_API_KEY: 'key-openai',
     SKYDIVE_MODEL: 'gpt-6.1-terra',
     SKYDIVE_ALTERNATE_MODEL: 'gpt-6-luna',
     DEEPSEEK_API_KEY: 'key-ds',
+    GEMINI_API_KEY: 'key-gem',
     ANTHROPIC_API_KEY: 'key-ant',
     CHAT_BASE_URL: 'http://127.0.0.1:8080/v1',
     CHAT_MODEL: 'local-vl',
@@ -369,8 +380,8 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree and
   assert.equal(def.incremental, true)
   assert.equal(def.continuous, true)
 
-  // Enabled on all 5 supported single-brain macOS desktop vision slots; forces incremental/continuous/prelocate false while keeping speed/streaming.
-  for (const modelSlot of ['primary', 'alternate', 'deepseek', 'anthropic', 'chat']) {
+  // Enabled on all 6 supported single-brain macOS desktop vision slots; coexists with incremental/continuous and disables conflicting landmarks prelocate.
+  for (const modelSlot of ['primary', 'alternate', 'deepseek', 'gemini', 'anthropic', 'chat']) {
     const s = executionSettings(
       {
         desktop: true,
@@ -382,7 +393,7 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree and
         incremental: true,
         continuous: true,
         prelocate: true,
-        taskReview: true,
+        askPolicy: 'smart',
       },
       visionCfg,
       false,
@@ -390,11 +401,11 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree and
       darwin,
     )
     assert.equal(s.axTree, true, modelSlot)
-    assert.equal(s.incremental, false, modelSlot)
-    assert.equal(s.continuous, false, modelSlot)
+    assert.equal(s.incremental, true, modelSlot)
+    assert.equal(s.continuous, true, modelSlot)
     assert.equal(s.prelocate, false, modelSlot)
     assert.equal(s.speed, 'fast', modelSlot)
-    assert.equal(s.taskReview, true, modelSlot)
+    assert.equal(s.askPolicy, 'smart', modelSlot)
   }
 
   // Guide mode is allowed with axTree for read-only mark.
@@ -442,42 +453,98 @@ test('Responses slots receive screenshot dimensions and high-detail input images
   }
 })
 
-test('executionSettings enables autoOrdinary only as single-brain desktop vision opt-in and disables countdown', () => {
+test('executionSettings unifies askPolicy (smart default, always/turbo explicit, legacy migration) and disables conflicting flags', () => {
   const visionCfg = loadConfig('/missing', { OPENAI_API_KEY: 'key-openai', SKYDIVE_MODEL: 'gpt-6.1-terra' })
-  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg).autoOrdinary, false)
-  const enabled = executionSettings(
-    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', autoOrdinary: true, continuous: true, countdown: true },
+  // Fresh desktop vision defaults to recommended smart policy with countdown/fastClicks/taskReview off.
+  const fresh = executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg)
+  assert.equal(fresh.askPolicy, 'smart')
+  assert.equal(fresh.autoOrdinary, true)
+  assert.equal(fresh.turbo, false)
+  assert.equal(fresh.countdown, false)
+  assert.equal(fresh.fastClicks, false)
+  assert.equal(fresh.taskReview, false)
+
+  // Explicit askPolicy always takes priority over legacy flags.
+  const always = executionSettings(
+    {
+      desktop: true,
+      mode: 'vision',
+      modelSlot: 'primary',
+      askPolicy: 'always',
+      autoOrdinary: true,
+      turbo: true,
+      fastClicks: true,
+      taskReview: true,
+      countdown: true,
+    },
     visionCfg,
   )
-  assert.equal(enabled.autoOrdinary, true)
-  assert.equal(enabled.continuous, true)
-  assert.equal(enabled.countdown, false)
-  for (const opts of [
-    { desktop: false, mode: 'vision', modelSlot: 'primary', autoOrdinary: true },
-    { desktop: true, mode: 'local', autoOrdinary: true },
-    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', autoOrdinary: true },
-    { desktop: true, mode: 'vision', modelSlot: 'primary', guide: true, autoOrdinary: true },
-  ]) {
-    assert.equal(executionSettings(opts, visionCfg).autoOrdinary, false, JSON.stringify(opts))
-  }
+  assert.equal(always.askPolicy, 'always')
+  assert.equal(always.turbo, false)
+  assert.equal(always.autoOrdinary, false)
+  assert.equal(always.fastClicks, false)
+  assert.equal(always.taskReview, false)
+  assert.equal(always.countdown, false)
+
+  // Legacy autoOrdinary migration: 'off' -> always, 'on' -> smart, temporary boolean false does not override default smart.
+  assert.equal(
+    executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', autoOrdinary: 'off' }, visionCfg).askPolicy,
+    'always',
+  )
+  assert.equal(
+    executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', autoOrdinary: 'on' }, visionCfg).askPolicy,
+    'smart',
+  )
+  assert.equal(
+    executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', autoOrdinary: false }, visionCfg).askPolicy,
+    'smart',
+  )
+
+  // Dual supports always and smart; turbo steps down to smart on dual.
+  const dualSmart = executionSettings(
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', askPolicy: 'smart' },
+    visionCfg,
+    false,
+    true,
+  )
+  assert.equal(dualSmart.askPolicy, 'smart')
+  assert.equal(dualSmart.turbo, false)
+  const dualTurbo = executionSettings(
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', askPolicy: 'turbo' },
+    visionCfg,
+    false,
+    true,
+  )
+  assert.equal(dualTurbo.askPolicy, 'smart')
+  assert.equal(dualTurbo.turbo, false)
+
+  // Unknown askPolicy fails closed.
+  assert.throws(
+    () => executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', askPolicy: 'yolo' }, visionCfg),
+    /未知的审批策略/,
+  )
 })
 
-test('executionSettings enables turbo only as single-brain desktop vision opt-in, supersedes autoOrdinary, and disables countdown', () => {
+test('executionSettings enables turbo only on single-brain desktop vision and clears it on dual, guide, local, or canvas', () => {
   const visionCfg = loadConfig('/missing', { OPENAI_API_KEY: 'key-openai', SKYDIVE_MODEL: 'gpt-6.1-terra' })
   assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg).turbo, false)
-  const enabled = executionSettings(
-    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', autoOrdinary: true, turbo: true, continuous: true, countdown: true },
-    visionCfg,
-  )
-  assert.equal(enabled.turbo, true)
-  assert.equal(enabled.autoOrdinary, false)
-  assert.equal(enabled.countdown, false)
   for (const opts of [
-    { desktop: false, mode: 'vision', modelSlot: 'primary', turbo: true },
-    { desktop: true, mode: 'local', turbo: true },
-    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', turbo: true },
-    { desktop: true, mode: 'vision', modelSlot: 'primary', guide: true, turbo: true },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', askPolicy: 'turbo', countdown: true },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', autoOrdinary: true, turbo: true, continuous: true, countdown: true },
   ]) {
-    assert.equal(executionSettings(opts, visionCfg).turbo, false, JSON.stringify(opts))
+    const enabled = executionSettings(opts, visionCfg)
+    assert.equal(enabled.askPolicy, 'turbo')
+    assert.equal(enabled.turbo, true)
+    assert.equal(enabled.autoOrdinary, false)
+    assert.equal(enabled.countdown, false)
+  }
+  for (const opts of [
+    { desktop: false, mode: 'vision', modelSlot: 'primary', askPolicy: 'turbo' },
+    { desktop: true, mode: 'local', askPolicy: 'turbo' },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', askPolicy: 'turbo' },
+    { desktop: true, mode: 'vision', modelSlot: 'primary', guide: true, askPolicy: 'turbo' },
+  ]) {
+    const res = executionSettings(opts, visionCfg)
+    assert.equal(res.turbo, false, JSON.stringify(opts))
   }
 })

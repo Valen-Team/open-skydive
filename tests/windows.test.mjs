@@ -590,3 +590,29 @@ test('Windows move falls back to SetCursorPos when virtual screen metrics are un
   assert.deepEqual(badPoint.env.moves, [])
   assert.deepEqual(badPoint.env.batches, [])
 })
+
+test('Windows cross-display borrow/click/return across mixed-DPI primary (2x) and negative-origin left secondary (1.25x)', () => {
+  // Left monitor: DIP [-1536..0) @ 1.25x -> phys [-1920..0), Primary: DIP [0..1440) @ 2x -> phys [0..2880)
+  const virtualScreen = { left: -1920, top: 0, width: 4800, height: 1800 }
+  const { driver, env, monitor } = fixture({
+    virtualScreen,
+    dipToScreenPoint: ({ x, y }) =>
+      x < 0 ? { x: Math.round(x * 1.25), y: Math.round(y * 1.25) } : { x: Math.round(x * 2), y: Math.round(y * 2) },
+  })
+  monitor.point = { x: 400, y: 300 }
+  assert.equal(driver.sample().typing, false)
+  // Borrow to left negative-origin secondary monitor (-800, 400) -> phys (-1000, 500), click, return to (400, 300) -> phys (800, 600)
+  driver.move({ x: -800, y: 400 }, false)
+  monitor.point = { x: -800, y: 400 }
+  driver.button('left', true)
+  driver.button('left', false)
+  driver.move({ x: 400, y: 300 }, false)
+  monitor.point = { x: 400, y: 300 }
+  assert.equal(driver.sample().typing, false)
+  assert.deepEqual(env.batches.flat(), [
+    [MOVE_VIRTUAL, Math.round(((-1000 - -1920) * 65535) / 4799), Math.round((500 * 65535) / 1799)],
+    [2, 0],
+    [4, 0],
+    [MOVE_VIRTUAL, Math.round(((800 - -1920) * 65535) / 4799), Math.round((600 * 65535) / 1799)],
+  ])
+})

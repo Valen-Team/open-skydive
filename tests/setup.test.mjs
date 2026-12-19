@@ -335,13 +335,14 @@ test('launch prefers native vision and never auto-selects text or an unconfigure
   const primary = { ...alternate, SKYDIVE_MODEL: 'native-model' }
   for (const [env, expected] of [
     [{}, null],
-    [{ GEMINI_API_KEY: 'legacy-secret' }, null],
+    [{ GEMINI_API_KEY: 'gemini-secret' }, 'gemini'],
     [text, null],
     [{ ...alternate, AUTH_TOKEN: '' }, null],
-    [{ ...primary, AUTH_TOKEN: '   ', DEEPSEEK_API_KEY: '    ' }, null],
+    [{ ...primary, AUTH_TOKEN: '   ', DEEPSEEK_API_KEY: '    ', GEMINI_API_KEY: '   ' }, null],
     [{ CHAT_BASE_URL: 'https://vendor.invalid' }, null],
     [{ CHAT_BASE_URL: 'http://localhost:11434' }, 'chat'],
     [{ ...text, ANTHROPIC_API_KEY: 'anthropic-secret' }, 'anthropic'],
+    [{ ...text, GEMINI_API_KEY: 'gemini-secret', ANTHROPIC_API_KEY: 'anthropic-secret' }, 'gemini'],
     [alternate, 'alternate'],
     [primary, 'primary'],
     [{ ...primary, DEEPSEEK_API_KEY: 'deep-secret' }, 'deepseek'],
@@ -385,13 +386,15 @@ test('each selected adapter receives only its own credential', () => {
     OPENROUTER_API_KEY: 'chat-secret',
     VALEN_API_KEY: 'valen-secret',
     TYPESAFE_API_KEY: 'verifier-secret',
-    GEMINI_API_KEY: 'retired-secret',
+    GEMINI_API_KEY: 'gemini-secret',
   })
-  assert.doesNotMatch(JSON.stringify(config), /unselected-secret|retired-secret/)
+  assert.doesNotMatch(JSON.stringify(config), /unselected-secret/)
+  assert.equal(config.geminiKey, 'gemini-secret')
   for (const [slot, credential] of [
     ['primary', 'proxy'],
     ['alternate', 'proxy'],
     ['deepseek', 'deep'],
+    ['gemini', 'gemini'],
     ['anthropic', 'anthropic'],
     ['chat', 'chat'],
     ['valen', 'valen'],
@@ -401,9 +404,37 @@ test('each selected adapter receives only its own credential', () => {
   }
 })
 
+test('native Gemini stores, restores, isolates credentials, and clears without leaking keys', (t) => {
+  const { start, file } = fixture(t)
+  const setup = start()
+  assert.throws(() => setup.save({ provider: 'gemini', token: 'AIzaTestSecret12345', model: '../bad' }), /model ID/)
+  setup.save({ provider: 'gemini', token: 'AIzaTestSecret12345', model: 'gemini-2.5-pro', persist: true })
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /AIzaTestSecret12345|gemini-2\.5-pro/)
+  const again = start()
+  assert.equal(defaultVisionSlot(again.config), 'gemini')
+  assert.equal(again.config.token, undefined)
+  assert.equal(again.config.deepseekKey, undefined)
+  assert.equal(again.config.valenUrl, null)
+  assert.deepEqual(selectModel(again.config, 'gemini'), {
+    model: 'gemini-2.5-pro',
+    textOnly: false,
+    geminiKey: 'AIzaTestSecret12345',
+  })
+  const menu = modelMenu(again.config)
+  assert.equal(menu.gemini.endpoint, 'https://generativelanguage.googleapis.com')
+  assert.equal(menu.gemini.model, 'gemini-2.5-pro')
+  assert.doesNotMatch(JSON.stringify(menu), /AIzaTestSecret12345|old-direct|old-proxy/)
+  // Switching to a custom host never carries the previously saved Gemini key.
+  again.save({ provider: 'proxy', baseUrl: 'https://other.invalid/v1', model: 'm1', token: 'other-key', persist: false })
+  assert.equal(again.config.geminiKey, '')
+  assert.doesNotMatch(JSON.stringify(again.config), /AIzaTestSecret12345/)
+  again.clear()
+  assert.equal(again.config, base)
+})
+
 test('a retired encrypted provider can be replaced or cleared without migrating its key', (t) => {
   const { start, safeStorage, file } = fixture(t)
-  const payload = JSON.stringify({ provider: 'gemini', token: 'retired-secret' })
+  const payload = JSON.stringify({ provider: 'retired-vendor', token: 'retired-secret' })
   const checksum = createHash('sha256').update(payload).digest('hex')
   const encrypted = safeStorage.encryptString(JSON.stringify({ payload, checksum })).toString('base64')
   const record = JSON.stringify({ version: 1, encrypted })
@@ -412,7 +443,7 @@ test('a retired encrypted provider can be replaced or cleared without migrating 
   assert.equal(setup.status().unreadable, true)
   assert.equal(setup.config, base)
   assert.equal(readFileSync(file, 'utf8'), record)
-  assert.throws(() => setup.save({ provider: 'gemini', token: 'retired-secret' }), /provider/)
+  assert.throws(() => setup.save({ provider: 'retired-vendor', token: 'retired-secret' }), /provider/)
   setup.save({ provider: 'deepseek', token: 'new-secret', persist: true })
   assert.equal(start().config.deepseekKey, 'new-secret')
   assert.doesNotMatch(JSON.stringify(start().config), /retired-secret/)

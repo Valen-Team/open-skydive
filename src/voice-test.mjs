@@ -1,54 +1,69 @@
-// The local test phrase verifies the microphone and the offline recognizer
-// before any session starts. Recognition stays on this machine: transcripts
-// are only shown locally, never uploaded, and never reach desktop control.
+// The launch page checks a short phrase locally, outside the command session.
 export const testPhrase = { zh: '打开浏览器', en: 'open the browser' }
 
 export function normalizeTranscript(text) {
-  return String(text ?? '')
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]/gu, '')
+  return String(text ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '')
 }
 
 export function phraseMatch(text, phrase) {
-  const heard = normalizeTranscript(text)
-  const wanted = normalizeTranscript(phrase ?? testPhrase.zh)
-  return Boolean(wanted) && heard.includes(wanted)
+  const wanted = normalizeTranscript(phrase)
+  return Boolean(wanted) && normalizeTranscript(text).includes(wanted)
 }
 
-// A long ramble must never grow the in-memory transcript or the IPC payload.
-const MAX_TRANSCRIPT = 240
+export function createVoiceTest({ speech, audio, send, busy, allowMic, getConfig }) {
+  let run
 
-export function createVoiceTest({ speech, send, busy, getConfig }) {
-  let active = false
+  function stop(id = run?.id, result) {
+    if (!run || id !== run.id) return
+    clearTimeout(run.timer)
+    run = null
+    audio.releaseInput('voice-test')
+    speech.stop()
+    if (result) send('voiceTest', { id, ...result })
+  }
+
   return {
     get active() {
-      return active
+      return Boolean(run)
     },
-    start() {
-      if (active) return
-      if (busy?.()) throw Error('请先停止当前的语音或桌面控制')
-      active = true
-      speech.start({
-        ...getConfig(),
-        onReady() {
-          if (active) send('voiceTest', { ready: true })
-        },
-        onError(error) {
-          if (!active) return
-          active = false
-          send('voiceTest', { error: String(error?.message ?? error).slice(0, 160) })
-        },
-        onText(text, final) {
-          if (!active) return
-          const clipped = String(text ?? '').slice(0, MAX_TRANSCRIPT)
-          send('voiceTest', { text: clipped, final: final === true, matched: phraseMatch(clipped) })
-        },
-      })
+    async start(id) {
+      if (run || audio.inputOwner || busy()) return false
+      const current = (run = { id })
+      const finish = (result) => {
+        if (run === current) stop(id, result)
+      }
+      audio.claimInput({ id: 'voice-test', stop: () => finish({ cancelled: true }) })
+      try {
+        const allowed = await allowMic()
+        if (run !== current) return false
+        if (!allowed) {
+          finish({ denied: true })
+          return false
+        }
+        speech.start({
+          ...getConfig(),
+          onReady() {
+            if (run !== current) return
+            current.timer = setTimeout(() => finish({ timeout: true }), 12000)
+            send('voiceTest', { id, ready: true })
+          },
+          onError: () => finish({ error: true }),
+          onText(text, final) {
+            if (run !== current) return
+            const clipped = String(text ?? '').slice(0, 240)
+            if (final && clipped) finish({ text: clipped, final: true })
+            else if (clipped) send('voiceTest', { id, text: clipped, final: false })
+          },
+        })
+        return true
+      } catch {
+        finish({ error: true })
+        return false
+      }
     },
-    stop() {
-      if (!active) return
-      active = false
-      speech.stop()
+    push(id, samples) {
+      if (run?.timer && run.id === id) speech.push(samples)
     },
+    stop,
   }
 }

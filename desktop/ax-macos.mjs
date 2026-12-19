@@ -749,6 +749,7 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
       const maskRects = [...panelRects, ...extraMasks, ...winInfo.occluders]
       const protectedRects = []
       const discovered = []
+      let sensitiveFocused = false
 
       queue.push({ ref: winElem, owned: false, depth: 0, context: '', path: [] })
       while (head < queue.length) {
@@ -773,13 +774,16 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
           if (reason) continue
 
           if (isSensitiveRole(rawRole, rawSubrole)) {
+            const focusedRes = readScalarAttr(api, ref, 'AXFocused', budget.apply)
+            const focused = focusedRes.kind === 'boolean' && focusedRes.value === true
+            if (focused) sensitiveFocused = true
             const { rect, timedOut } = readRect(api, ref, budget.apply)
             if (timedOut) {
               stats.budgetExceeded = true
               return finish({ ok: false, reason: 'timeout' })
             }
             if (rect && rectsIntersect(rect, area) && !winInfo.occluders.some((m) => rectContained(rect, m))) {
-              protectedRects.push({ ...normalizeRect(rect, area), rawRect: rect })
+              protectedRects.push({ ...normalizeRect(rect, area), rawRect: rect, ...(focused ? { focused: true } : {}) })
               stats.protectedCount++
             }
             continue
@@ -923,6 +927,7 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
           candidates,
           bindings,
           protectedRects,
+          ...(sensitiveFocused ? { sensitiveFocused: true } : {}),
         },
       })
     } finally {

@@ -2,43 +2,167 @@ import { delay, isAxClick, ocrTarget, toPoint, tween, visibleOnly } from '../src
 import { untilAbort } from '../src/planning-turn.mjs'
 import { verifyOcrClick } from './ocr.mjs'
 import { viewport } from '../src/viewport.mjs'
+import {
+  JitterFilter,
+  findDisplayById,
+  isSyntheticMove,
+  pointDistance,
+  resolveDisplay,
+  sameDisplayMetrics,
+  sameRect,
+} from './virtual-pointer.mjs'
 import { openX11 } from './x11.mjs'
 import { openMac } from './macos.mjs'
 import { openWindows } from './windows.mjs'
 
 function contains(rect, p) {
-  return p.x >= rect.x && p.x < rect.x + rect.width && p.y >= rect.y && p.y < rect.y + rect.height
+  return (
+    Boolean(rect && p) &&
+    Number.isFinite(p.x) &&
+    Number.isFinite(p.y) &&
+    p.x >= rect.x &&
+    p.x < rect.x + rect.width &&
+    p.y >= rect.y &&
+    p.y < rect.y + rect.height
+  )
 }
-function sameRect(a, b) {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
+const CLICK_ACTIONS = new Set(['click', 'doubleClick', 'rightClick'])
+
+export const DEFAULT_DRIVER_CAPABILITIES = Object.freeze({
+  backend: 'native',
+  mode: 'full',
+  captureSource: 'electron',
+  pointerSample: true,
+  pointerButtons: true,
+  keyState: true,
+  emergencyStop: true,
+  takeoverDetection: true,
+  pointerBorrowReturn: true,
+  focusTracking: true,
+  windowActivation: true,
+  pointerInject: true,
+  keyboardInject: true,
+  warnings: Object.freeze([]),
+})
+
+export function normalizeCapabilities(raw) {
+  if (!raw || typeof raw !== 'object') return DEFAULT_DRIVER_CAPABILITIES
+  const pointerSample = raw.pointerSample !== false
+  const pointerButtons = raw.pointerButtons !== false
+  const keyState = raw.keyState !== false
+  const focusTracking = raw.focusTracking !== false
+  const emergencyStop = raw.emergencyStop !== false
+  const pointerBorrowReturn = Boolean(pointerSample && raw.pointerBorrowReturn !== false)
+  const windowActivation = Boolean(focusTracking && raw.windowActivation !== false)
+  let mode = raw.mode ?? 'full'
+  if (!emergencyStop && mode !== 'unavailable') mode = 'guide-only'
+  const pointerInject = mode === 'guide-only' || mode === 'unavailable' ? false : raw.pointerInject !== false
+  const keyboardInject =
+    mode === 'guide-only' || mode === 'unavailable' || !focusTracking ? false : raw.keyboardInject !== false
+  if (mode === 'full' && (!keyboardInject || !focusTracking)) mode = pointerInject ? 'pointer-only' : 'guide-only'
+  return Object.freeze({
+    ...DEFAULT_DRIVER_CAPABILITIES,
+    ...raw,
+    mode,
+    pointerSample,
+    pointerButtons,
+    keyState,
+    emergencyStop,
+    takeoverDetection: Boolean(pointerSample && keyState && raw.takeoverDetection !== false),
+    pointerBorrowReturn,
+    focusTracking,
+    windowActivation,
+    pointerInject,
+    keyboardInject,
+    warnings: Object.freeze(Array.isArray(raw.warnings) ? [...raw.warnings] : []),
+  })
 }
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+
+export function applyControlCapabilitiesToSettings(settings, capabilities) {
+  if (!settings || capabilities?.mode !== 'guide-only') return settings
+  return {
+    ...settings,
+    guide: true,
+    askPolicy: 'always',
+    fastDecision: false,
+    taskReview: false,
+    verifyGoal: false,
+    reviseGoal: false,
+    prelocate: false,
+    countdown: false,
+    moveTakeover: false,
+    fastClicks: false,
+    autoOrdinary: false,
+    turbo: false,
+    continuous: false,
+  }
+}
 
 export class Control {
   constructor(platform, panel, callbacks, adapter, os = process.platform) {
     this.panel = panel
     this.events = callbacks
     this.os = os
-    this.display = platform.screen.getPrimaryDisplay()
     this.screen = platform.screen
+    const resolved = resolveDisplay(platform.screen, callbacks.displayId ?? callbacks.region?.displayId ?? null)
+    this.display = {
+      ...resolved,
+      bounds: { ...resolved.bounds },
+      ...(resolved.workArea ? { workArea: { ...resolved.workArea } } : {}),
+      ...(resolved.size ? { size: { ...resolved.size } } : {}),
+    }
     this.area = viewport(this.display.bounds, callbacks.region)
+    this.jitter = new JitterFilter()
+    this.userInputSeq = 0
+    this.nonJitterMoveSeq = 0
+    this.activePointerInput = false
+    this.activeBorrow = null
+    this.lastBorrowMetrics = null
+    this.abortController = new AbortController()
     const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
     if (!open) throw Error('此系统暂不支持控制桌面')
     this.driver = open(platform, this.display)
+    this.capabilities = normalizeCapabilities(this.driver.capabilities)
+    if (this.driver.display?.bounds) {
+      this.display = this.driver.display
+      this.area = viewport(this.display.bounds, callbacks.region)
+    }
     try {
       this.sample = this.driver.sample()
-      this.target = this.driver.foreground()
+      this.target = this.capabilities.focusTracking ? this.driver.foreground() : null
     } catch (e) {
       this.driver.close()
       throw e
     }
+    this.unsubscribeRevoked = this.driver.onRevoked?.((reason) => {
+      if (this.closed) return
+      const message = reason || 'Wayland Portal 授权已撤销，已停止控制'
+      this.abortController.abort(Error(message))
+      this.close()
+      callbacks.fault?.(message)
+    })
     this.timer = setInterval(() => {
       try {
         this.observe()
-      } catch {
-        callbacks.fault('无法监测本机输入，已停止控制')
+      } catch (e) {
+        const message = this.driver.capabilities ? e?.message || '无法监测本机输入，已停止控制' : '无法监测本机输入，已停止控制'
+        callbacks.fault(message)
       }
     }, 16)
+  }
+
+  isDisplayValid() {
+    if (this.closed) return false
+    const current = findDisplayById(this.screen, this.display.id)
+    return sameDisplayMetrics(current, this.display)
+  }
+
+  moveSynthetic(pos, dragging = false) {
+    const now = performance.now()
+    this.synthetic = [...(this.synthetic ?? []).slice(-6), { x: pos.x, y: pos.y, time: now }]
+    this.jitter.reset(pos, now)
+    this.driver.move(pos, dragging)
   }
 
   observe() {
@@ -46,41 +170,63 @@ export class Control {
     const current = this.driver.sample()
     const prior = this.sample
     this.sample = current
-    if (current.esc && !prior.esc) {
-      this.events.escape()
-      return
+    if (this.capabilities.keyState) {
+      if (current?.esc && !prior?.esc) {
+        this.userInputSeq++
+        this.events.escape()
+        return
+      }
+      if (current?.esc) return
     }
-    if (current.esc) return
-    const onPanel = contains(this.panel.getBounds(), current)
-    if (!this.panel.isFocused()) {
+    const hasPointer =
+      this.capabilities.pointerSample &&
+      Number.isFinite(current?.x) &&
+      Number.isFinite(current?.y) &&
+      Number.isFinite(prior?.x) &&
+      Number.isFinite(prior?.y)
+    const onPanel = hasPointer ? contains(this.panel.getBounds(), current) : false
+    if (this.capabilities.focusTracking && !this.panel.isFocused()) {
       const id = this.driver.foreground()
       if (id) this.target = id
       this.events.focus?.(id)
     }
-    const moved = distance(current, prior)
-    const unexpected =
-      moved > 1 &&
-      !this.synthetic?.some((p) => performance.now() - p.time < 100 && distance(p, current) <= 2)
-    const down = current.buttons && !prior.buttons && !this.held
-    const typing = current.typing && !this.panel.isFocused()
+    const now = performance.now()
+    const moved = hasPointer ? pointDistance(current, prior) : 0
+    const matchedSynthetic = hasPointer && isSyntheticMove(this.synthetic, current, now)
+    if (matchedSynthetic) this.jitter.reset(current, now)
+    const unexpected = moved > 1 && !matchedSynthetic
+    const jitterInfo = unexpected ? this.jitter.classify(prior, current, now) : { step: moved, drift: 0, jitter: true }
+    if (unexpected && !jitterInfo.jitter) this.nonJitterMoveSeq++
+    const newButtons = current.buttons & ~prior.buttons
+    // On macOS, synthetic clicks use a private CGEventSource while api.held() reads
+    // physical HID state, so physical left/right presses must never be masked.
+    const heldMask = this.os === 'darwin' ? 0 : this.held ? (this.held.button === 'right' ? 6 : 1) : 0
+    const down = this.capabilities.pointerButtons && Boolean(newButtons & ~heldMask)
+    const typing = this.capabilities.keyState && current.typing && !this.panel.isFocused()
     if (unexpected || (down && !onPanel) || typing) {
-      this.events.user({ onPanel, changedFocus: (down && !onPanel) || typing, moved })
+      this.userInputSeq++
+      this.events.user({
+        onPanel,
+        changedFocus: (down && !onPanel) || typing,
+        moved,
+        drift: jitterInfo.drift,
+        jitter: jitterInfo.jitter,
+        duringInput: this.activePointerInput,
+      })
     }
   }
 
   assertDisplay() {
-    const d = this.screen.getPrimaryDisplay()
-    if (
-      this.closed ||
-      d.id !== this.display.id ||
-      d.scaleFactor !== this.display.scaleFactor ||
-      !sameRect(d.bounds, this.display.bounds)
-    ) {
+    this.driver.assertActive?.()
+    if (!this.isDisplayValid()) {
       throw Error('显示器已变化，请重新打开电脑控制')
     }
   }
 
   async restore(signal) {
+    if (!this.capabilities.focusTracking || !this.capabilities.windowActivation) {
+      throw Error('Wayland 会话无法确认目标窗口焦点归属，已禁用键盘输入与快捷键注入')
+    }
     if (!this.panel.isFocused()) return
     const target = this.target
     if (!target) throw Error('请先切换到需要操作的窗口')
@@ -104,11 +250,41 @@ export class Control {
     const { held } = this
     if (held) {
       this.held = null
-      this.driver.button(held.button, false, this.sample, held.count)
+      const point = this.capabilities.pointerSample ? this.sample : this.lastPoint
+      const result = this.driver.button(held.button, false, point, held.count)
+      if (result && typeof result.catch === 'function') result.catch(() => {})
+      return result
     }
   }
 
-  async perform(a, cfg, signal, assertFocus, beforePress, verifyAx) {
+  returnBorrowedCursor(borrow, { observed = false } = {}) {
+    if (!borrow?.moved || this.closed) return false
+    if (this.userInputSeq !== borrow.borrowSeq) return false
+    if (!this.isDisplayValid()) return false
+    let current
+    if (observed) {
+      current = this.sample
+    } else {
+      try {
+        current = this.driver.sample()
+      } catch {
+        return false
+      }
+    }
+    if (!current || current.esc || current.typing || current.buttons) return false
+    if (pointDistance(borrow.end, current) > 3) return false
+    try {
+      this.moveSynthetic(borrow.origin, false)
+      this.sample = { ...current, x: borrow.origin.x, y: borrow.origin.y }
+      this.jitter.reset(this.sample, performance.now())
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async perform(a, cfg, parentSignal, assertFocus, beforePress, verifyAx) {
+    const signal = parentSignal ? AbortSignal.any([parentSignal, this.abortController.signal]) : this.abortController.signal
     signal.throwIfAborted()
     this.assertDisplay()
     if (visibleOnly.has(a.name)) {
@@ -116,15 +292,27 @@ export class Control {
       return
     }
     if (cfg.guide) throw Error('仅标注模式不能控制鼠标和键盘')
+    if (this.capabilities.mode === 'guide-only') {
+      throw Error('当前 Wayland 会话无法保证紧急停止或输入接管，已降级为仅标注模式，禁止鼠标和键盘控制')
+    }
     if (a.name === 'key' || a.name === 'type') {
+      if (!this.capabilities.focusTracking || !this.capabilities.keyboardInject) {
+        throw Error('Wayland 会话无法确认目标窗口焦点归属，已禁用键盘输入与快捷键注入')
+      }
       await this.restore(signal)
       signal.throwIfAborted()
       if (this.panel.isFocused() || !this.driver.foreground()) throw Error('无法确认输入焦点')
       assertFocus?.()
-      if (a.name === 'key') this.driver.key(a.key)
-      else await this.driver.type(a.text, signal, assertFocus)
+      if (a.name === 'key') {
+        const res = this.driver.key(a.key)
+        if (res && typeof res.then === 'function') await res
+      } else await this.driver.type(a.text, signal, assertFocus)
       return
     }
+    if (!this.capabilities.pointerInject) {
+      throw Error('当前 Wayland 会话未获鼠标输入授权，已禁止指针控制')
+    }
+
     const axClick = isAxClick(a)
     const axArea = axClick && (verifyAx?.scope?.area ?? { ...this.area })
     const axPanel = axClick && (verifyAx?.scope?.panels?.at(-1) ?? { ...this.panel.getBounds() })
@@ -136,16 +324,281 @@ export class Control {
       if (contains(panel, p)) throw Error('操作位置被控制条遮挡，请拖动控制条后重试')
       if (!contains(this.area, p)) throw Error('请将鼠标移回工作区')
     }
+
     const targetPoint = a.x != null ? toPoint(a, this.area) : null
+    // Portal input is asynchronous and has no physical cursor to sample or return.
+    if (!this.capabilities.pointerSample) {
+      if (axClick) throw Error('缺少全局指针位置采样，已取消无障碍点击')
+      if (!targetPoint) throw Error('Wayland 会话无法读取当前指针位置，必须提供明确目标坐标')
+      const check = (point) => {
+        signal.throwIfAborted()
+        this.assertDisplay()
+        guard(point)
+        if (verifyAx?.checkProtected?.(point)) throw Error('落点位于受保护区域，已取消点击')
+      }
+      const end = a.name === 'drag' ? toPoint({ x: a.x2, y: a.y2 }, this.area) : null
+      check(targetPoint)
+      if (end) {
+        check(end)
+        if (verifyAx?.checkProtectedDrag?.(targetPoint, end)) throw Error('落点位于受保护区域，已取消点击')
+      }
+      if (a.name === 'click' && beforePress) await beforePress()
+      if (a[ocrTarget]) await verifyOcrClick(a, this.events.locate, signal)
+      const button = a.name === 'rightClick' ? 'right' : 'left'
+      for (let count = 1; count <= (a.name === 'doubleClick' ? 2 : 1); count++) {
+        if (count > 1) await delay(55, signal)
+        check(targetPoint)
+        assertFocus?.()
+        await this.driver.move(targetPoint)
+        check(targetPoint)
+        if (a.name === 'move') return
+        assertFocus?.()
+        if (a.name === 'scroll') return this.driver.wheel(a.dy ?? 0, a.dx)
+        if (end) check(end)
+        this.lastPoint = targetPoint
+        this.held = { button, count }
+        try {
+          await this.driver.button(button, true, targetPoint, count)
+          if (end) {
+            check(end)
+            await this.driver.move(end, true)
+            this.lastPoint = end
+          } else await delay(16, signal)
+        } finally {
+          await this.release()
+        }
+        signal.throwIfAborted()
+      }
+      return
+    }
     const ownerAtTarget =
       this.os === 'darwin' && targetPoint ? (this.driver.windowOwnerAt?.(targetPoint) ?? null) : null
     if (this.os === 'darwin' && a.messageReview && ownerAtTarget && this.target && ownerAtTarget !== this.target) {
       throw Error('无法确认目标窗口，已取消输入')
     }
-    // On macOS, inactive windows (such as Electron/Qt apps) often swallow the
-    // first synthetic click to activate the window instead of firing the control.
-    // Restore focus to the target app before moving/clicking when the panel holds
-    // focus and the target app owns the click location (or owner lookup is absent).
+
+    const fastSingle =
+      this.os === 'linux' && cfg.speed === 'fast' && a.name === 'click' && !a[ocrTarget] && !axClick
+
+    // Click actions (click, doubleClick, rightClick) use the virtual blue pointer
+    // for aiming and borrow the OS cursor only for the verified press/release window.
+    if (CLICK_ACTIONS.has(a.name)) {
+      const actionStart = performance.now()
+      const end = targetPoint
+      guard(end)
+
+      this.observe()
+      signal.throwIfAborted()
+      const preCheckPos = { x: this.sample.x, y: this.sample.y }
+      const preCheckMoveSeq = this.nonJitterMoveSeq
+      const assertCursorStill = () => {
+        if (this.nonJitterMoveSeq !== preCheckMoveSeq || pointDistance(preCheckPos, this.sample) > 3) {
+          throw Error('检测到鼠标移动，已取消点击')
+        }
+      }
+
+      const emitPointer = (payload) => this.events.overlay?.({ name: 'pointer', preview: true, ...payload })
+      emitPointer({ state: 'aim', x: a.x, y: a.y })
+
+      try {
+        if (
+          this.os === 'darwin' &&
+          this.panel.isFocused() &&
+          this.target &&
+          (!ownerAtTarget || ownerAtTarget === this.target)
+        ) {
+          await this.restore(signal)
+          signal.throwIfAborted()
+          await delay(25, signal)
+          this.observe()
+          signal.throwIfAborted()
+          assertCursorStill()
+        }
+
+        if (a.name === 'click' && beforePress) {
+          emitPointer({ state: 'clear' })
+          await beforePress()
+          signal.throwIfAborted()
+          this.observe()
+          signal.throwIfAborted()
+          this.assertDisplay()
+          guard(end)
+          assertCursorStill()
+        }
+
+        if (axClick) verifyAx?.assertBinding?.()
+        if (a[ocrTarget]) {
+          emitPointer({ state: 'clear' })
+          await verifyOcrClick(a, this.events.locate, signal)
+          this.observe()
+          signal.throwIfAborted()
+          this.assertDisplay()
+          guard(end)
+          assertCursorStill()
+        }
+
+        // Pre-borrow readiness check: yield immediately if the user is pressing a button, dragging, or actively moving.
+        this.observe()
+        signal.throwIfAborted()
+        this.assertDisplay()
+        guard(end)
+        assertCursorStill()
+        if (verifyAx?.checkProtected?.(end)) throw Error('落点位于受保护区域，已取消点击')
+        if (this.sample.buttons) throw Error('请先松开鼠标按键')
+
+        let activatedOwner = null
+        if (
+          this.os === 'darwin' &&
+          !axClick &&
+          !a.messageReview &&
+          ownerAtTarget &&
+          (this.panel.isFocused() || this.driver.foreground() !== ownerAtTarget)
+        ) {
+          assertFocus?.()
+          if (this.panel.isFocused()) this.panel.blur()
+          try {
+            this.driver.activate(ownerAtTarget)
+            for (let i = 0; i < 16; i++) {
+              await delay(25, signal)
+              if (!this.panel.isFocused() && this.driver.foreground() === ownerAtTarget) {
+                activatedOwner = ownerAtTarget
+                break
+              }
+            }
+          } catch {
+            signal.throwIfAborted()
+          }
+          if (activatedOwner) await delay(30, signal)
+          signal.throwIfAborted()
+          this.observe()
+          signal.throwIfAborted()
+          this.assertDisplay()
+          guard(end)
+          assertCursorStill()
+          if (verifyAx?.checkProtected?.(end)) throw Error('落点位于受保护区域，已取消点击')
+          if (this.sample.buttons) throw Error('请先松开鼠标按键')
+          if (activatedOwner && this.driver.foreground() !== activatedOwner) {
+            throw Error('无法确认目标窗口，已取消输入')
+          }
+        }
+
+        const origin = { x: this.sample.x, y: this.sample.y }
+        const borrowSeq = this.userInputSeq
+        const borrowStart = performance.now()
+        const borrow = { origin, end, borrowSeq, moved: false }
+        const button = a.name === 'rightClick' ? 'right' : 'left'
+        const clicks = a.name === 'doubleClick' ? 2 : 1
+        let returned = false
+
+        let settledAfterMove = false
+        this.activeBorrow = borrow
+        this.activePointerInput = true
+        try {
+          if (pointDistance(origin, end) > 0) {
+            this.moveSynthetic(end, false)
+            borrow.moved = true
+            this.observe()
+            const tol = axClick ? 0 : 3
+            for (let attempt = 0; attempt < 3 && pointDistance(end, this.sample) > tol; attempt++) {
+              signal.throwIfAborted()
+              if (this.userInputSeq !== borrowSeq) throw Error('检测到手动输入，已取消点击')
+              settledAfterMove = true
+              await delay(fastSingle ? 4 : 6, signal)
+              this.observe()
+            }
+          }
+
+          const checkPointer = (count) => {
+            this.observe()
+            signal.throwIfAborted()
+            this.assertDisplay()
+            guard(this.sample)
+            if (axClick) verifyAx?.assertBinding?.()
+            if (
+              (count > 1 || settledAfterMove || this.sample.x !== end.x || this.sample.y !== end.y) &&
+              verifyAx?.checkProtected?.(this.sample)
+            ) {
+              throw Error('落点位于受保护区域，已取消点击')
+            }
+            if (this.sample.buttons) throw Error('请先松开鼠标按键')
+            if (this.userInputSeq !== borrowSeq) throw Error('检测到手动输入，已取消点击')
+            if (axClick ? this.sample.x !== end.x || this.sample.y !== end.y : pointDistance(end, this.sample) > 3) {
+              throw Error('指针偏离目标，已停止')
+            }
+            if (activatedOwner) {
+              if (this.driver.foreground() !== activatedOwner) throw Error('无法确认目标窗口，已取消输入')
+            } else {
+              assertFocus?.()
+            }
+          }
+
+          // Hover can replace the approved control without moving the pointer.
+          // Check the settled point, then sample input again immediately before pressing.
+          for (let count = 1; count <= clicks; count++) {
+            if (count > 1) await delay(55, signal)
+            else if (borrow.moved && (axClick || a[ocrTarget])) await delay(18, signal)
+            checkPointer(count)
+            if (axClick) {
+              const hitTest = verifyAx?.hitTest ??
+                (this.events.hitTest && verifyAx?.binding
+                  ? (req, sig) => this.events.hitTest({ binding: verifyAx.binding, ...req }, sig)
+                  : null)
+              if (!hitTest) throw Error('缺少无障碍命中复检能力，已取消点击')
+              const point = { x: this.sample.x, y: this.sample.y }
+              const hit = await untilAbort(
+                hitTest({ point, area: { ...this.area }, panels: [this.panel.getBounds()] }, signal),
+                signal,
+              )
+              checkPointer(count)
+              if (hit?.ok !== true || hit.matched !== true)
+                throw Error('目标实时复检未通过 (' + (hit?.reason || 'rejected') + ')')
+            } else if (a[ocrTarget] && (borrow.moved || activatedOwner || count > 1)) {
+              await verifyOcrClick(a, this.events.locate, signal)
+              checkPointer(count)
+            }
+
+            this.held = { button, count }
+            try {
+              this.driver.button(button, true, this.sample, count)
+              await delay(fastSingle ? 12 : 16, signal)
+            } finally {
+              this.release()
+            }
+          }
+        } finally {
+          this.release()
+          let observedAfterRelease = false
+          if (!this.closed) {
+            try {
+              this.observe()
+              observedAfterRelease = true
+            } catch {
+              // Fail closed if sampling throws during teardown.
+            }
+          }
+          returned = observedAfterRelease ? this.returnBorrowedCursor(borrow, { observed: true }) : false
+          this.lastBorrowMetrics = {
+            action: a.name,
+            borrowMs: Math.round((performance.now() - borrowStart) * 100) / 100,
+            totalMs: Math.round((performance.now() - actionStart) * 100) / 100,
+            returned,
+          }
+          this.events.timing?.('pointerBorrow', borrowStart)
+          this.activeBorrow = null
+          this.activePointerInput = false
+        }
+
+        signal.throwIfAborted()
+        emitPointer({ state: 'click', x: a.x, y: a.y, button, count: clicks })
+        return
+      } catch (err) {
+        emitPointer({ state: 'clear' })
+        throw err
+      }
+    }
+
+    // Native driver path for hover (move), scroll, and drag.
+    this.events.overlay?.({ name: 'pointer', state: 'clear', preview: true })
     if (
       this.os === 'darwin' &&
       this.panel.isFocused() &&
@@ -156,152 +609,76 @@ export class Control {
       signal.throwIfAborted()
       await delay(25, signal)
     }
-    const fastSingle =
-      this.os === 'linux' && cfg.speed === 'fast' && a.name === 'click' && !a[ocrTarget] && !axClick
+
     const move = async (dest, dragging) => {
       const end = toPoint(dest, this.area)
       guard(end)
       const emit = (p) => {
         this.observe()
         signal.throwIfAborted()
-        if (dragging) guard(p)
-        this.synthetic = [...(this.synthetic ?? []).slice(-5), { ...p, time: performance.now() }]
-        this.driver.move(p, dragging)
+        if (dragging) {
+          guard(p)
+          if (verifyAx?.checkProtected?.(p)) throw Error('落点位于受保护区域，已取消点击')
+        }
+        this.moveSynthetic(p, dragging)
       }
       const direct = cfg.speed === 'fast' && a.name !== 'drag'
       if (direct) emit(end)
       else await tween(this.sample, end, cfg.speed, signal, emit)
-      // Fast X11 single clicks still verify actual pointer position before mouse-down.
-      await delay(fastSingle ? 8 : direct && !a[ocrTarget] ? 18 : 36, signal)
+      await delay(direct ? 18 : 36, signal)
       this.observe()
       signal.throwIfAborted()
-      if (distance(end, this.sample) > 3) throw Error('指针偏离目标，已停止')
+      if (pointDistance(end, this.sample) > 3) throw Error('指针偏离目标，已停止')
     }
-    if (a.x != null) await move(a, false)
-    if (a.name === 'move') return
-    if (a.name === 'click' && beforePress) {
-      await beforePress()
-      signal.throwIfAborted()
-      this.observe()
-      if (distance(toPoint(a, this.area), this.sample) > 3) throw Error('指针偏离目标，已停止')
-    }
-    if (a[ocrTarget]) {
-      // The preview was cleared before the pointer animation. Re-read after
-      // hover and settling, then check for takeover during the OCR pass.
-      await verifyOcrClick(a, this.events.locate, signal)
-      this.observe()
-      signal.throwIfAborted()
-      if (distance(toPoint(a, this.area), this.sample) > 3) throw Error('指针偏离目标，已停止')
-    }
-    let checkedPoint = null
-    if (axClick) {
-      this.observe()
-      signal.throwIfAborted()
-      this.assertDisplay()
-      guard(this.sample)
-      verifyAx?.assertBinding?.()
-      const hitTestFn =
-        verifyAx?.hitTest ??
-        (typeof this.events.hitTest === 'function' && verifyAx?.binding
-          ? (req, sig) => this.events.hitTest({ binding: verifyAx.binding, ...req }, sig)
-          : null)
-      if (!hitTestFn) throw Error('缺少无障碍命中复检能力，已取消点击')
-      checkedPoint = { x: this.sample.x, y: this.sample.y }
-      const hit = await untilAbort(
-        hitTestFn({ point: checkedPoint, area: { ...this.area }, panels: [this.panel.getBounds()] }, signal),
-        signal,
-      )
-      // Re-sample synchronously after the final await; no further async wait before mouse-down.
-      // This narrows the check-to-press window without claiming OS-level atomicity.
-      signal.throwIfAborted()
-      this.observe()
-      signal.throwIfAborted()
-      this.assertDisplay()
-      guard(this.sample)
-      verifyAx?.assertBinding?.()
-      if (!hit || hit.ok !== true || hit.matched !== true) {
-        throw Error('目标实时复检未通过 (' + (hit?.reason || 'rejected') + ')')
+
+    this.activePointerInput = true
+    try {
+      if (a.x != null) await move(a, false)
+      if (a.name === 'move') return
+      if (a.name === 'scroll') {
+        signal.throwIfAborted()
+        this.assertDisplay()
+        guard(this.sample)
+        assertFocus?.()
+        return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
       }
-      if (this.sample.x !== checkedPoint.x || this.sample.y !== checkedPoint.y) {
-        throw Error('指针已偏移，已取消点击')
-      }
-    }
-    // Pointer travel, OCR and a second click can outlive the approved
-    // foreground window. Recheck immediately before sending each event.
-    if (a.name === 'scroll') {
-      signal.throwIfAborted()
-      this.assertDisplay()
-      guard(this.sample)
-      assertFocus?.()
-      return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
-    }
-    const button = a.name === 'rightClick' ? 'right' : 'left'
-    let activatedOwner = null
-    for (let count = 1; count <= (a.name === 'doubleClick' ? 2 : 1); count++) {
-      if (count > 1) await delay(55, signal)
-      if (count > 1 || verifyAx?.checkProtected) this.observe()
+      // drag
       signal.throwIfAborted()
       this.assertDisplay()
       guard(this.sample)
       if (verifyAx?.checkProtected?.(this.sample)) throw Error('落点位于受保护区域，已取消点击')
+      if (a.name === 'drag' && verifyAx?.checkProtectedDrag?.(this.sample, toPoint({ x: a.x2, y: a.y2 }, this.area))) {
+        throw Error('落点位于受保护区域，已取消点击')
+      }
       if (this.sample.buttons) throw Error('请先松开鼠标按键')
-      if (activatedOwner) {
-        if (this.driver.foreground() !== activatedOwner) throw Error('无法确认目标窗口，已取消输入')
-      } else {
-        assertFocus?.()
-      }
-      if (
-        count === 1 &&
-        this.os === 'darwin' &&
-        !axClick &&
-        !a.messageReview &&
-        ownerAtTarget &&
-        (this.panel.isFocused() || this.driver.foreground() !== ownerAtTarget)
-      ) {
-        if (this.panel.isFocused()) this.panel.blur()
-        try {
-          this.driver.activate(ownerAtTarget)
-          for (let i = 0; i < 16; i++) {
-            await delay(25, signal)
-            if (!this.panel.isFocused() && this.driver.foreground() === ownerAtTarget) {
-              activatedOwner = ownerAtTarget
-              break
-            }
-          }
-        } catch {
-          signal.throwIfAborted()
-        }
-        if (activatedOwner) await delay(30, signal)
-        signal.throwIfAborted()
-        this.observe()
-        signal.throwIfAborted()
-        this.assertDisplay()
-        guard(this.sample)
-        if (verifyAx?.checkProtected?.(this.sample)) throw Error('落点位于受保护区域，已取消点击')
-        if (this.sample.buttons) throw Error('请先松开鼠标按键')
-        if (targetPoint && distance(targetPoint, this.sample) > 3) throw Error('指针偏离目标，已停止')
-        if (activatedOwner && this.driver.foreground() !== activatedOwner) {
-          throw Error('无法确认目标窗口，已取消输入')
-        }
-      }
-      this.held = { button, count }
+      assertFocus?.()
+      this.held = { button: 'left', count: 1 }
       try {
-        this.driver.button(button, true, this.sample, count)
-        if (a.name === 'drag') await move({ x: a.x2, y: a.y2 }, true)
-        else await delay(fastSingle ? 16 : 38, signal)
+        this.driver.button('left', true, this.sample, 1)
+        await move({ x: a.x2, y: a.y2 }, true)
       } finally {
         this.release()
       }
+    } finally {
+      this.activePointerInput = false
     }
   }
 
   close() {
     if (this.closed) return
-    this.closed = true
+    if (!this.abortController.signal.aborted) {
+      this.abortController.abort(Error('桌面控制已关闭'))
+    }
+    this.unsubscribeRevoked?.()
+    const borrow = this.activeBorrow
+    this.activeBorrow = null
+    this.activePointerInput = false
     clearInterval(this.timer)
     try {
       this.release()
+      if (borrow) this.returnBorrowedCursor(borrow)
     } finally {
+      this.closed = true
       this.driver.close()
     }
   }

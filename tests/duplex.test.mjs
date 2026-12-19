@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { setImmediate as flush } from 'node:timers/promises'
-import { speechEvidence, SpeechTurns } from '../desktop/duplex.mjs'
+import { AudioCoordinator, speechEvidence, SpeechTurns } from '../desktop/duplex.mjs'
 import { VoiceOnset } from '../desktop/incremental.mjs'
 import { Session, defaults } from '../src/session.mjs'
 
@@ -471,4 +471,89 @@ test('dual speech classifier pauses on an English or Chinese correction cue and 
   turns.local('点击日落，不对', true)
   t.mock.timers.tick(1200)
   assert.equal(incomplete, 1)
+})
+
+test('AudioCoordinator enforces one input owner and one output source with unified stop', () => {
+  const log = []
+  const audio = new AudioCoordinator()
+
+  audio.claimOutput({ id: 'local-tts', stop: (r) => log.push(['tts-stop', r]) })
+  audio.claimInput({ id: 'local-mic', stop: (r) => log.push(['mic-stop', r]) })
+  assert.equal(audio.inputOwner?.id, 'local-mic')
+  assert.equal(audio.outputOwner, null)
+  assert.deepEqual(log, [['tts-stop', 'input-claimed']])
+
+  // Output can play while mic stays open; claiming a second output supersedes the first.
+  audio.claimOutput({ id: 'local-tts', stop: (r) => log.push(['tts-stop', r]) })
+  audio.claimOutput({ id: 'gemini-live', stop: (r) => log.push(['live-out-stop', r]) })
+  assert.equal(audio.inputOwner?.id, 'local-mic')
+  assert.equal(audio.outputOwner?.id, 'gemini-live')
+  assert.deepEqual(log.slice(-1), [['tts-stop', 'superseded']])
+
+  // Claiming a new input owner stops both active output and previous input.
+  audio.claimInput({ id: 'gemini-live', stop: (r) => log.push(['live-in-stop', r]) })
+  assert.equal(audio.inputOwner?.id, 'gemini-live')
+  assert.equal(audio.outputOwner, null)
+  assert.deepEqual(log.slice(-2), [
+    ['live-out-stop', 'input-claimed'],
+    ['mic-stop', 'superseded'],
+  ])
+
+  // stopAll halts both input and output cleanly.
+  audio.claimOutput({ id: 'local-tts', stop: (r) => log.push(['tts-stop', r]) })
+  assert.equal(audio.stopAll('escape'), true)
+  assert.equal(audio.inputOwner, null)
+  assert.equal(audio.outputOwner, null)
+  assert.deepEqual(log.slice(-2), [
+    ['tts-stop', 'escape'],
+    ['live-in-stop', 'escape'],
+  ])
+  assert.equal(audio.stopAll('again'), false)
+})
+
+test('a final echo retires an onset hold or a misheard partial without submitting a command', async () => {
+  for (const partial of [false, true]) {
+    const { session, turns, clicks, run, approve } = await reviewing(() => 'background')
+    turns.isEcho = (text) => text === 'Please confirm the action.'
+    assert.equal(reserve(turns, session), true)
+    if (partial) turns.local('please confirm another detail', false)
+    assert.ok(session.voiceHold)
+    turns.local('Please confirm the action.', true)
+    assert.equal(session.voiceHold, null)
+    assert.ok(!turns.current)
+    assert.equal(session.state.phase, 'review')
+    assert.deepEqual(clicks, [])
+    approve()
+    await run
+    assert.deepEqual(clicks, ['click'])
+  }
+})
+
+test('SpeechTurns triggers barge-in on onset/speech and drops echoed TTS transcripts without triggering commands', () => {
+  const events = []
+  const turns = new SpeechTurns({
+    preview: { partial: (text) => events.push('preview:' + text), cancel: () => events.push('clear') },
+    takeover: () => events.push('takeover'),
+    transcript: (text, final) => events.push(['transcript', text, final]),
+    submit: (text) => events.push('submit:' + text),
+    stop: () => events.push('stop'),
+    timing: () => {},
+    onBargeIn: (reason) => events.push('bargeIn:' + reason),
+    isEcho: (text) => text.includes('已换成日落'),
+  })
+
+  // Echoed TTS text must never trigger takeover, barge-in, or command submission.
+  turns.local('已完成，已换成日落', false)
+  turns.local('已完成，已换成日落', true)
+  assert.deepEqual(events, [])
+
+  // Acoustic onset triggers barge-in immediately even when no desktop task is held.
+  assert.equal(turns.onset(() => true), false)
+  assert.deepEqual(events, ['bargeIn:onset'])
+
+  // Real user command triggers speech barge-in and submits normally.
+  turns.local('圈出收藏按钮', false)
+  turns.local('圈出收藏按钮', true)
+  assert.ok(events.includes('bargeIn:speech'))
+  assert.ok(events.includes('submit:圈出收藏按钮'))
 })

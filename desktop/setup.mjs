@@ -4,8 +4,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { devNull } from 'node:os'
 import { join } from 'node:path'
+import { isOllamaCloudModel } from './local-discovery.mjs'
 import { loadConfig } from './config.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
+import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from './gemini-vision.mjs'
 
 const invalidUrl = 'Use an HTTPS base URL or HTTP with localhost or a private IP address.'
 const unavailable = 'Secure storage is unavailable.'
@@ -26,12 +28,19 @@ function proxyUrl(value) {
   return url.href
 }
 
-const PROVIDERS = ['openai', 'proxy', 'deepseek', 'anthropic', 'openrouter', 'ollama', 'lmstudio']
+const PROVIDERS = ['openai', 'proxy', 'deepseek', 'gemini', 'anthropic', 'openrouter', 'ollama', 'lmstudio', 'codex']
 const LOCAL_DEFAULTS = { ollama: 'http://127.0.0.1:11434/v1', lmstudio: 'http://127.0.0.1:1234/v1' }
 
 function connection(input) {
   const provider = input?.provider
   if (!PROVIDERS.includes(provider)) throw Error('Choose a provider.')
+  if (provider === 'codex') {
+    const rawModel = typeof input.model === 'string' ? input.model.trim() : ''
+    if (rawModel && !/^[a-z0-9][a-z0-9._+/:@-]{0,159}$/i.test(rawModel)) {
+      throw Error('Enter a valid model ID.')
+    }
+    return { provider: 'codex', token: '', model: rawModel, alternate: '', baseUrl: '' }
+  }
   const localProvider = provider === 'ollama' || provider === 'lmstudio'
   const token = typeof input.token === 'string' ? input.token.trim() : ''
   if (token) {
@@ -49,12 +58,25 @@ function connection(input) {
       throw Error('Enter a valid model ID.')
     return value.trim()
   }
+  if (provider === 'gemini') {
+    const rawModel = input.model == null || (typeof input.model === 'string' && !input.model.trim())
+      ? DEFAULT_GEMINI_MODEL
+      : input.model
+    let model
+    try {
+      model = normalizeGeminiModel(rawModel, token)
+    } catch {
+      throw Error('Enter a valid model ID.')
+    }
+    return { provider, token, model, alternate: '', baseUrl: '' }
+  }
   const model = modelId(input.model)
   if (provider === 'anthropic') return { provider, token, model, alternate: '', baseUrl: '' }
   if (provider === 'openrouter') {
     return { provider, token, model, alternate: '', baseUrl: 'https://openrouter.ai/api/v1' }
   }
   if (localProvider) {
+    if (provider === 'ollama' && isOllamaCloudModel(model)) throw Error('Choose a local Ollama model.')
     const url = proxyUrl(input.baseUrl || LOCAL_DEFAULTS[provider])
     if (!isLoopbackUrl(url) && !isPrivateNetworkUrl(url)) throw Error(invalidUrl)
     return { provider, token, model, alternate: '', baseUrl: url }
@@ -74,7 +96,15 @@ export function draftConfig(input, base = {}) {
   const { provider, token, baseUrl, model, alternate, protocol } = connection(input)
   // Neither the project .env nor inherited variables may fill missing keys.
   const local = { SKYDIVE_ASR_DIR: base.voicePath, SKYDIVE_OCR_LANG: base.ocrLang, VALEN_DISABLED: '1' }
+  if (provider === 'codex')
+    return loadConfig(devNull, {
+      ...local,
+      SKYDIVE_CODEX_ENABLED: '1',
+      ...(model ? { SKYDIVE_CODEX_MODEL: model } : {}),
+    })
   if (provider === 'deepseek') return loadConfig(devNull, { ...local, DEEPSEEK_API_KEY: token })
+  if (provider === 'gemini')
+    return loadConfig(devNull, { ...local, GEMINI_API_KEY: token, GEMINI_MODEL: model })
   if (provider === 'anthropic')
     return loadConfig(devNull, { ...local, ANTHROPIC_API_KEY: token, ANTHROPIC_MODEL: model })
   if (protocol === 'chat' || provider === 'openrouter' || provider === 'ollama' || provider === 'lmstudio')

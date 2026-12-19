@@ -153,3 +153,30 @@ test('takeover cancels a pending recheck even when the recognizer returns late',
   assert.match(session.state.text, /点击已中断/)
   assert.deepEqual(dispatched, [])
 })
+
+test('OCR target replacement still fails closed under smart and turbo askPolicy', async () => {
+  for (const askPolicy of ['smart', 'turbo']) {
+    const dispatched = []
+    const session = new Session(
+      {
+        focusToken: () => 'notes',
+        focusName: () => 'Notes',
+        locate: (cmd) => resolveLabel(cmd, [button]),
+        plan: () => [action({ name: 'click', x: button.x, y: button.y, [ocrTarget]: button.text })],
+        async perform(a, _cfg, signal) {
+          // Control was replaced with "Delete draft" before dispatch.
+          await verifyOcrClick(a, (cmd) => resolveLabel(cmd, [replacement]), signal)
+          dispatched.push(a)
+        },
+      },
+      (s) => {
+        if (s.phase === 'review') queueMicrotask(() => session.review(s.id, true))
+      },
+    )
+    Object.assign(session.config, { desktop: true, mode: 'vision', localOcr: true, askPolicy, quick: false })
+    await session.submit('Save draft')
+    assert.equal(session.state.phase, 'error', askPolicy)
+    assert.match(session.state.text, /未找到/, askPolicy)
+    assert.deepEqual(dispatched, [], askPolicy)
+  }
+})

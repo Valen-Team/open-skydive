@@ -2,10 +2,13 @@ import { draftConfig } from './setup.mjs'
 import { selectModel } from './config.mjs'
 import { ANTHROPIC_URL } from './anthropic.mjs'
 import { isDeepSeekVisionModel } from './chat-vision.mjs'
+import { probeCodex } from './codex-planner.mjs'
+import { extractGeminiText, geminiEndpoint, isGemini25Flash } from './gemini-vision.mjs'
 
 // A blue square on a light background, generated for the probe.
-const testImage =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAn0lEQVR42u3cQQ0AIAwEwfOGfyn8CeGBg/6bTrIKRsDm3KeiIAAECBAgQIAAARIgQIAAAQI0HChrtw4QIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAGaCGSwJECAAAECBAgQIAECBAgQIECt+zccnITkRDBVAAAAAElFTkSuQmCC'
+const testImageData =
+  'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAn0lEQVR42u3cQQ0AIAwEwfOGfyn8CeGBg/6bTrIKRsDm3KeiIAAECBAgQIAAARIgQIAAAQI0HChrtw4QIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAGaCGSwJECAAAECBAgQIAECBAgQIECt+zccnITkRDBVAAAAAElFTkSuQmCC'
+export const testImage = 'data:image/png;base64,' + testImageData
 
 const imagePrompt = 'What color is the square? Reply in JSON as {"color":"one lowercase English word"}.'
 
@@ -32,26 +35,73 @@ function failure(status, imageProbe) {
   return 'model'
 }
 
-async function checkConnection(config, signal, send, { openai, customChat }) {
+async function readBoundedJson(body, limit = 65536) {
+  if (!body) return null
+  let size = 0
+  let tooLarge = false
+  const chunks = []
+  for await (const chunk of body) {
+    size += chunk.byteLength
+    if (size > limit) {
+      tooLarge = true
+      break
+    }
+    chunks.push(chunk)
+  }
+  if (tooLarge) {
+    await body.cancel?.()
+    return null
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString())
+  } catch {
+    return null
+  }
+}
+
+async function geminiFailure(res) {
+  if (res.status === 400 && res.body) {
+    const err = await readBoundedJson(res.body, 8192)
+    const msg = String(err?.error?.message ?? '')
+    const details = Array.isArray(err?.error?.details) ? err.error.details : []
+    if (
+      /api key not valid|invalid api key/i.test(msg) ||
+      details.some((d) => d?.reason === 'API_KEY_INVALID')
+    ) {
+      return 'key'
+    }
+    return 'visionRequest'
+  }
+  await res.body?.cancel?.()
+  return failure(res.status, true)
+}
+
+async function checkConnection(config, signal, send, { openai, gemini, customChat, localChat }) {
   const deepseek = !!config.deepseekKey
+  const isGemini = Boolean(gemini || config.geminiKey)
   const anthropic = !!config.anthropicKey
   const chatApi = !!config.chatUrl
+  const visionChat = customChat || localChat
   const { model, textOnly } = deepseek
     ? selectModel(config, 'deepseek')
-    : anthropic
-      ? selectModel(config, 'anthropic')
-      : chatApi
-        ? selectModel(config, 'chat')
-        : config
-  const chat = !openai && (deepseek || chatApi || textOnly)
+    : isGemini
+      ? selectModel(config, 'gemini')
+      : anthropic
+        ? selectModel(config, 'anthropic')
+        : chatApi
+          ? selectModel(config, 'chat')
+          : config
+  const chat = !openai && !isGemini && (deepseek || chatApi || textOnly)
   const endpoint = deepseek
     ? new URL('https://api.deepseek.com/chat/completions')
-    : anthropic
-      ? new URL(ANTHROPIC_URL)
-      : chatApi
-        ? new URL(config.chatUrl)
-        : new URL(config.responses)
-  if (chat && !deepseek && !anthropic && !chatApi) {
+    : isGemini
+      ? geminiEndpoint(model, false)
+      : anthropic
+        ? new URL(ANTHROPIC_URL)
+        : chatApi
+          ? new URL(config.chatUrl)
+          : new URL(config.responses)
+  if (chat && !deepseek && !isGemini && !anthropic && !chatApi) {
     endpoint.pathname = endpoint.pathname.replace(/responses$/, 'chat/completions')
   }
   const prompt = 'Reply with OK.'
@@ -90,7 +140,25 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
         },
       ],
     }
-  } else if (customChat) {
+  } else if (isGemini) {
+    body = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: imagePrompt },
+            { inlineData: { mimeType: 'image/png', data: testImageData } },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 2048,
+        responseMimeType: 'application/json',
+        ...(isGemini25Flash(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      },
+    }
+  } else if (visionChat) {
     const deepseekChat = isDeepSeekVisionModel(model)
     body = {
       model,
@@ -120,7 +188,9 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
     body = { model, input: prompt, max_output_tokens: 128, store: false }
   }
   const headers = { 'Content-Type': 'application/json' }
-  if (anthropic) {
+  if (isGemini) {
+    headers['x-goog-api-key'] = config.geminiKey
+  } else if (anthropic) {
     headers['x-api-key'] = config.anthropicKey
     headers['anthropic-version'] = '2023-06-01'
   } else {
@@ -137,7 +207,7 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
   if (
     !res.ok &&
     (res.status === 400 || res.status === 422) &&
-    (customChat || textOnly) &&
+    (visionChat || textOnly) &&
     (body.thinking || body.reasoning_effort)
   ) {
     await res.body?.cancel?.()
@@ -153,32 +223,13 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
     })
   }
   if (!res.ok) {
+    if (isGemini) return await geminiFailure(res)
     await res.body?.cancel()
-    return failure(res.status, openai || deepseek || customChat)
+    return failure(res.status, openai || deepseek || visionChat)
   }
   // A custom endpoint may serve a login page or an unbounded stream.
-  if (!res.body) return 'invalid'
-  let size = 0
-  let tooLarge = false
-  const chunks = []
-  for await (const chunk of res.body) {
-    size += chunk.byteLength
-    if (size > 65536) {
-      tooLarge = true
-      break
-    }
-    chunks.push(chunk)
-  }
-  if (tooLarge) {
-    await res.body.cancel?.()
-    return 'invalid'
-  }
-  let result
-  try {
-    result = JSON.parse(Buffer.concat(chunks).toString())
-  } catch {
-    return 'invalid'
-  }
+  const result = await readBoundedJson(res.body)
+  if (!result) return 'invalid'
   const nonempty = (value) => typeof value === 'string' && value.trim().length > 0
   if (openai) {
     if (result?.status !== 'completed' || !Array.isArray(result.output)) return 'invalid'
@@ -187,6 +238,15 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
       .flatMap((item) => item.content)
       .findLast((part) => part?.type === 'output_text' && nonempty(part.text))?.text
     return imageResult(text)
+  }
+  if (isGemini) {
+    let text
+    try {
+      text = extractGeminiText(result)
+    } catch {
+      return 'invalid'
+    }
+    return imageResult(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
   }
   const choice = result?.choices?.[0]
   if (deepseek) {
@@ -204,10 +264,10 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
   const completedChat =
     (choice?.finish_reason === 'stop' || choice?.finish_reason === 'end_turn' || (chatApi && !choice?.finish_reason)) &&
     nonempty(chatText)
-  if (customChat) {
-    return completedChat && !choice?.message?.refusal
-      ? imageResult(chatText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
-      : 'invalid'
+  if (visionChat) {
+    if (!completedChat || choice?.message?.refusal) return 'invalid'
+    const verdict = imageResult(chatText.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''))
+    return localChat && verdict === 'invalid' ? 'notVision' : verdict
   }
   const completed = anthropic
     ? Array.isArray(result?.content) && result.content.some((b) => b?.type === 'text' && nonempty(b.text))
@@ -225,15 +285,28 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
 }
 
 // Validate the draft without accessing a saved connection, desktop, history, or microphone.
-export async function probeConnection(input, { send = fetch, timeout } = {}) {
+export async function probeConnection(input, { send = fetch, timeout, codex } = {}) {
   const config = draftConfig(input)
+  if (input.provider === 'codex') {
+    return await probeCodex({
+      model: config.codexModel,
+      image: testImage,
+      timeout: timeout ?? 30000,
+      ...codex,
+    })
+  }
   const openai = input.provider === 'openai'
+  const gemini = input.provider === 'gemini'
+  const localChat = input.provider === 'ollama' || input.provider === 'lmstudio'
   const customChat = input.provider === 'proxy' && input.protocol === 'chat'
   const controller = new AbortController()
   const { signal } = controller
-  const timer = setTimeout(() => controller.abort(), timeout ?? (openai || customChat ? 30000 : 12000))
+  const timer = setTimeout(
+    () => controller.abort(),
+    timeout ?? (openai || gemini || customChat || localChat ? 30000 : 12000),
+  )
   try {
-    return await checkConnection(config, signal, send, { openai, customChat })
+    return await checkConnection(config, signal, send, { openai, gemini, customChat, localChat })
   } catch {
     if (signal.aborted) return 'timeout'
     return 'network'

@@ -1,9 +1,12 @@
 import { defaultVisionSlot, selectModel } from './config.mjs'
+import { resolveAskPolicy } from '../src/safety-floor.mjs'
 import { infer } from './vision.mjs'
 import { planValen } from './valen-decision.mjs'
 import { planAnthropic } from './anthropic.mjs'
+import { planGemini } from './gemini-vision.mjs'
 import { planChatVision } from './chat-vision.mjs'
 import { planDeepSeek } from './deepseek-vision.mjs'
+import { planCodex } from './codex-planner.mjs'
 import { voiceLabel } from './voice-intent.mjs'
 import { supportsFlow } from './voice-flow.mjs'
 
@@ -11,11 +14,13 @@ const planners = new Map([
   ['primary', infer],
   ['alternate', infer],
   ['deepseek', planDeepSeek],
+  ['gemini', planGemini],
   ['anthropic', planAnthropic],
   ['chat', planChatVision],
   ['valen', planValen],
+  ['codex', planCodex],
 ])
-export const AX_VISION_SLOTS = new Set(['primary', 'alternate', 'deepseek', 'anthropic', 'chat'])
+export const AX_VISION_SLOTS = new Set(['primary', 'alternate', 'deepseek', 'gemini', 'anthropic', 'chat'])
 
 export function supportsAxTree({ platform = process.platform, env = process.env } = {}) {
   return platform === 'darwin' && env?.SKYDIVE_AX_TREE !== '0'
@@ -26,7 +31,8 @@ export function supportsAxTree({ platform = process.platform, env = process.env 
 export function nativePlanner(slot, provider, screenshotSize) {
   const run = planners.get(slot)
   if (!run || !provider || provider.textOnly) throw Error('所选模型不支持原生视觉')
-  const usesCoordinates = slot === 'primary' || slot === 'alternate' || slot === 'chat' || slot === 'deepseek'
+  const usesCoordinates =
+    slot === 'primary' || slot === 'alternate' || slot === 'chat' || slot === 'deepseek' || slot === 'gemini' || slot === 'codex'
   return (task, frame, signal) => {
     const size = usesCoordinates && task.config.desktop && !task.landmarks && !task.verifyingGoal && screenshotSize?.(frame)
     return run(provider, size ? { ...task, screenshotSize: size } : task, frame, signal)
@@ -62,15 +68,28 @@ export function executionSettings(options, config, textVerifier = false, fastDec
   const dual = native && options.brain === 'dual'
   const fastDecision = dual && fastDecider && modelSlot !== 'valen' && !options.guide
   const desktop = options.desktop === true
+  const region = desktop ? (options.region ?? null) : null
+  const displayId = desktop ? (options.displayId ?? region?.displayId ?? null) : null
+  if (desktop && displayId != null && region?.displayId != null && String(displayId) !== String(region.displayId)) {
+    throw Error('所选工作区不属于当前显示器，请重新框选')
+  }
   const axEligible = supportsAxTree(runtime) && desktop && native && !dual && AX_VISION_SLOTS.has(modelSlot)
   const axTree = axEligible && options.axTree === true
+  const canSmart = desktop && vision && !options.guide
+  const canTurbo = canSmart && !dual
+  const explicitPolicy = options.askPolicy != null
+  const legacyApproval = !explicitPolicy && (options.taskReview === true || options.fastClicks === true)
+  const resolvedPolicy = resolveAskPolicy(options, { canSmart, canTurbo, defaultPolicy: 'smart' })
+  const askPolicy = legacyApproval ? null : resolvedPolicy
   const settings = {
     mode: options.mode,
     modelSlot,
     brain: dual ? 'dual' : 'single',
     fastDecision,
     desktop,
-    region: desktop ? (options.region ?? null) : null,
+    displayId,
+    region,
+    moveTakeover: desktop && options.moveTakeover === true,
     guide: !!options.guide,
     quick: options.quick !== false,
     speed: ['slow', 'normal', 'fast'].includes(options.speed) ? options.speed : native ? 'fast' : 'normal',
@@ -79,16 +98,17 @@ export function executionSettings(options, config, textVerifier = false, fastDec
       .slice(0, 1200),
     localOcr: desktop && (vision ? provider.textOnly : options.localOcr === true),
     axTree,
+    askPolicy,
     verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide),
     reviseGoal: !!(vision && !options.guide && (provider.textOnly || fastDecision)),
-    fastClicks: desktop && (!dual || fastDecision) && options.fastClicks === true,
-    taskReview: desktop && vision && !options.guide && options.taskReview === true,
-    autoOrdinary: desktop && vision && !dual && !options.guide && options.turbo !== true && options.autoOrdinary === true,
-    turbo: desktop && vision && !dual && !options.guide && options.turbo === true,
-    countdown: !dual && options.countdown !== false,
+    fastClicks: legacyApproval && desktop && (!dual || fastDecision) && options.fastClicks === true,
+    taskReview: legacyApproval && desktop && vision && !options.guide && options.taskReview === true,
+    autoOrdinary: canSmart && !dual && askPolicy === 'smart',
+    turbo: canTurbo && askPolicy === 'turbo',
+    countdown: legacyApproval && !dual && options.countdown !== false,
   }
-  settings.incremental = !axTree && vision && !settings.verifyGoal && (options.incremental ?? native) === true
-  settings.continuous = !axTree && native && options.continuous !== false && supportsFlow(settings)
+  settings.incremental = vision && !settings.verifyGoal && (options.incremental ?? native) === true
+  settings.continuous = native && options.continuous !== false && supportsFlow(settings)
   settings.prelocate =
     !axTree &&
     modelSlot === 'deepseek' &&
@@ -97,7 +117,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     !settings.guide &&
     options.prelocate === true
   if (settings.continuous || (settings.taskReview && dual && !fastDecision)) settings.fastClicks = false
-  if (settings.continuous || settings.taskReview || settings.autoOrdinary || settings.turbo) settings.countdown = false
+  if (settings.continuous || settings.taskReview || !legacyApproval) settings.countdown = false
   return settings
 }
 

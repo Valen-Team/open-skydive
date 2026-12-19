@@ -60,6 +60,34 @@ const digits = [
   [14, 17, 17, 14, 17, 17, 14],
   [14, 17, 17, 15, 1, 1, 14],
 ]
+// Live text and video can arrive out of order. Put the observation ID in the
+// JPEG itself, below the captured pixels so no controls are covered.
+export function tagLiveFrame(nativeImage, frame, id) {
+  const source = nativeImage.createFromDataURL(frame)
+  const { width, height } = source.getSize()
+  const scale = Math.min(4, Math.floor(width / (id.length * 6 + 2)))
+  if (!scale || height < 2) throw Error('共享区域太小，请重新选择')
+  const footer = 9 * scale
+  const pixels = Buffer.alloc(width * footer * 4, Buffer.from([0, 0, 0, 255]))
+  const left = Math.floor((width - (id.length * 6 - 1) * scale) / 2)
+  for (let i = 0; i < id.length; i++) {
+    for (const [row, bits] of digits[id[i]].entries()) {
+      for (let col = 0; col < 5; col++) {
+        if (!(bits & (16 >> col))) continue
+        for (let y = 0; y < scale; y++) {
+          const offset = (((row + 1) * scale + y) * width + left + (i * 6 + col) * scale) * 4
+          pixels.fill(255, offset, offset + scale * 4)
+        }
+      }
+    }
+  }
+  const image = nativeImage.createFromBitmap(Buffer.concat([source.toBitmap({ scaleFactor: 1 }), pixels]), {
+    width, height: height + footer,
+  })
+  // toPoint maps 0..1000 to the first and last pixel centers.
+  return { image: 'data:image/jpeg;base64,' + image.toJPEG(86).toString('base64'), scaleY: (height + footer - 1) / (height - 1) }
+}
+
 export function numberRegions(pixels, width, height, outline = false) {
   const boxes = regions(pixels, width, height)
   if (boxes.length < 2 || boxes.length > 80) return []

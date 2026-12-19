@@ -380,8 +380,8 @@ test('configureExecution validates decider guards against active config rather t
     { platform: 'darwin', env: {} },
   )
   assert.equal(axEnabled.axTree, true)
-  assert.equal(axEnabled.incremental, false)
-  assert.equal(axEnabled.continuous, false)
+  assert.equal(axEnabled.incremental, true)
+  assert.equal(axEnabled.continuous, true)
   assert.equal(axEnabled.prelocate, false)
 
   const axBlocked = configureExecution(

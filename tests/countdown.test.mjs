@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ocrTarget } from '../src/actions.mjs'
+import { observedLabel, ocrTarget } from '../src/actions.mjs'
 import { canCountdown, Session } from '../src/session.mjs'
 
 test('canCountdown permits only unflagged ordinary single clicks on desktop', () => {
@@ -102,6 +102,48 @@ test('high-risk Valen clicks and typing NEVER start a countdown', async () => {
 
   const run = session.submit('Click Delete')
   await new Promise((r) => setTimeout(r, 65))
+  assert.equal(reviewStates.length, 1)
+  assert.equal(reviewStates[0].countdownMs, 0)
+  assert.equal(performed.length, 0)
+  session.stop()
+  await run
+})
+
+test('askPolicy always, smart, and turbo disable countdown and safety-floor clicks never start a countdown', async () => {
+  for (const askPolicy of ['always', 'smart', 'turbo']) {
+    assert.equal(canCountdown({ name: 'click', x: 100, y: 100 }, { desktop: true, countdown: true, askPolicy }), false)
+  }
+  assert.equal(
+    canCountdown({ name: 'click', x: 100, y: 100, [observedLabel]: 'Delete' }, { desktop: true, countdown: true }),
+    false,
+  )
+  assert.equal(
+    canCountdown({ name: 'click', x: 100, y: 100, [observedLabel]: 'Send' }, { desktop: true, countdown: true }),
+    false,
+  )
+
+  const performed = []
+  const reviewStates = []
+  const session = new Session(
+    {
+      focusToken: () => 'browser',
+      focusName: () => 'Firefox',
+      async plan(task) {
+        task.observe({ hash: 'f1' })
+        return [{ name: 'click', x: 300, y: 400, [observedLabel]: 'Bookmarks' }]
+      },
+      async perform(a) {
+        performed.push(a)
+      },
+    },
+    (s) => {
+      if (s.phase === 'review') reviewStates.push(s)
+    },
+    { countdownMs: 25 },
+  )
+  session.config = { ...session.config, desktop: true, mode: 'vision', askPolicy: 'always', countdown: true }
+  const run = session.submit('Open Bookmarks')
+  await new Promise((r) => setTimeout(r, 60))
   assert.equal(reviewStates.length, 1)
   assert.equal(reviewStates[0].countdownMs, 0)
   assert.equal(performed.length, 0)

@@ -229,7 +229,7 @@ export class VoiceFlow {
   // One read-only request per step. Never queue inputs or inherit the
   // previous step's evidence, even when two labels are identical.
   previewClause(text) {
-    if (!this.prepare || this.issued || this.planning) return
+    if (this.config.axTree || !this.prepare || this.issued || this.planning) return
     const index = this.index
     if (index && (!this.observation || this.observation.signal.aborted)) return this.discardLookup()
     if (typeof text !== 'string' || text.length > 480 || vetoSpeech(text) || this.hold)

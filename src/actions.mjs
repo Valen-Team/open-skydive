@@ -1,3 +1,5 @@
+import { assessSafetyFloor, hasMultilineText, isDangerousKey, isSubmitKey } from './safety-floor.mjs'
+
 // The planner speaks in thousandths of the visible viewport, including both edges.
 export const keys = new Set([
   'enter',
@@ -39,8 +41,9 @@ export const keys = new Set([
 export const ocrTarget = Symbol('OCR target')
 export const observedLabel = Symbol('observed label')
 export const axTarget = Symbol('AX target')
-// Only the local decision provider binding can grant this to a proposal.
+// Only the local decision provider binding can grant these to a proposal.
 export const lowRiskClick = Symbol('Low-risk click')
+export const actionRisk = Symbol('Action risk')
 
 // Opaque AX references live in a module-private WeakMap so external JSON or
 // forged objects can never claim a trusted local binding, and non-enumerable
@@ -104,6 +107,17 @@ export function pointInRawRect(pt, rect) {
   )
 }
 
+export function rectIntersectsRawRect(a, b) {
+  return (
+    validRawRect(a) &&
+    validRawRect(b) &&
+    a.x < b.x + b.width &&
+    a.x + a.width > b.x &&
+    a.y < b.y + b.height &&
+    a.y + a.height > b.y
+  )
+}
+
 function attachAxRef(targetAction, ref) {
   if (!ref || !axRefs.has(ref)) throw Error('动作目标绑定无效')
   Object.defineProperty(targetAction, axTarget, { value: ref, enumerable: false })
@@ -162,8 +176,11 @@ export function createAxContext(observation) {
   const observationId = observation.observationId
   const scope = structuredClone(observation.scope ?? {})
   const protectedRects = Array.isArray(observation.protectedRects)
-    ? observation.protectedRects.filter((p) => validRawRect(p?.rawRect)).map((p) => ({ rawRect: { ...p.rawRect } }))
+    ? observation.protectedRects
+        .filter((p) => validRawRect(p?.rawRect))
+        .map((p) => ({ rawRect: { ...p.rawRect }, ...(p.focused === true ? { focused: true } : {}) }))
     : []
+  const sensitiveFocused = observation.sensitiveFocused === true || protectedRects.some((p) => p.focused === true)
 
   const counts = new Map()
   for (const c of observation.candidates) {
@@ -209,6 +226,7 @@ export function createAxContext(observation) {
     windowId: observation.windowId,
     scope,
     protectedRects,
+    sensitiveFocused,
     get active() {
       return active
     },
@@ -259,6 +277,17 @@ export function createAxContext(observation) {
     },
     hitsProtected(point) {
       return Boolean(point && protectedRects.some((p) => pointInRawRect(point, p.rawRect)))
+    },
+    hitsProtectedDrag(start, end) {
+      if (!start || !end) return false
+      if (protectedRects.some((p) => pointInRawRect(start, p.rawRect) || pointInRawRect(end, p.rawRect))) return true
+      const box = {
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        width: Math.max(1, Math.abs(end.x - start.x)),
+        height: Math.max(1, Math.abs(end.y - start.y)),
+      }
+      return protectedRects.some((p) => rectIntersectsRawRect(box, p.rawRect))
     },
     promptControls() {
       if (!active || consumed || !promptList.length) return null
@@ -498,6 +527,10 @@ export function describe(a) {
 export function needsReview(a, config) {
   if (!config.desktop || visibleOnly.has(a.name)) return false
   if (a.review || a.messageReview || isAxClick(a)) return true
+  if (assessSafetyFloor(a, { observedLabel: a[observedLabel], ocrTarget: a[ocrTarget] }).blocked) return true
+  if (config.askPolicy === 'always') {
+    return ['click', 'doubleClick', 'rightClick', 'drag', 'type', 'key'].includes(a.name)
+  }
   // The fast-click setting never authorizes keyboard input, message sends, or AX clicks.
   return (
     ['key', 'type', 'drag', 'rightClick', 'doubleClick'].includes(a.name) ||
@@ -515,20 +548,28 @@ const safeAutoKeys = new Set([...navigationKeys, 'escape', 'primary+c', 'primary
 export function canShareTaskApproval(a) {
   // A foreground token cannot prove which window or button is under a click.
   if (a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
+  if (a.name === 'type' && hasMultilineText(a.text)) return false
   return a.name === 'type' || (a.name === 'key' && navigationKeys.has(a.key))
 }
 
 export function canAutoRunOrdinary(a) {
   if (!a || a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
+  if (a.name === 'type' && hasMultilineText(a.text)) return false
+  if (a.name === 'key' && isDangerousKey(a.key)) return false
+  if (assessSafetyFloor(a, { observedLabel: a[observedLabel], ocrTarget: a[ocrTarget] }).blocked) return false
   if (ordinaryActions.has(a.name) || a.name === 'type') return true
   return a.name === 'key' && safeAutoKeys.has(a.key)
 }
 
 export function canAutoRunTurbo(a) {
-  if (!a || a.review || a[ocrTarget] || isAxClick(a)) return false
+  // Sending messages (messageReview), flagged actions, multiline text, dangerous shortcuts,
+  // and safety-floor targets always require explicit confirmation even in Turbo.
+  if (!a || a.review || a.messageReview || a[ocrTarget] || isAxClick(a)) return false
+  if (a.name === 'type' && hasMultilineText(a.text)) return false
+  if (a.name === 'key' && isDangerousKey(a.key)) return false
+  if (assessSafetyFloor(a, { observedLabel: a[observedLabel], ocrTarget: a[ocrTarget] }).blocked) return false
   if (canAutoRunOrdinary(a)) return true
-  if (a.name === 'drag' || a.name === 'key') return true
-  return a.name === 'click' && !!a.messageReview
+  return a.name === 'drag' || (a.name === 'key' && !isSubmitKey(a.key))
 }
 
 export function delay(ms, signal) {

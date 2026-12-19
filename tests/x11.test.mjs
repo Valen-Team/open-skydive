@@ -51,3 +51,47 @@ test('openX11 rejects missing DISPLAY and Wayland sessions before loading koffi'
     else process.env.XDG_SESSION_TYPE = sessionType
   }
 })
+
+test('openX11 uses screen DIP/physical mapping for negative-origin and mixed-DPI multi-monitor setups', () => {
+  const moves = []
+  let phys = { x: 2420, y: 300 } // primary starts at physical x=1920, left monitor at physical [0..1920)
+  const api = {
+    scanCode: (name) => (name === 'escape' ? 9 : 0),
+    foreground: () => 42,
+    activate() {},
+    pointer: () => ({ x: phys.x, y: phys.y, buttons: 0 }),
+    keymap: () => Buffer.alloc(32),
+    move(x, y) {
+      phys = { x, y }
+      moves.push([x, y])
+    },
+    button() {},
+    key() {},
+    flush() {},
+    close() {},
+  }
+  // Left monitor: DIP [-1920..0) @ 1x -> physical [0..1920); Primary: DIP [0..1440) @ 2x -> physical [1920..4800)
+  const screen = {
+    dipToScreenPoint({ x, y }) {
+      return x < 0 ? { x: x + 1920, y } : { x: 1920 + x * 2, y: y * 2 }
+    },
+    screenToDipPoint({ x, y }) {
+      return x < 1920 ? { x: x - 1920, y } : { x: Math.round((x - 1920) / 2), y: Math.round(y / 2) }
+    },
+  }
+  const driver = openX11(
+    { clipboard: {}, screen },
+    { id: 2, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    api,
+  )
+  assert.deepEqual(driver.sample(), { x: 250, y: 150, esc: false, typing: false, buttons: 0 })
+  // Move to negative-origin secondary monitor (-1000, 400) -> X11 physical (920, 400)
+  driver.move({ x: -1000, y: 400 })
+  assert.deepEqual(moves.at(-1), [920, 400])
+  assert.deepEqual(driver.sample(), { x: -1000, y: 400, esc: false, typing: false, buttons: 0 })
+  // Return to primary monitor (250, 150) @ 2x -> X11 physical (2420, 300)
+  driver.move({ x: 250, y: 150 })
+  assert.deepEqual(moves.at(-1), [2420, 300])
+  assert.deepEqual(driver.sample(), { x: 250, y: 150, esc: false, typing: false, buttons: 0 })
+  driver.close()
+})

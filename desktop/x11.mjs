@@ -121,12 +121,31 @@ function keyDown(bits, code) {
   return Boolean(code && bits[code >> 3] & (1 << (code & 7)))
 }
 
-// All X coordinates here are physical pixels. The driver converts Electron DIPs
-// at the boundary. This backend intentionally supports one X screen only.
-export function openX11({ clipboard }, display, api = x11Api()) {
+// All X coordinates here are physical pixels on the X11 root window.
+// Convert Electron DIPs via screen.dipToScreenPoint / screenToDipPoint when
+// available so negative-origin and mixed-DPI multi-monitor layouts map cleanly.
+export function openX11({ clipboard, screen }, display, api = x11Api()) {
   let closed = false
   let held = null
-  const scale = display.scaleFactor
+  const scale = Number.isFinite(display?.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1
+  const hasScreenMap =
+    typeof screen?.dipToScreenPoint === 'function' && typeof screen?.screenToDipPoint === 'function'
+  const toPhysical = (pos) => {
+    if (hasScreenMap) {
+      const mapped = screen.dipToScreenPoint({ x: Math.round(pos.x), y: Math.round(pos.y) })
+      if (!mapped || !Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) throw Error(inputError)
+      return { x: Math.round(mapped.x), y: Math.round(mapped.y) }
+    }
+    return { x: Math.round(pos.x * scale), y: Math.round(pos.y * scale) }
+  }
+  const toDip = (pos) => {
+    if (hasScreenMap) {
+      const mapped = screen.screenToDipPoint({ x: pos.x, y: pos.y })
+      if (!mapped || !Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) throw Error(inputError)
+      return { x: Math.round(mapped.x), y: Math.round(mapped.y) }
+    }
+    return { x: Math.round(pos.x / scale), y: Math.round(pos.y / scale) }
+  }
   const escape = api.scanCode('escape')
   const modifiers = modifierNames.map((name) => api.scanCode(name)).filter(Boolean)
 
@@ -185,9 +204,10 @@ export function openX11({ clipboard }, display, api = x11Api()) {
       // Never return, retain or log typed keys. Only active input and Esc matter.
       const bits = api.keymap()
       const esc = keyDown(bits, escape)
+      const dip = toDip({ x, y })
       return {
-        x: Math.round(x / scale),
-        y: Math.round(y / scale),
+        x: dip.x,
+        y: dip.y,
         esc,
         typing: bits.some((v) => v !== 0),
         buttons,
@@ -195,7 +215,8 @@ export function openX11({ clipboard }, display, api = x11Api()) {
     },
     move(pos) {
       available()
-      api.move(Math.round(pos.x * scale), Math.round(pos.y * scale))
+      const phys = toPhysical(pos)
+      api.move(phys.x, phys.y)
     },
     button,
     wheel(dy, dx = 0) {

@@ -28,6 +28,44 @@ export function shortcutCandidates(platform = process.platform) {
   }
 }
 
-export function shouldMinimizeOnClose(platform, shortcut, voiceShortcut) {
+export function registerShortcuts(globalShortcut, platform = process.platform, handlers = {}) {
+  const candidates = shortcutCandidates(platform)
+  const result = {
+    toggle: '',
+    voice: '',
+    conflicts: { toggle: false, voice: false },
+    attempted: { toggle: [...candidates.toggle], voice: [...candidates.voice] },
+  }
+  const tryRegister = (key, handler) => {
+    if (typeof globalShortcut?.register !== 'function' || typeof handler !== 'function') return false
+    try {
+      return globalShortcut.register(key, handler) === true
+    } catch {
+      return false
+    }
+  }
+  if (handlers.toggle) {
+    for (const key of candidates.toggle) {
+      if (tryRegister(key, handlers.toggle)) {
+        result.toggle = key
+        break
+      }
+    }
+    result.conflicts.toggle = !result.toggle
+  }
+  if (handlers.voice) {
+    for (const key of candidates.voice) {
+      if (tryRegister(key, handlers.voice)) {
+        result.voice = key
+        break
+      }
+    }
+    result.conflicts.voice = !result.voice
+  }
+  return result
+}
+
+export function shouldMinimizeOnClose(platform, shortcut, voiceShortcut, trayEnabled = false) {
+  if (trayEnabled) return false
   return platform !== 'darwin' && !shortcut && !voiceShortcut
 }

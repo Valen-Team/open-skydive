@@ -1,7 +1,10 @@
-const zh = location.search === '?lang=zh'
+const params = new URLSearchParams(location.search)
+const zh = params.get('lang') === 'zh'
+const displayLabel = params.get('display') || ''
+const prefix = displayLabel ? displayLabel + ' · ' : ''
 const hint = document.querySelector('p')
 const box = document.getElementById('box')
-hint.textContent = zh ? '拖动框选工作区 · 按 Esc 取消' : 'Drag to choose a workspace · Esc cancels'
+hint.textContent = prefix + (zh ? '拖动框选工作区 · 按 Esc 取消' : 'Drag to choose a workspace · Esc cancels')
 let start
 function point(e) {
   return {

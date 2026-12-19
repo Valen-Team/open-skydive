@@ -274,3 +274,108 @@ for (const mode of ['match', 'swap-id', 'swap-frame', 'degrade-coords', 'bad-tai
     assert.equal(session.state.phase, mode === 'match' ? 'done' : 'error')
   })
 }
+
+for (const mode of ['match', 'swap-id', 'swap-frame', 'degrade-coords', 'truncated']) {
+  test('smart streamed low-risk AX click waits for clean stream closure, validates ID/frame, clears preview and rechecks before dispatch: ' + mode, bounded, async () => {
+    const streams = []
+    const events = []
+    const performed = []
+    const makeObs = (id) => ({
+      observationId: id,
+      windowId: 'pid:10:win:1',
+      scope: { area: { x: 0, y: 0, width: 1000, height: 1000 } },
+      candidates: [
+        { id: 'c1', role: 'button', name: 'Bookmarks', context: 'Toolbar', x: 362, y: 167, width: 60, height: 30 },
+        { id: 'c2', role: 'button', name: 'Delete', context: 'Toolbar', x: 362, y: 167, width: 60, height: 30 },
+      ],
+      bindings: {
+        c1: { id: 'c1', windowId: 'pid:10:win:1', role: 'button', name: 'Bookmarks', context: 'Toolbar', rawRect: { x: 332, y: 152, width: 60, height: 30 } },
+        c2: { id: 'c2', windowId: 'pid:10:win:1', role: 'button', name: 'Delete', context: 'Toolbar', rawRect: { x: 332, y: 152, width: 60, height: 30 } },
+      },
+      protectedRects: [],
+    })
+    const session = new Session(
+      {
+        focusToken: () => 'winA',
+        focusName: () => 'Firefox',
+        plan(task, signal) {
+          task.observe({ hash: 'h-' + task.rounds })
+          task.recordEvidence({ frame: task.rounds })
+          if (task.history.length) return [done]
+          const ctx = task.recordObservation(makeObs('obs-' + task.rounds))
+          const tail = Promise.withResolvers()
+          const stream = { tail, ctx }
+          streams.push(stream)
+          return task.streamActions((notify, generation) => {
+            Object.assign(stream, { notify, generation })
+            return tail.promise
+          }, signal)
+        },
+        clearPreview() {
+          events.push('clearPreview')
+        },
+        recheck() {
+          events.push('recheck')
+        },
+        hitTest() {
+          events.push('hitTest')
+          return { ok: true, matched: true }
+        },
+        async perform(a, _cfg, sig, _af, _bp, verifyAx) {
+          if (verifyAx?.hitTest) {
+            const hit = await verifyAx.hitTest({ point: { x: 362, y: 167 } }, sig)
+            assert.equal(hit.matched, true)
+          }
+          events.push('perform')
+          performed.push(a)
+        },
+      },
+      (state) => {
+        if (state.phase === 'review') events.push('review')
+      },
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      brain: 'single',
+      desktop: true,
+      axTree: true,
+      incremental: true,
+      continuous: true,
+      askPolicy: 'smart',
+      speed: 'fast',
+      quick: false,
+      countdown: false,
+    }
+    const run = session.submit('Open Bookmarks')
+    await flush()
+    const firstStream = streams[0]
+    firstStream.notify(modelAction({ name: 'click', target: 'c1' }, null, firstStream.ctx), 0)
+    await flush()
+    // Must NEVER dispatch or recheck before the stream closes!
+    assert.deepEqual(performed, [])
+    assert.equal(events.includes('perform'), false)
+
+    if (mode === 'match') {
+      firstStream.tail.resolve([modelAction({ name: 'click', target: 'c1' }, null, firstStream.ctx)])
+    } else if (mode === 'swap-id') {
+      firstStream.tail.resolve([modelAction({ name: 'click', target: 'c2' }, null, firstStream.ctx)])
+    } else if (mode === 'swap-frame') {
+      const otherCtx = createAxContext(makeObs('obs-other'))
+      firstStream.tail.resolve([modelAction({ name: 'click', target: 'c1' }, null, otherCtx)])
+    } else if (mode === 'degrade-coords') {
+      firstStream.tail.resolve([{ name: 'click', x: 362, y: 167 }])
+    } else if (mode === 'truncated') {
+      firstStream.tail.reject(Error('模型流式响应无效'))
+    }
+    await run
+    assert.equal(performed.length, mode === 'match' ? 1 : 0)
+    assert.equal(session.state.phase, mode === 'match' ? 'done' : 'error')
+    assert.equal(events.includes('review'), false)
+    if (mode === 'match') {
+      assert.ok(events.indexOf('clearPreview') < events.indexOf('recheck'))
+      assert.ok(events.indexOf('recheck') < events.indexOf('hitTest'))
+      assert.ok(events.indexOf('hitTest') < events.indexOf('perform'))
+    }
+  })
+}

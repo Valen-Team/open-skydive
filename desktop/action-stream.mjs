@@ -215,10 +215,97 @@ function anthropic(plan) {
   }
 }
 
+const GEMINI_SAFETY_REASONS = new Set([
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+])
+
+function geminiUsage(meta) {
+  if (!meta || typeof meta !== 'object') return undefined
+  const input = meta.promptTokenCount
+  if (!Number.isSafeInteger(input) || input < 0) return undefined
+  const hasCandidates = meta.candidatesTokenCount != null
+  const hasThoughts = meta.thoughtsTokenCount != null
+  if (!hasCandidates && !hasThoughts) return undefined
+  const candidates = hasCandidates ? meta.candidatesTokenCount : 0
+  const thoughts = hasThoughts ? meta.thoughtsTokenCount : 0
+  if (
+    !Number.isSafeInteger(candidates) ||
+    candidates < 0 ||
+    !Number.isSafeInteger(thoughts) ||
+    thoughts < 0
+  ) {
+    return undefined
+  }
+  const output = candidates + thoughts
+  if (!Number.isSafeInteger(output) || !Number.isSafeInteger(input + output)) return undefined
+  return { input_tokens: input, output_tokens: output }
+}
+
+function gemini(plan) {
+  let responseId,
+    usage,
+    finished = false
+  return (event) => {
+    if (!event || typeof event !== 'object' || event.error) invalid()
+    if (event.promptFeedback?.blockReason) {
+      throw new StreamError('Gemini 响应被安全策略拦截，已停止')
+    }
+    if (event.responseId != null) {
+      responseId ??= event.responseId
+      if (event.responseId !== responseId) invalid()
+    }
+    const nextUsage = geminiUsage(event.usageMetadata)
+    if (nextUsage) usage = nextUsage
+    if (finished) invalid()
+    if (!Array.isArray(event.candidates) || event.candidates.length !== 1) invalid()
+    const candidate = event.candidates[0]
+    if (!candidate || typeof candidate !== 'object') invalid()
+    if (candidate.index != null && candidate.index !== 0) invalid()
+    // A rejected event may still contain a complete action. Never preview it.
+    const reason = candidate.finishReason
+    const pending = !reason || reason === 'FINISH_REASON_UNSPECIFIED'
+    if (GEMINI_SAFETY_REASONS.has(reason)) {
+      throw new StreamError('Gemini 响应被安全策略拦截，已停止')
+    }
+    if (!pending && reason !== 'STOP') invalid({ truncated: reason === 'MAX_TOKENS' })
+    const parts = candidate.content?.parts
+    if (parts != null) {
+      if (!Array.isArray(parts)) invalid()
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') invalid()
+        if (part.functionCall || part.executableCode || part.codeExecutionResult) invalid()
+        if (part.thought === true) continue
+        if (part.text != null) {
+          if (typeof part.text !== 'string') invalid()
+          if (part.text) plan.append(part.text)
+        }
+      }
+    }
+    if (pending) return
+    finished = true
+    const text = plan.complete()
+    return {
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] } }],
+      usage,
+    }
+  }
+}
+
 function completion(signal, notify, { protocol, resolveTag, controls, ax }) {
   const plan = resolveTag ? singleTag(signal, notify, resolveTag) : candidates(signal, notify, controls, ax)
   const handle =
-    protocol === 'responses' ? responses(plan) : protocol === 'anthropic' ? anthropic(plan) : null
+    protocol === 'responses'
+      ? responses(plan)
+      : protocol === 'anthropic'
+        ? anthropic(plan)
+        : protocol === 'gemini'
+          ? gemini(plan)
+          : null
   const delivered = new Map()
   let previous, streamId, finish, usage
   return (payload, id) => {
@@ -455,7 +542,7 @@ export async function requestPlan(
         ? await readCompletion(res, signal, notify, { protocol, resolveTag, controls: task.controls, ax: axContext })
         : await res.json()
       signal.throwIfAborted()
-      finish(data?.usage)
+      finish(data?.usage ?? geminiUsage(data?.usageMetadata))
       return { res, data, axContext }
     } catch (error) {
       finish()

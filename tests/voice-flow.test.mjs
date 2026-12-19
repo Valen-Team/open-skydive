@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createAxContext, isAxClick, modelAction, resolveAxBinding } from '../src/actions.mjs'
 import { SpeechTurns } from '../desktop/duplex.mjs'
 import {
   awaitingReplacement,
@@ -32,6 +33,40 @@ function setup(t, config = deepseek) {
     })
   return { flow: createFlow(), createFlow, log, tick: (ms = 140) => t.mock.timers.tick(ms) }
 }
+
+test('continuous AX speech skips speculative landmarks and keeps each reviewed click bound to its frame', async (t) => {
+  const { flow, log, tick } = setup(t, { ...deepseek, desktop: true, axTree: true, continuous: true })
+  const lookups = []
+  flow.prepare = unit => lookups.push(unit)
+  flow.update(two)
+  tick()
+  assert.deepEqual(log.starts, ['Click Sunset'])
+  const input = signal()
+  let previous
+  for (const name of ['Sunset', 'Forest']) {
+    await flow.wait(input)
+    const ctx = createAxContext({
+      observationId: 'frame-' + flow.index,
+      windowId: 'window',
+      candidates: [{ id: 'c1', name, role: 'button', x: 200, y: 300, width: 80, height: 30 }],
+      bindings: { c1: { id: 'c1', windowId: 'window', name, rawRect: { x: 160, y: 285, width: 80, height: 30 } } },
+    })
+    if (previous) assert.equal(resolveAxBinding(previous, ctx), null)
+    const click = modelAction({ name: 'click', target: 'c1' }, null, ctx)
+    const [issued] = await flow.issueWhenReady(flow.units[flow.index], [click], input)
+    assert.ok(isAxClick(issued))
+    assert.equal(issued.review, 'Voice · ' + name)
+    assert.equal(resolveAxBinding(issued, ctx).binding.name, name)
+    previous = issued
+    flow.acknowledge(issued)
+    if (!flow.ended) {
+      flow.observed(50, input)
+      flow.finish(two)
+    }
+  }
+  assert.deepEqual(lookups, [])
+  assert.equal(flow.index, 2)
+})
 
 test('both native brain modes support incremental speech at fast speed', () => {
   for (const config of [deepseek, dual]) {

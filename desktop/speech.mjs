@@ -200,4 +200,19 @@ export class Speech {
       }
     }
   }
+
+  drain() {
+    const { recognizer: decoder, stream } = this
+    if (!stream) return
+    stream.acceptWaveform({ sampleRate: rate, samples: padding })
+    while (decoder.isReady(stream)) {
+      decoder.decode(stream)
+      const { text } = decoder.getResult(stream)
+      const clean = text.trim()
+      if (clean) this.last = clean
+    }
+    const finalText = this.last
+    this.reset()
+    if (finalText) this.onText(finalText, true)
+  }
 }

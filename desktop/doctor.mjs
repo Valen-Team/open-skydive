@@ -3,6 +3,8 @@ import { promisify } from 'node:util'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { tesseractEnv } from './ocr.mjs'
 import { modelFiles } from './speech.mjs'
+import { isWaylandPortalDisabled, isWaylandSession, waylandPortalHelperPath, waylandProbeEnv } from './wayland.mjs'
+import { pickOfflineVoice, probeLocalTts } from './tts.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -104,9 +106,10 @@ function checkPlatformPermissions(platform, env, systemPreferences, arch) {
     ]
   }
   if (platform === 'linux') {
+    const waylandSession = isWaylandSession(env)
     const xwayland = Boolean(env.DISPLAY) && env.XDG_SESSION_TYPE === 'wayland'
-    const wayland = Boolean(env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland') && !env.DISPLAY
-    const ok = Boolean(env.DISPLAY) && !xwayland
+    const ok = Boolean(env.DISPLAY) && !waylandSession
+    const portalDisabled = isWaylandPortalDisabled(env)
     return [
       {
         id: 'display',
@@ -115,11 +118,17 @@ function checkPlatformPermissions(platform, env, systemPreferences, arch) {
         detail: ok
           ? `X11 (${env.DISPLAY})`
           : xwayland
-            ? `Wayland session (XDG_SESSION_TYPE=wayland, DISPLAY=${env.DISPLAY})`
-            : wayland
-              ? 'Wayland only (no X11 DISPLAY)'
+            ? `Wayland session (XDG_SESSION_TYPE=wayland, DISPLAY=${env.DISPLAY}; XWayland fallback disabled)`
+            : waylandSession
+              ? `Wayland session (${env.WAYLAND_DISPLAY || 'wayland'}; Portal backend)`
               : 'no DISPLAY set',
-        fix: ok ? '' : 'Desktop control requires an X11 session; practice canvas works on Wayland.',
+        fix: ok
+          ? ''
+          : waylandSession
+            ? portalDisabled
+              ? 'Wayland Portal is disabled by SKYDIVE_WAYLAND_PORTAL=0. Unset it to use Portal, or switch to an X11 session; practice canvas works without it.'
+              : 'Wayland uses XDG Desktop Portal without XWayland fallback; pointer borrow-return and keyboard injection remain restricted unless verified. Switch to X11 for full desktop control.'
+            : 'Desktop control requires an X11 session or a Wayland session with XDG Desktop Portal; practice canvas works without it.',
       },
     ]
   }
@@ -151,10 +160,12 @@ function checkPlatformPermissions(platform, env, systemPreferences, arch) {
 function checkModels(config) {
   const ready = []
   if (config?.deepseekKey) ready.push('DeepSeek Vision')
+  if (config?.geminiKey) ready.push(`Gemini (${config.geminiModel || 'gemini-2.5-flash'})`)
   if (config?.anthropicKey) ready.push(`Anthropic (${config.anthropicModel || 'claude-sonnet-4-5'})`)
   if (config?.chatUrl && (config.chatKey || isLoopbackUrl(config.chatUrl) || isPrivateNetworkUrl(config.chatUrl)))
     ready.push(`Chat (${config.chatModel || 'local'} @ ${config.chatUrl.origin})`)
   if (config?.token) ready.push(`Responses (${config.model})`)
+  if (config?.codexEnabled) ready.push(`Codex (${config.codexModel || 'default'})`)
   if (config?.valenUrl) ready.push(`Valen (${config.valenModel || 'valen-2b'})`)
   return {
     id: 'models',
@@ -162,6 +173,97 @@ function checkModels(config) {
     status: ready.length ? 'ok' : 'warn',
     detail: ready.length ? ready.join(', ') : 'local commands only',
     fix: ready.length ? '' : 'Use built-in Valen-Decision or connect a provider in Settings.',
+  }
+}
+
+async function checkWaylandPortal(exec, env) {
+  if (isWaylandPortalDisabled(env)) {
+    return {
+      id: 'waylandPortal',
+      label: 'Wayland Portal & PipeWire',
+      status: 'warn',
+      detail: 'disabled by SKYDIVE_WAYLAND_PORTAL=0',
+      fix: 'Unset SKYDIVE_WAYLAND_PORTAL to enable Wayland Portal authorization, or switch to an X11 session.',
+    }
+  }
+  const installHint =
+    'Install python3, python3-gi (PyGObject), xdg-desktop-portal (plus GNOME/KDE backend), gir1.2-gstreamer-1.0, and gstreamer1.0-pipewire (e.g. Debian/Ubuntu: sudo apt install xdg-desktop-portal python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire), or switch to an X11 session.'
+  try {
+    const { stdout } = await exec('python3', ['-B', waylandPortalHelperPath(), '--probe'], {
+      timeout: 3000,
+      windowsHide: true,
+      env: waylandProbeEnv(env),
+    })
+    const probe = JSON.parse(String(stdout).trim())
+    if (probe?.ok) {
+      return {
+        id: 'waylandPortal',
+        label: 'Wayland Portal & PipeWire',
+        status: 'ok',
+        detail: `RemoteDesktop v${probe.remoteDesktopVersion || 1} + ScreenCast v${probe.screenCastVersion || 1} + PipeWire capture ready`,
+        fix: '',
+      }
+    }
+    const missing = Array.isArray(probe?.missing) && probe.missing.length ? probe.missing.join(', ') : 'portal components'
+    return {
+      id: 'waylandPortal',
+      label: 'Wayland Portal & PipeWire',
+      status: 'warn',
+      detail: `missing: ${missing}`,
+      fix: installHint,
+    }
+  } catch {
+    return {
+      id: 'waylandPortal',
+      label: 'Wayland Portal & PipeWire',
+      status: 'warn',
+      detail: 'python3 / Wayland Portal probe unavailable',
+      fix: installHint,
+    }
+  }
+}
+
+async function checkLocalTts(checkTts, platform, env) {
+  let info
+  try {
+    info = await checkTts({ platform, env })
+  } catch {
+    info = { available: false, reason: 'missing_engine', voices: [] }
+  }
+  if (info?.available) {
+    const names = []
+    for (const lang of ['zh', 'en']) {
+      const voice = pickOfflineVoice(info.voices, lang, platform)
+      if (voice?.name && !names.includes(voice.name)) names.push(voice.name)
+    }
+    const engineLabel =
+      info.engine === 'say'
+        ? 'macOS say'
+        : info.engine === 'sapi'
+          ? 'Windows System.Speech'
+          : info.engine || 'offline engine'
+    return {
+      id: 'tts',
+      label: 'Offline Speech Output (TTS)',
+      status: 'ok',
+      detail: names.length ? `${engineLabel} (${names.join(', ')})` : `${engineLabel} ready`,
+      fix: '',
+    }
+  }
+  const fix =
+    platform === 'darwin'
+      ? 'Optional: install a local voice in System Settings → Accessibility → Spoken Content; screen text works without TTS.'
+      : platform === 'win32'
+        ? 'Optional: install an offline Windows speech voice; screen text works without TTS.'
+        : platform === 'linux'
+          ? 'Optional: install espeak-ng or espeak for offline speech output. Screen text works without TTS.'
+          : 'Optional: screen text works without offline speech output.'
+  return {
+    id: 'tts',
+    label: 'Offline Speech Output (TTS)',
+    status: 'warn',
+    detail: info?.reason === 'no_voices' ? 'no local voices found (optional)' : 'not available (optional)',
+    fix,
   }
 }
 
@@ -174,11 +276,14 @@ export async function runDoctor({
   config = null,
   exec = execFileAsync,
   checkVoice = modelFiles,
+  checkTts = probeLocalTts,
 } = {}) {
   const voiceReady = Boolean(checkVoice(config?.voicePath || env.SKYDIVE_ASR_DIR))
+  const waylandChecks = platform === 'linux' && isWaylandSession(env) ? [await checkWaylandPortal(exec, env)] : []
   const checks = [
     checkNode(nodeVersion),
     ...checkPlatformPermissions(platform, env, systemPreferences, arch),
+    ...waylandChecks,
     await checkTesseract(exec, env, platform),
     {
       id: 'speech',
@@ -187,6 +292,7 @@ export async function runDoctor({
       detail: voiceReady ? 'Sherpa-ONNX (Mandarin & English) ready' : 'not installed (optional)',
       fix: voiceReady ? '' : 'Run `npm run voice:install` or click Settings → Download speech pack.',
     },
+    await checkLocalTts(checkTts, platform, env),
     checkModels(config),
   ]
   const ok = checks.every((c) => c.status !== 'missing')

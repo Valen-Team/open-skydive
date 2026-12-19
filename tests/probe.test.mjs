@@ -199,8 +199,111 @@ test('DeepSeek probes the fixed visual model with a built-in image and never sen
   assert.equal(await probeConnection(input, { send }), 'vision')
   assert.equal(await probeConnection(input, { send: async () => Response.json(chat) }), 'invalid')
   assert.equal(await probeConnection(input, { send: async () => new Response(null, { status: 401 }) }), 'key')
-  await assert.rejects(probeConnection({ ...draft, provider: 'gemini' }, { send }), /provider/)
+  await assert.rejects(probeConnection({ ...draft, provider: 'unknown-provider' }, { send }), /provider/)
   assert.equal(calls, 1)
+})
+
+test('Gemini probes the official generateContent endpoint with x-goog-api-key and built-in blue square', async () => {
+  const input = { ...draft, provider: 'gemini', token: 'AIzaMockSecretKey1234', model: 'gemini-2.5-flash' }
+  const send = async (url, init) => {
+    assert.equal(
+      url.href,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+    )
+    assert.doesNotMatch(url.href, /AIzaMockSecretKey1234/)
+    assert.equal(init.headers['x-goog-api-key'], input.token)
+    assert.equal(init.headers.Authorization, undefined)
+    assert.equal(init.redirect, 'error')
+    assert.doesNotMatch(init.body, /private|secret|AIzaMockSecretKey1234|another-model/)
+    const body = JSON.parse(init.body)
+    assert.equal(body.generationConfig.responseMimeType, 'application/json')
+    assert.equal(body.generationConfig.maxOutputTokens, 2048)
+    assert.deepEqual(body.generationConfig.thinkingConfig, { thinkingBudget: 0 })
+    assert.equal(body.contents[0].parts[1].inlineData.mimeType, 'image/png')
+    assert.match(body.contents[0].parts[1].inlineData.data, /^iVBOR/)
+    return Response.json({
+      candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"color":"blue"}' }] } }],
+    })
+  }
+  assert.equal(await probeConnection(input, { send }), 'vision')
+  for (const finishReason of [undefined, '', 'FINISH_REASON_UNSPECIFIED', 'SAFETY', 'MAX_TOKENS']) {
+    const unfinished = async () => Response.json({
+      candidates: [{ finishReason, content: { parts: [{ text: '{"color":"blue"}' }] } }],
+    })
+    assert.equal(await probeConnection(input, { send: unfinished }), 'invalid')
+  }
+  let sent = false
+  await assert.rejects(
+    probeConnection({ ...input, model: 'models/' + input.token }, { send: () => { sent = true } }),
+    /model ID/,
+  )
+  assert.equal(sent, false)
+  // Non-2.5-flash Gemini models must not send thinkingConfig (avoids 400 on gemini-2.5-pro / gemini-2.0-flash).
+  for (const model of ['gemini-2.5-pro', 'gemini-2.0-flash']) {
+    let seenConfig
+    assert.equal(
+      await probeConnection(
+        { ...input, model },
+        {
+          send: async (_url, init) => {
+            seenConfig = JSON.parse(init.body).generationConfig
+            return Response.json({
+              candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"color":"blue"}' }] } }],
+            })
+          },
+        },
+      ),
+      'vision',
+    )
+    assert.equal(seenConfig.maxOutputTokens, 2048, model)
+    assert.equal(seenConfig.thinkingConfig, undefined, model)
+  }
+  assert.equal(
+    await probeConnection(input, {
+      send: async () =>
+        Response.json({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: { parts: [{ thought: true, text: 'reasoning' }, { text: '{"color":"blue"}' }] },
+            },
+          ],
+        }),
+    }),
+    'vision',
+  )
+  assert.equal(
+    await probeConnection(input, {
+      send: async () =>
+        Response.json({
+          promptFeedback: { blockReason: 'SAFETY' },
+        }),
+    }),
+    'invalid',
+  )
+  assert.equal(
+    await probeConnection(input, {
+      send: async () =>
+        Response.json(
+          { error: { code: 400, message: 'API key not valid. Please pass a valid API key.', details: [{ reason: 'API_KEY_INVALID' }] } },
+          { status: 400 },
+        ),
+    }),
+    'key',
+  )
+  for (const [status, expected] of [
+    [401, 'key'],
+    [403, 'permission'],
+    [404, 'unavailableModel'],
+    [400, 'visionRequest'],
+    [429, 'quota'],
+    [503, 'service'],
+  ]) {
+    assert.equal(
+      await probeConnection(input, { send: async () => new Response(input.token, { status }) }),
+      expected,
+    )
+  }
 })
 
 test('chat probe accepts end_turn, keyless local Ollama, and cancels oversized streams', async () => {
@@ -226,6 +329,7 @@ test('chat probe accepts end_turn, keyless local Ollama, and cancels oversized s
 
   let authHeader = 'unset'
   let targetUrl = ''
+  let sentBody = null
   assert.equal(
     await probeConnection(
       { provider: 'ollama', token: '', model: 'qwen2.5vl' },
@@ -233,14 +337,35 @@ test('chat probe accepts end_turn, keyless local Ollama, and cancels oversized s
         send: async (url, init) => {
           targetUrl = url.href
           authHeader = init.headers.Authorization
-          return Response.json({ choices: [{ message: { content: 'OK' } }] })
+          sentBody = JSON.parse(init.body)
+          return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] })
         },
       },
     ),
-    'text',
+    'vision',
   )
   assert.equal(targetUrl, 'http://127.0.0.1:11434/v1/chat/completions')
   assert.equal(authHeader, undefined)
+  assert.match(sentBody.messages[0].content[1].image_url.url, /^data:image\/png;base64,iVBOR/)
+
+  // Text-only local models that ignore images or return HTTP 400 are explicitly rejected.
+  assert.equal(
+    await probeConnection(
+      { provider: 'ollama', token: '', model: 'llama3.2:latest' },
+      {
+        send: async () =>
+          Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'I cannot see images.' } }] }),
+      },
+    ),
+    'notVision',
+  )
+  assert.equal(
+    await probeConnection(
+      { provider: 'lmstudio', token: '', model: 'qwen2.5-7b-instruct' },
+      { send: async () => new Response('model does not support images', { status: 400 }) },
+    ),
+    'visionRequest',
+  )
 
   let cancelled = 0
   const large = new ReadableStream({

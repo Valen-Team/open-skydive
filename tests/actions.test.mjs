@@ -4,18 +4,31 @@ import {
   action,
   axTarget,
   canAutoRunOrdinary,
+  canAutoRunTurbo,
   canShareTaskApproval,
   createAxContext,
   describe,
   isAxClick,
+  lowRiskClick,
   modelAction,
   needsReview,
+  observedLabel,
   ocrTarget,
   parseResult,
   resolveAxBinding,
   sameAction,
   toPoint,
 } from '../src/actions.mjs'
+import {
+  assessSafetyFloor,
+  evaluateApproval,
+  isDangerousKey,
+  isHighRiskText,
+  isSensitiveLabel,
+  isTerminalApp,
+  migrateAskPolicy,
+  resolveAskPolicy,
+} from '../src/safety-floor.mjs'
 import { canCountdown } from '../src/session.mjs'
 
 test('draw action validates point tuple structure before indexing', () => {
@@ -319,4 +332,137 @@ test('canAutoRunOrdinary permits routine desktop steps and excludes sends, submi
   ]) {
     assert.equal(canAutoRunOrdinary(blocked), false, JSON.stringify(blocked))
   }
+})
+
+test('safety floor is unwaivable across always/smart/turbo and handles terminals, sensitive fields, word boundaries, multiline type, and dangerous shortcuts', () => {
+  // Terminal apps (EN, ZH & Linux X11 reverse-DNS WM_CLASS) vs ordinary apps.
+  for (const app of [
+    'Terminal',
+    'Terminal.app',
+    'iTerm2',
+    'Warp',
+    'Ghostty',
+    'WezTerm',
+    'cmd.exe',
+    'PowerShell',
+    'Windows Terminal',
+    'gnome-terminal',
+    'Konsole',
+    '终端',
+    '命令提示符',
+    'org.wezfurlong.wezterm',
+    'com.mitchellh.ghostty',
+    'org.gnome.Terminal',
+    'org.kde.konsole',
+    'dev.warp.Warp-Stable',
+  ]) {
+    assert.equal(isTerminalApp(app), true, app)
+  }
+  for (const app of ['Firefox', 'org.mozilla.firefox', 'Google Chrome', 'Safari', 'Notes', 'com.apple.Notes', 'Determination', 'Finder']) {
+    assert.equal(isTerminalApp(app), false, app)
+  }
+
+  // High-risk keyword boundary matching (must catch risky verbs, must NOT misclassify Bookmarks/Display/Replay).
+  for (const risky of ['Send', 'Send message', 'Submit', 'Pay Now', 'Purchase', 'Delete', 'Clear all', 'Uninstall', 'Format', 'Publish', 'Authorize', 'Grant access', '发送', '提交', '支付', '购买', '删除', '清空', '卸载', '格式化', '发布', '授权']) {
+    assert.equal(isHighRiskText(risky), true, risky)
+  }
+  for (const benign of ['Bookmarks', 'Book', 'Display Settings', 'Replay', 'Search', 'Save draft', 'Profile', '书签', '搜索', '草稿']) {
+    assert.equal(isHighRiskText(benign), false, benign)
+  }
+
+  // Sensitive fields vs non-sensitive UI labels.
+  for (const sensitive of ['Password', 'Enter PIN', 'PIN code', 'OTP', '2FA', 'API key', 'Access token', 'Credit card', 'CVV', '密码', '验证码', '银行卡', '密钥']) {
+    assert.equal(isSensitiveLabel(sensitive), true, sensitive)
+  }
+  for (const benign of ['Pin tab', 'Pin message', 'Design tokens', 'Search notes']) {
+    assert.equal(isSensitiveLabel(benign), false, benign)
+  }
+
+  // Dangerous keys & multiline type.
+  for (const k of ['delete', 'primary+x', 'primary+v', 'primary+w', 'primary+q']) {
+    assert.equal(isDangerousKey(k), true, k)
+  }
+  assert.equal(assessSafetyFloor({ name: 'type', text: 'hello\nworld' }).reason, 'multiline-type')
+  assert.equal(assessSafetyFloor({ name: 'type', text: 'hello\rworld' }).reason, 'multiline-type')
+
+  // Safety floor cannot be waived in always, smart, or turbo — even with lowRiskClick or forged JSON fields.
+  const messageClick = action({ name: 'click', x: 900, y: 900, messageReview: { recipient: 'Alex', text: 'Hi' } })
+  messageClick[lowRiskClick] = true
+  assert.equal(canAutoRunTurbo(messageClick), false)
+  assert.equal(canAutoRunTurbo(action({ name: 'key', key: 'delete' })), false)
+  assert.equal(canAutoRunTurbo(action({ name: 'key', key: 'primary+x' })), false)
+
+  for (const askPolicy of ['always', 'smart', 'turbo']) {
+    const cfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy, fastDecision: false }
+    for (const [label, act, ctx] of [
+      ['messageReview', messageClick, { focus: 'chat', lowRiskClick: true }],
+      ['terminal-type', action({ name: 'type', text: 'ls' }), { focus: 't1', focusName: 'iTerm2', verifiedTarget: { focus: 't1', editable: true } }],
+      ['password-field', action({ name: 'type', text: 'abc' }), { focus: 'w1', axFocusedControl: { role: 'AXSecureTextField', name: 'Password' } }],
+      ['delete-button', action({ name: 'click', x: 10, y: 20, [observedLabel]: 'Delete' }), { focus: 'w1', observedLabel: 'Delete', lowRiskClick: true }],
+      ['multiline', { name: 'type', text: 'a\nb' }, { focus: 'w1', verifiedTarget: { focus: 'w1', editable: true } }],
+      ['dangerous-key', action({ name: 'key', key: 'delete' }), { focus: 'w1', verifiedTarget: { focus: 'w1', editable: true } }],
+      ['protected-rect', action({ name: 'click', x: 50, y: 50 }), { focus: 'w1', protectedHit: true, lowRiskClick: true }],
+    ]) {
+      const res = evaluateApproval(act, cfg, ctx)
+      assert.equal(res.requiresReview, true, `${askPolicy}:${label}`)
+      assert.equal(res.allowCountdown, false, `${askPolicy}:${label}`)
+      assert.equal(res.allowGrouped, false, `${askPolicy}:${label}`)
+      assert.ok(res.safetyFloor, `${askPolicy}:${label}`)
+    }
+  }
+
+  // Bookmarks button is NOT blocked by keyword floor and can auto-run in smart when locally labeled.
+  const bookmarksClick = action({ name: 'click', x: 120, y: 80, [observedLabel]: 'Bookmarks' })
+  const smartBookmarks = evaluateApproval(
+    bookmarksClick,
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart' },
+    { focus: 'browser', focusName: 'Firefox', observedLabel: 'Bookmarks' },
+  )
+  assert.equal(smartBookmarks.requiresReview, false)
+  assert.equal(smartBookmarks.safetyFloor, null)
+
+  // Unlabeled bare click (or model self-claim only) MUST ask in smart mode.
+  const unlabeled = action({ name: 'click', x: 120, y: 80, expectedEffect: 'Opens bookmarks', note: 'Safe icon' })
+  const smartUnlabeled = evaluateApproval(
+    unlabeled,
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart' },
+    { focus: 'browser', focusName: 'Firefox' },
+  )
+  assert.equal(smartUnlabeled.requiresReview, true)
+  assert.equal(smartUnlabeled.allowCountdown, false)
+})
+
+test('a low risk vote or Turbo cannot authorize Enter without a current search field', () => {
+  for (const [brain, askPolicy] of [['single', 'smart'], ['single', 'turbo'], ['dual', 'smart']]) {
+    const cfg = { desktop: true, brain, askPolicy, fastDecision: brain === 'dual' }
+    for (const axFocusedControl of [null, { role: 'textbox', name: 'Message' }, { role: 'button', name: 'Search' }]) {
+      const ctx = { focus: 'app', risk: 'low', axFocusedControl, verifiedTarget: { focus: 'app', label: 'Search' } }
+      for (const key of ['enter', 'shift+enter']) {
+        const press = action({ name: 'key', key })
+        assert.ok(evaluateApproval(press, cfg, ctx).requiresReview)
+        assert.equal(canAutoRunTurbo(press), false)
+      }
+    }
+  }
+})
+
+test('migrateAskPolicy and resolveAskPolicy preserve user intent and never restore Turbo from storage', () => {
+  const mem = (obj) => ({ getItem: (k) => (Object.hasOwn(obj, k) ? obj[k] : null) })
+  assert.deepEqual(migrateAskPolicy(mem({})), { policy: 'smart', migrated: false, source: 'default' })
+  assert.deepEqual(migrateAskPolicy(mem({ autoOrdinary: 'on' })), { policy: 'smart', migrated: true, source: 'legacy-on' })
+  assert.deepEqual(migrateAskPolicy(mem({ autoOrdinary: 'off' })), { policy: 'always', migrated: true, source: 'legacy-off' })
+  assert.deepEqual(migrateAskPolicy(mem({ groupKeyboardApproval: 'on' })), { policy: 'always', migrated: true, source: 'legacy-grouped' })
+  assert.deepEqual(migrateAskPolicy(mem({ askPolicy: 'always', autoOrdinary: 'on' })), { policy: 'always', migrated: false, source: 'explicit' })
+  assert.deepEqual(migrateAskPolicy(mem({ askPolicy: 'smart', autoOrdinary: 'off' })), { policy: 'smart', migrated: false, source: 'explicit' })
+  assert.deepEqual(migrateAskPolicy(mem({ askPolicy: 'turbo' })), { policy: 'smart', migrated: true, source: 'turbo-cleared' })
+
+  assert.equal(resolveAskPolicy({}, { canSmart: true, canTurbo: true }), 'smart')
+  assert.equal(resolveAskPolicy({ autoOrdinary: 'off' }, { canSmart: true, canTurbo: true }), 'always')
+  assert.equal(resolveAskPolicy({ autoOrdinary: 'on' }, { canSmart: true, canTurbo: true }), 'smart')
+  // Hidden UI boolean false must NOT override the new smart default.
+  assert.equal(resolveAskPolicy({ autoOrdinary: false }, { canSmart: true, canTurbo: true }), 'smart')
+  assert.equal(resolveAskPolicy({ askPolicy: 'turbo' }, { canSmart: true, canTurbo: true }), 'turbo')
+  assert.equal(resolveAskPolicy({ askPolicy: 'turbo' }, { canSmart: true, canTurbo: false }), 'smart')
+  assert.equal(resolveAskPolicy({ askPolicy: 'smart' }, { canSmart: false, canTurbo: false }), 'always')
+  assert.throws(() => resolveAskPolicy({ askPolicy: 'invalid' }), /未知的审批策略/)
 })

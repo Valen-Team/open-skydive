@@ -6,6 +6,7 @@ import { draftConfig } from '../desktop/setup.mjs'
 import { probeConnection } from '../desktop/probe.mjs'
 import { isDeepSeekVisionModel, isLoopbackUrl, planChatVision } from '../desktop/chat-vision.mjs'
 import { ANTHROPIC_URL, planAnthropic } from '../desktop/anthropic.mjs'
+import { planGemini } from '../desktop/gemini-vision.mjs'
 import { planDeepSeek } from '../desktop/deepseek-vision.mjs'
 import { createAxContext, isAxClick, isModelOutputError, resolveAxBinding } from '../src/actions.mjs'
 
@@ -114,16 +115,20 @@ test('Ollama and LM Studio allow keyless loopback and private IP connections', a
       send: async (url, init) => {
         assert.equal(String(url), 'http://127.0.0.1:1234/v1/chat/completions')
         assert.equal(init.headers.Authorization, undefined)
+        const body = JSON.parse(init.body)
+        assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,iVBOR/)
         return {
           ok: true,
           body: Readable.from([
-            Buffer.from(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'OK' } }] })),
+            Buffer.from(
+              JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] }),
+            ),
           ]),
         }
       },
     },
   )
-  assert.equal(probed, 'text')
+  assert.equal(probed, 'vision')
 
   const intranet = draftConfig({
     provider: 'ollama',
@@ -163,13 +168,15 @@ test('Ollama and LM Studio allow keyless loopback and private IP connections', a
         return {
           ok: true,
           body: Readable.from([
-            Buffer.from(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'OK' } }] })),
+            Buffer.from(
+              JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] }),
+            ),
           ]),
         }
       },
     },
   )
-  assert.equal(intranetProbed, 'text')
+  assert.equal(intranetProbed, 'vision')
 
   await assert.rejects(
     planChatVision(
@@ -377,6 +384,50 @@ test('Chat and Anthropic vision paths forward uiControls and AX instructions in 
   assert.equal(antStreamed.length, 1)
   assert.equal(resolveAxBinding(antStreamed[0], axContext)?.id, 'c2')
   assert.equal(resolveAxBinding(antSse[0], axContext)?.id, 'c2')
+
+  // 3. Gemini (plain JSON + SSE).
+  let gemBody
+  const gemRes = await planGemini(
+    { geminiKey: 'AIza-test-key-12345', model: 'gemini-2.5-flash' },
+    { goal: 'Click Save in Profile', config: { desktop: true, axTree: true, speed: 'normal' }, history: [], memory: [], rounds: 1, axContext },
+    IMAGE,
+    new AbortController().signal,
+    async (_url, init) => {
+      gemBody = JSON.parse(init.body)
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"actions":[{"name":"click","target":"c2"}]}' }] } }],
+      })
+    },
+  )
+  assert.equal(isAxClick(gemRes[0]), true)
+  assert.equal(resolveAxBinding(gemRes[0], axContext)?.id, 'c2')
+  assert.match(gemBody.systemInstruction.parts[0].text, /uiControls/)
+  assert.equal(JSON.parse(gemBody.contents[0].parts[0].text).uiControls.length, 2)
+  assert.doesNotMatch(JSON.stringify(gemBody), /obs-priv-1|SECRET_NATIVE_1|SECRET_NATIVE_2|pid:7/)
+
+  const gemStreamed = []
+  const gemSse = await planGemini(
+    { geminiKey: 'AIza-test-key-12345', model: 'gemini-2.5-flash' },
+    {
+      goal: 'Click Save in Profile',
+      config: { desktop: true, axTree: true, speed: 'fast' },
+      history: [],
+      memory: [],
+      rounds: 1,
+      axContext,
+      onStreamAction: (a) => gemStreamed.push(a),
+    },
+    IMAGE,
+    new AbortController().signal,
+    async () =>
+      new Response(
+        'data: {"candidates":[{"index":0,"content":{"parts":[{"text":"{\\"actions\\":[{\\"name\\":\\"click\\",\\"target\\":\\"c2\\"}]}"}]},"finishReason":"STOP"}]}\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  )
+  assert.equal(gemStreamed.length, 1)
+  assert.equal(resolveAxBinding(gemStreamed[0], axContext)?.id, 'c2')
+  assert.equal(resolveAxBinding(gemSse[0], axContext)?.id, 'c2')
 })
 
 test('DeepSeek compatible chat vision sends safe JSON/reasoning options, strips unsupported params, and recovers once from length truncation', async () => {
@@ -590,6 +641,32 @@ test('DeepSeek and Anthropic preserve StreamError validation messages for self-c
           sseHeaders,
         ),
       networkError: 'Anthropic 连接失败或响应无效',
+    },
+    {
+      name: 'Gemini',
+      run: (send) =>
+        planGemini(
+          { geminiKey: 'AIza-test-key-12345', model: 'gemini-2.5-flash' },
+          streamTask,
+          IMAGE,
+          new AbortController().signal,
+          send,
+        ),
+      sse: (text) =>
+        new Response(
+          'data: ' +
+            JSON.stringify({
+              candidates: [{ index: 0, content: { parts: [{ text }] }, finishReason: 'STOP' }],
+            }) +
+            '\n\n',
+          sseHeaders,
+        ),
+      truncated: () =>
+        new Response(
+          'data: {"candidates":[{"index":0,"content":{"parts":[{"text":"{\\"actions\\":["}]},"finishReason":"STOP"}]}\n\n',
+          sseHeaders,
+        ),
+      networkError: 'Gemini 连接失败或响应无效',
     },
   ]
 

@@ -217,3 +217,22 @@ test('macOS checks external approval callback before each text batch even when f
   assert.equal(env.events.length, 2)
   assert.equal(env.events[0][1], '1234567890')
 })
+
+test('macOS handles negative-origin secondary display coordinates and cross-display cursor borrow/return', () => {
+  const { env, monitor, driver, api } = fixture()
+  api.windowOwnerAt = (pos) => (pos.x < 0 ? 777 : 111)
+  monitor.point = { x: 400, y: 300 }
+  assert.deepEqual(driver.sample(), { x: 400, y: 300, esc: false, buttons: 0, typing: false })
+  assert.equal(driver.windowOwnerAt({ x: -960, y: -200 }), 777)
+  // Borrow cursor to left/top negative-origin secondary monitor, click, and return to primary.
+  driver.move({ x: -960, y: -200 }, false)
+  driver.button('left', true, { x: -960, y: -200 }, 1)
+  driver.button('left', false, { x: -960, y: -200 }, 1)
+  driver.move({ x: 400, y: 300 }, false)
+  assert.deepEqual(env.events, [
+    ['move', 5, -960, -200, 0],
+    ['button', 1, -960, -200, 0, 1],
+    ['button', 2, -960, -200, 0, 1],
+    ['move', 5, 400, 300, 0],
+  ])
+})

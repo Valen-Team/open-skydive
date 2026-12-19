@@ -68,3 +68,56 @@
     opacity: 0.2;
   }
 }
+#vpointer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 28px;
+  height: 28px;
+  transform: translate(-4px, -3px);
+  pointer-events: none;
+  z-index: 10;
+  filter: drop-shadow(0 2px 5px #071b4266);
+  transition:
+    left 0.09s ease-out,
+    top 0.09s ease-out;
+}
+#vpointer svg {
+  display: block;
+  width: 28px;
+  height: 28px;
+  pointer-events: none;
+}
+#vpointer .pulse {
+  position: absolute;
+  left: 4px;
+  top: 3px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid #235bff;
+  background: #235bff24;
+  transform: translate(-50%, -50%) scale(0.35);
+  opacity: 0;
+  pointer-events: none;
+}
+#vpointer[data-button='right'] .pulse {
+  border-color: #0b46d9;
+  border-style: dashed;
+}
+#vpointer[data-state='click'] .pulse {
+  animation: vpointer-pulse 0.42s ease-out forwards;
+}
+#vpointer[data-state='click'][data-count='2'] .pulse {
+  animation: vpointer-pulse 0.22s ease-out 2 forwards;
+}
+@keyframes vpointer-pulse {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.65);
+  }
+}
