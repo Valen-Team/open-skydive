@@ -403,7 +403,7 @@ test('each selected adapter receives only its own credential', () => {
 
 test('a retired encrypted provider can be replaced or cleared without migrating its key', (t) => {
   const { start, safeStorage, file } = fixture(t)
-  const payload = JSON.stringify({ provider: 'gemini', token: 'retired-secret' })
+  const payload = JSON.stringify({ provider: 'retired-provider', token: 'retired-secret' })
   const checksum = createHash('sha256').update(payload).digest('hex')
   const encrypted = safeStorage.encryptString(JSON.stringify({ payload, checksum })).toString('base64')
   const record = JSON.stringify({ version: 1, encrypted })
@@ -412,7 +412,7 @@ test('a retired encrypted provider can be replaced or cleared without migrating 
   assert.equal(setup.status().unreadable, true)
   assert.equal(setup.config, base)
   assert.equal(readFileSync(file, 'utf8'), record)
-  assert.throws(() => setup.save({ provider: 'gemini', token: 'retired-secret' }), /provider/)
+  assert.throws(() => setup.save({ provider: 'retired-provider', token: 'retired-secret' }), /provider/)
   setup.save({ provider: 'deepseek', token: 'new-secret', persist: true })
   assert.equal(start().config.deepseekKey, 'new-secret')
   assert.doesNotMatch(JSON.stringify(start().config), /retired-secret/)
@@ -423,4 +423,37 @@ test('a retired encrypted provider can be replaced or cleared without migrating 
   assert.equal(mac.config, base)
   mac.clear()
   assert.equal(existsSync(file), false)
+})
+
+test('Gemini free tier and NVIDIA NIM providers save, restore, and preserve versioned endpoints', (t) => {
+  const { start } = fixture(t)
+  const setup = start()
+  setup.save({ provider: 'gemini', model: 'gemini-2.5-flash', token: 'AIza-test-key', persist: true })
+  const geminiConfig = start().config
+  assert.equal(defaultVisionSlot(geminiConfig), 'chat')
+  assert.equal(
+    selectModel(geminiConfig, 'chat').chatUrl.href,
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+  )
+  assert.equal(selectModel(geminiConfig, 'chat').model, 'gemini-2.5-flash')
+
+  setup.save({
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    token: 'nvapi-test-key',
+    persist: true,
+  })
+  const nvidiaConfig = start().config
+  assert.equal(
+    selectModel(nvidiaConfig, 'chat').chatUrl.href,
+    'https://integrate.api.nvidia.com/v1/chat/completions',
+  )
+  assert.equal(selectModel(nvidiaConfig, 'chat').model, 'nvidia/nemotron-3.5-super-vl-120b-a12b')
+
+  const envGemini = loadConfig(devNull, { SKYDIVE_GEMINI_API_KEY: 'AIza-env', GEMINI_MODEL: 'gemini-2.0-flash' })
+  assert.equal(envGemini.chatUrl.href, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')
+  assert.equal(envGemini.chatModel, 'gemini-2.0-flash')
+
+  const envNvidia = loadConfig(devNull, { SKYDIVE_NVIDIA_API_KEY: 'nvapi-env' })
+  assert.equal(envNvidia.chatUrl.href, 'https://integrate.api.nvidia.com/v1/chat/completions')
 })

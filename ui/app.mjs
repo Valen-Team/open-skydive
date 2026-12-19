@@ -957,7 +957,13 @@ if (native) {
         if (provider) {
           $('provider').value = provider
           $('provider').onchange()
-          $({ deepseek: 'apiKey', openai: 'openaiModel', proxy: 'baseUrl' }[provider]).focus()
+          $({
+            deepseek: 'apiKey',
+            openai: 'openaiModel',
+            gemini: 'apiKey',
+            nvidia: 'apiKey',
+            proxy: 'baseUrl',
+          }[provider]).focus()
         } else {
           $('provider').focus()
         }
@@ -998,7 +1004,8 @@ if (native) {
       $('secondModel').hidden =
       $('secondModel').disabled =
         !(provider === 'openai' || (custom && !customChat))
-    const imageTest = provider === 'openai' || provider === 'deepseek' || customChat
+    const imageTest =
+      provider === 'openai' || provider === 'deepseek' || provider === 'gemini' || provider === 'nvidia' || customChat
     $('testNote').textContent = imageTest
       ? t('测试只发送内置图片和固定短文本，可能产生 API 费用。')
       : localChat
@@ -1021,6 +1028,8 @@ if (native) {
     const defaultModels = {
       anthropic: 'claude-sonnet-4-5',
       openrouter: 'anthropic/claude-sonnet-4.5',
+      gemini: 'gemini-2.5-flash',
+      nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
       ollama: 'qwen2.5vl',
       lmstudio: 'qwen2.5-vl-7b-instruct',
     }
@@ -1041,16 +1050,24 @@ if (native) {
     $('secondModel').value = $('apiKey').value = ''
     $('apiKey').required = !localChat
     $('apiKey').placeholder = openai ? 'sk-…' : localChat ? t('可选（本机或内网无需密钥）') : t('输入新密钥')
-    const officialVision = openai || provider === 'deepseek'
+    const officialVision = openai || provider === 'deepseek' || provider === 'gemini' || provider === 'nvidia'
     $('providerKeyHelp').hidden = !officialVision
     if (officialVision) {
       $('apiKey').setAttribute('aria-describedby', 'providerKeyHint')
-      $('providerKeyHint').textContent = t(
-        openai
-          ? '粘贴 OpenAI Platform 上创建的密钥本身（通常以 sk- 开头）。'
-          : '粘贴 DeepSeek 开放平台创建的 API 密钥。',
-      )
-      $('createProviderKey').textContent = t(openai ? '创建 OpenAI API 密钥' : '创建 DeepSeek API 密钥')
+      const keyHints = {
+        openai: '粘贴 OpenAI Platform 上创建的密钥本身（通常以 sk- 开头）。',
+        deepseek: '粘贴 DeepSeek 开放平台创建的 API 密钥。',
+        gemini: '粘贴 Google AI Studio 创建的免费层 Gemini API 密钥（通常以 AIza 开头）。',
+        nvidia: '粘贴 NVIDIA NIM 免费接口密钥（通常以 nvapi- 开头）。',
+      }
+      const keyButtons = {
+        openai: '创建 OpenAI API 密钥',
+        deepseek: '创建 DeepSeek API 密钥',
+        gemini: '创建 Gemini API 密钥',
+        nvidia: '创建 NVIDIA NIM 密钥',
+      }
+      $('providerKeyHint').textContent = t(keyHints[provider])
+      $('createProviderKey').textContent = t(keyButtons[provider])
     } else {
       $('apiKey').removeAttribute('aria-describedby')
     }

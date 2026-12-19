@@ -90,10 +90,12 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
       ],
     }
   } else if (customChat) {
+    const geminiCompat = endpoint.hostname === 'generativelanguage.googleapis.com'
     body = {
       model,
       temperature: 0,
-      max_tokens: 512,
+      max_tokens: geminiCompat ? 1024 : 512,
+      ...(geminiCompat && { response_format: { type: 'json_object' } }),
       messages: [
         {
           role: 'user',
@@ -207,7 +209,10 @@ async function checkConnection(config, signal, send, { openai, customChat }) {
 export async function probeConnection(input, { send = fetch, timeout } = {}) {
   const config = draftConfig(input)
   const openai = input.provider === 'openai'
-  const customChat = input.provider === 'proxy' && input.protocol === 'chat'
+  const customChat =
+    (input.provider === 'proxy' && input.protocol === 'chat') ||
+    input.provider === 'gemini' ||
+    input.provider === 'nvidia'
   const controller = new AbortController()
   const { signal } = controller
   const timer = setTimeout(() => controller.abort(), timeout ?? (openai || customChat ? 30000 : 12000))

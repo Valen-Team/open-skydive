@@ -26,8 +26,13 @@ function proxyUrl(value) {
   return url.href
 }
 
-const PROVIDERS = ['openai', 'proxy', 'deepseek', 'anthropic', 'openrouter', 'ollama', 'lmstudio']
+const PROVIDERS = ['openai', 'proxy', 'deepseek', 'anthropic', 'openrouter', 'gemini', 'nvidia', 'ollama', 'lmstudio']
 const LOCAL_DEFAULTS = { ollama: 'http://127.0.0.1:11434/v1', lmstudio: 'http://127.0.0.1:1234/v1' }
+const PRESET_CHAT_URLS = {
+  openrouter: 'https://openrouter.ai/api/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  nvidia: 'https://integrate.api.nvidia.com/v1',
+}
 
 function connection(input) {
   const provider = input?.provider
@@ -51,8 +56,8 @@ function connection(input) {
   }
   const model = modelId(input.model)
   if (provider === 'anthropic') return { provider, token, model, alternate: '', baseUrl: '' }
-  if (provider === 'openrouter') {
-    return { provider, token, model, alternate: '', baseUrl: 'https://openrouter.ai/api/v1' }
+  if (Object.hasOwn(PRESET_CHAT_URLS, provider)) {
+    return { provider, token, model, alternate: '', baseUrl: PRESET_CHAT_URLS[provider] }
   }
   if (localProvider) {
     const url = proxyUrl(input.baseUrl || LOCAL_DEFAULTS[provider])
@@ -77,7 +82,12 @@ export function draftConfig(input, base = {}) {
   if (provider === 'deepseek') return loadConfig(devNull, { ...local, DEEPSEEK_API_KEY: token })
   if (provider === 'anthropic')
     return loadConfig(devNull, { ...local, ANTHROPIC_API_KEY: token, ANTHROPIC_MODEL: model })
-  if (protocol === 'chat' || provider === 'openrouter' || provider === 'ollama' || provider === 'lmstudio')
+  if (
+    protocol === 'chat' ||
+    Object.hasOwn(PRESET_CHAT_URLS, provider) ||
+    provider === 'ollama' ||
+    provider === 'lmstudio'
+  )
     return loadConfig(devNull, { ...local, CHAT_BASE_URL: baseUrl, CHAT_MODEL: model, CHAT_API_KEY: token })
   return loadConfig(devNull, {
     ...local,

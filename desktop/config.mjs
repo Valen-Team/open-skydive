@@ -11,8 +11,10 @@ function endpoint(base, suffix) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw Error('模型地址必须为 HTTP(S) 基础地址')
   }
-  url.pathname =
-    url.pathname.replace(/\/+$/, '').replace(new RegExp(`/v1(?:/${suffix})?$`), '') + '/v1/' + suffix
+  const clean = url.pathname.replace(/\/+$/, '').replace(new RegExp(`/${suffix}$`), '')
+  // Preserve explicit versioned paths (e.g. /v1, /v1beta/openai) instead of forcing /v1/.
+  const versioned = /\/v\d+(?:alpha|beta)?(?:\/openai)?$/i.test(clean)
+  url.pathname = (versioned ? clean : clean + '/v1') + '/' + suffix
   return url
 }
 
@@ -44,16 +46,28 @@ export function loadConfig(file, env = process.env) {
   const anthropicModel = opts.ANTHROPIC_MODEL?.trim() || DEFAULT_ANTHROPIC_MODEL
   const customChat = Boolean(opts.CHAT_BASE_URL?.trim())
   const openrouterKey = opts.OPENROUTER_API_KEY?.trim() || ''
+  const geminiKey = opts.SKYDIVE_GEMINI_API_KEY?.trim() || ''
+  const nvidiaKey = opts.SKYDIVE_NVIDIA_API_KEY?.trim() || ''
   const chatBase = customChat
     ? opts.CHAT_BASE_URL.trim()
     : openrouterKey
       ? 'https://openrouter.ai/api/v1'
-      : ''
+      : geminiKey
+        ? 'https://generativelanguage.googleapis.com/v1beta/openai'
+        : nvidiaKey
+          ? 'https://integrate.api.nvidia.com/v1'
+          : ''
   const chatUrl = chatBase ? endpoint(chatBase, 'chat/completions') : null
-  const chatKey = customChat ? opts.CHAT_API_KEY?.trim() || '' : openrouterKey
+  const chatKey = customChat
+    ? opts.CHAT_API_KEY?.trim() || ''
+    : openrouterKey || geminiKey || nvidiaKey
   const chatModel = customChat
     ? opts.CHAT_MODEL?.trim() || 'qwen2.5vl'
-    : opts.OPENROUTER_MODEL?.trim() || 'anthropic/claude-sonnet-4.5'
+    : openrouterKey
+      ? opts.OPENROUTER_MODEL?.trim() || 'anthropic/claude-sonnet-4.5'
+      : geminiKey
+        ? opts.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
+        : opts.NVIDIA_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b'
   return {
     responses,
     ...profile(model),

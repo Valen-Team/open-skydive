@@ -1357,6 +1357,8 @@ function register() {
         case 'openApiKeys':
           if (data === 'openai') await shell.openExternal('https://platform.openai.com/api-keys')
           if (data === 'deepseek') await shell.openExternal('https://platform.deepseek.com/api_keys')
+          if (data === 'gemini') await shell.openExternal('https://aistudio.google.com/apikey')
+          if (data === 'nvidia') await shell.openExternal('https://build.nvidia.com/explore/discover')
           break
         case 'reloadLanguage':
           if (control || selecting) return

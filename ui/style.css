@@ -1327,12 +1327,13 @@ body:not(.desktop) #status {
   color: #506580;
 }
 .launchProviders {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
 }
 .launchProviders button {
+  flex: 1 1 92px;
   min-height: 36px;
   padding: 4px 6px;
   font-size: 13px;

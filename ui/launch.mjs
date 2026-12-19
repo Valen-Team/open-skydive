@@ -1,7 +1,13 @@
 import { en, t, connectionMessage, probeMessage } from './language.mjs'
 
 const $ = (id) => document.getElementById(id)
-const providerButtons = { launchDeepSeek: 'deepseek', launchOpenAI: 'openai', launchCustom: 'proxy' }
+const providerButtons = {
+  launchDeepSeek: 'deepseek',
+  launchOpenAI: 'openai',
+  launchGemini: 'gemini',
+  launchNvidia: 'nvidia',
+  launchCustom: 'proxy',
+}
 
 export function preferredBrain() {
   return localStorage.getItem('brain') === 'dual' ? 'dual' : 'single'

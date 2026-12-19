@@ -157,6 +157,14 @@ const translations = {
   '可能产生 API 费用。连接失败时不会切换到其他服务。':
     'API charges may apply. A failed connection never switches to another provider.',
   自定义服务: 'Custom endpoint',
+  'Google Gemini（免费层）': 'Google Gemini (Free tier)',
+  'NVIDIA NIM（免费接口）': 'NVIDIA NIM (Free endpoint)',
+  '粘贴 Google AI Studio 创建的免费层 Gemini API 密钥（通常以 AIza 开头）。':
+    'Paste a free-tier Gemini API key from Google AI Studio (usually starts with AIza).',
+  '粘贴 NVIDIA NIM 免费接口密钥（通常以 nvapi- 开头）。':
+    'Paste a free NVIDIA NIM API key (usually starts with nvapi-).',
+  '创建 Gemini API 密钥': 'Create a Gemini API key',
+  '创建 NVIDIA NIM 密钥': 'Create an NVIDIA NIM key',
   'API 协议': 'API protocol',
   服务地址: 'Base URL',
   主模型: 'Model ID',

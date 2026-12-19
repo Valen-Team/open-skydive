@@ -168,8 +168,28 @@ test('DeepSeek probes the fixed visual model with a built-in image and never sen
   assert.equal(await probeConnection(input, { send }), 'vision')
   assert.equal(await probeConnection(input, { send: async () => Response.json(chat) }), 'invalid')
   assert.equal(await probeConnection(input, { send: async () => new Response(null, { status: 401 }) }), 'key')
-  await assert.rejects(probeConnection({ ...draft, provider: 'gemini' }, { send }), /provider/)
+  await assert.rejects(probeConnection({ ...draft, provider: 'unknown-provider' }, { send }), /provider/)
   assert.equal(calls, 1)
+})
+
+test('Gemini and NVIDIA NIM probe vision and JSON support on their official endpoints', async () => {
+  for (const [provider, model, expectedUrl] of [
+    ['gemini', 'gemini-2.5-flash', 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'],
+    ['nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'https://integrate.api.nvidia.com/v1/chat/completions'],
+  ]) {
+    const send = async (url, init) => {
+      assert.equal(url.href, expectedUrl)
+      assert.equal(init.headers.Authorization, 'Bearer ' + draft.token)
+      const body = JSON.parse(init.body)
+      assert.equal(body.model, model)
+      assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,/)
+      if (provider === 'gemini') assert.deepEqual(body.response_format, { type: 'json_object' })
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: '```json\n{"color":"blue"}\n```' } }],
+      })
+    }
+    assert.equal(await probeConnection({ provider, token: draft.token, model }, { send }), 'vision')
+  }
 })
 
 test('chat probe accepts end_turn, keyless local Ollama, and cancels oversized streams', async () => {

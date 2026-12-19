@@ -62,12 +62,15 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   const headers = { 'Content-Type': 'application/json' }
   if (key) headers.Authorization = 'Bearer ' + key
   const shortReview = (task.reviewing || task.verifyingGoal) && isDeepSeekTextModel(model)
+  const geminiCompat = url.hostname === 'generativelanguage.googleapis.com'
+  const nvidiaCompat = url.hostname === 'integrate.api.nvidia.com'
   const prompt = plannerInstructions(task)
   const body = {
     model,
     temperature: 0,
-    max_tokens: shortReview ? 192 : 1400,
+    max_tokens: shortReview ? 192 : geminiCompat || nvidiaCompat ? 2048 : 1400,
     ...(shortReview && { thinking: { type: 'disabled' } }),
+    ...(geminiCompat && { response_format: { type: 'json_object' } }),
     messages: [
       { role: 'system', content: withScreenshotCoordinates(prompt, task.screenshotSize) },
       {
@@ -114,5 +117,6 @@ export async function planChatVision(provider, task, image, signal, send = fetch
         .join('')
     : content
   if (typeof text !== 'string' || !text.trim()) throw Error('模型没有完成响应')
-  return parseResult(text, task.controls, axContext)
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  return parseResult(cleaned, task.controls, axContext)
 }
