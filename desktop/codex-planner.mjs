@@ -39,6 +39,7 @@ export const ACTION_OUTPUT_SCHEMA = {
           'name', 'x', 'y', 'x2', 'y2', 'width', 'height', 'shape',
           'points', 'dx', 'dy', 'text', 'key', 'ms', 'color', 'label', 'corner',
           'target', 'observationId', 'expectedEffect', 'note', 'review', 'messageReview',
+          'verifiedStep', 'stepEvidence',
         ],
         properties: {
           name: {
@@ -67,6 +68,8 @@ export const ACTION_OUTPUT_SCHEMA = {
           target: { type: ['string', 'null'] },
           observationId: { type: ['string', 'null'] },
           expectedEffect: { type: ['string', 'null'] },
+          verifiedStep: { type: ['string', 'null'] },
+          stepEvidence: { type: ['string', 'null'] },
           note: { type: ['string', 'null'] },
           review: { type: ['string', 'null'] },
           messageReview: {
@@ -180,6 +183,8 @@ const OPTIONAL_EMPTY_STRING_FIELDS = new Set([
   'color',
   'label',
   'expectedEffect',
+  'verifiedStep',
+  'stepEvidence',
   'note',
   'review',
   'key',

@@ -110,7 +110,7 @@ function blockedInputMessage(a, lang) {
 function normalizeHighlight(raw, fallbackLabel) {
   if (!raw || typeof raw !== 'object') return null
   if (OVERLAY_HIGHLIGHT_ACTIONS.has(raw.name)) {
-    const validated = action(raw)
+    const { verifiedStep, stepEvidence, ...validated } = action(raw)
     if (!validated.label && fallbackLabel) validated.label = cleanText(fallbackLabel, 100)
     return { ...validated, persistent: true }
   }
@@ -154,6 +154,13 @@ function deriveStepKey(stepKey, instruction, highlight) {
   if (base) return base
   if (highlight?.x != null && highlight?.y != null) return `mark:${highlight.x},${highlight.y}`
   return 'step'
+}
+
+// Bind the observation to the step being checked, independently of the next target.
+function verification(proposal, currentStep) {
+  if (!currentStep || proposal.verifiedStep !== currentStep.stepKey) return {}
+  const stepEvidence = cleanText(proposal.stepEvidence, 200)
+  return stepEvidence ? { verifiedStep: currentStep.stepKey, stepEvidence } : {}
 }
 
 // Enforce the zero-synthetic-input and single-step-at-a-time invariants on ANY
@@ -227,7 +234,7 @@ export function sanitizeWalkthroughProposal(raw, { language = 'en', currentStep 
         stepNumber: Number.isInteger(raw.stepNumber) && raw.stepNumber > 0 ? raw.stepNumber : undefined,
         totalSteps: Number.isInteger(raw.totalSteps) && raw.totalSteps > 0 ? raw.totalSteps : undefined,
         stepKey: deriveStepKey(raw.stepKey, instruction, normalized),
-        stepCompleted: raw.stepCompleted === true,
+        ...verification(raw, currentStep),
         instruction,
         expectedVisibleState,
         highlight: normalized,
@@ -313,7 +320,7 @@ export function sanitizeWalkthroughProposal(raw, { language = 'en', currentStep 
   return {
     status: 'step',
     stepKey: deriveStepKey(null, fallbackInstruction, normalized),
-    stepCompleted: false,
+    ...verification(first, currentStep),
     instruction: fallbackInstruction,
     expectedVisibleState,
     highlight: normalized,
@@ -325,6 +332,8 @@ export function sanitizeWalkthroughProposal(raw, { language = 'en', currentStep 
 function sameHighlightGeometry(prev, next) {
   if (!prev || !next) return false
   if (prev.name !== next.name) return false
+  if (prev.name === 'arrow' && (prev.x2 !== next.x2 || prev.y2 !== next.y2)) return false
+  if (prev.name === 'draw') return JSON.stringify(prev.points) === JSON.stringify(next.points)
   if (prev.x != null && next.x != null) {
     if (Math.abs(prev.x - next.x) > 12 || Math.abs(prev.y - next.y) > 12) return false
   } else if (prev.x != null || next.x != null) {
@@ -334,13 +343,6 @@ function sameHighlightGeometry(prev, next) {
     if (Math.abs(prev.width - next.width) > 16 || Math.abs(prev.height - next.height) > 16) return false
   }
   return true
-}
-
-function highlightChanged(prev, next) {
-  if (!prev && !next) return false
-  if (!prev || !next) return true
-  if (prev.label !== next.label || prev.shape !== next.shape || prev.color !== next.color) return true
-  return !sameHighlightGeometry(prev, next)
 }
 
 function defaultSleep(ms, signal) {
@@ -445,8 +447,9 @@ export class GuidedWalkthrough {
   }
 
   cancel(reason = 'cancelled') {
+    const active = Boolean(this.#controller)
     const gen = this.#bump(reason)
-    this.overlay({ name: 'clear' })
+    if (active) this.overlay({ name: 'clear' })
     return gen
   }
 
@@ -458,7 +461,8 @@ export class GuidedWalkthrough {
     goal,
     revisions = null,
     resumed = false,
-    completedSteps: priorCompleted = [],
+    // Append directly to the task history so a synchronous pause retains verified steps.
+    completedSteps = [],
     signal: parentSignal,
     update,
   }) {
@@ -476,7 +480,6 @@ export class GuidedWalkthrough {
     const goalPayload = formatGoalPayload(goal, revisions)
     const activeText = revisions?.length ? revisions.at(-1) : goal
     const language = walkthroughLanguage(activeText) || walkthroughLanguage(goal)
-    const completedSteps = Array.isArray(priorCompleted) ? priorCompleted.slice() : []
     const observeLabel =
       language === 'zh'
         ? resumed
@@ -543,7 +546,7 @@ export class GuidedWalkthrough {
             generationId: gen,
           }
         }
-        if (decision.status === 'paused' || decision.status !== 'step') {
+        if (decision.status !== 'step') {
           this.#emitOverlay(gen, signal, { name: 'clear' })
           return {
             status: 'paused',
@@ -681,7 +684,11 @@ export class GuidedWalkthrough {
           }
         }
 
-        if (decision.status === 'paused' || decision.status !== 'step') {
+        // A different target without verification is ambiguous. Do not reveal it.
+        const unverifiedChange = !decision.stepEvidence &&
+          decision.stepKey !== currentStep.stepKey &&
+          decision.expectedVisibleState !== currentStep.expectedVisibleState
+        if (decision.status !== 'step' || unverifiedChange) {
           this.#emitOverlay(gen, signal, { name: 'clear' })
           return {
             status: 'paused',
@@ -695,21 +702,10 @@ export class GuidedWalkthrough {
           }
         }
 
-        // Same step still unsatisfied: keep guiding, update highlight only if the control relocated.
-        // For unnumbered Case-2 planner action arrays, minor label phrasing drift at the
-        // exact same target geometry must NOT advance the step or reset verification caps.
-        const sameSpotUnnumbered =
-          decision.stepNumber == null &&
-          !decision.stepCompleted &&
-          sameHighlightGeometry(currentStep.highlight, decision.highlight)
-        if ((decision.stepKey === currentStep.stepKey && !decision.stepCompleted) || sameSpotUnnumbered) {
-          if (!sameSpotUnnumbered && highlightChanged(currentStep.highlight, decision.highlight)) {
-            currentStep = {
-              ...currentStep,
-              highlight: decision.highlight,
-              instruction: decision.instruction || currentStep.instruction,
-              expectedVisibleState: decision.expectedVisibleState || currentStep.expectedVisibleState,
-            }
+        // Reposition the current hint without changing the instruction or resetting the budget.
+        if (!decision.stepEvidence) {
+          if (!sameHighlightGeometry(currentStep.highlight, decision.highlight)) {
+            currentStep.highlight = { ...decision.highlight, label: currentStep.highlight.label }
             this.#emitOverlay(gen, signal, { name: 'clear' })
             this.#emitOverlay(gen, signal, currentStep.highlight)
             this.#emitState(gen, signal, update, 'running', currentStep.instruction, {
@@ -734,6 +730,7 @@ export class GuidedWalkthrough {
           stepKey: currentStep.stepKey,
           instruction: currentStep.instruction,
           expectedVisibleState: currentStep.expectedVisibleState,
+          evidence: decision.stepEvidence,
           verifiedAt: this.now(),
         })
         const nextStepNumber = decision.stepNumber ?? completedSteps.length + 1
@@ -766,7 +763,7 @@ export class GuidedWalkthrough {
         })
       }
     } catch (error) {
-      if (!this.#isCurrent(gen, signal) || error?.name === 'AbortError') return finishCancelled()
+      if (!this.#isCurrent(gen, signal)) return finishCancelled()
       this.#emitOverlay(gen, signal, { name: 'clear' })
       throw error
     } finally {

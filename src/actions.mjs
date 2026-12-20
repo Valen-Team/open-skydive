@@ -434,6 +434,8 @@ export function action(input) {
   if (['mark', 'arrow', 'draw'].includes(a.name)) {
     a.color = colors.has(input.color) ? input.color : 'blue'
     if (input.label) a.label = string(input.label, 100)
+    if (input.verifiedStep) a.verifiedStep = string(input.verifiedStep, 120, { nonblank: true })
+    if (input.stepEvidence) a.stepEvidence = string(input.stepEvidence, 200, { nonblank: true })
   }
   if (input.expectedEffect && !visibleOnly.has(a.name)) a.expectedEffect = string(input.expectedEffect, 240)
   if (input.note && a.name !== 'done') a.note = string(input.note, 200)

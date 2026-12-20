@@ -82,7 +82,7 @@ import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
-import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
+import { assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
@@ -1336,7 +1336,19 @@ function speakState(state) {
   void tts.speakStatus(state, win)
 }
 
+function escapeSession() {
+  if (selecting) return
+  stopLive('escape')
+  stopSpeaking('escape')
+  stopMic('escape')
+  session.escape()
+}
+
+const guideEscape = createGuideEscape(globalShortcut, escapeSession)
 const session = new Session(host, (state) => {
+  const needsEscape = control && !control.capabilities.keyState && state.walkthrough?.active && !state.walkthrough.paused
+  const registered = guideEscape(needsEscape)
+  if (needsEscape && !registered) state = { ...state, walkthrough: { ...state.walkthrough, escapeUnavailable: true } }
   if (state.checkingTarget || !['thinking', 'running'].includes(state.phase)) stream.stop()
   else if (state.phase === 'thinking' && session.task?.flow) startStream(turns.current)
   speakState(state)
@@ -2187,14 +2199,7 @@ async function configure(options, notify = true) {
           controlNumbers.observeFocus(id)
         },
         scroll: () => controlNumbers.notifyScroll(),
-        escape: () => {
-          if (!selecting) {
-            stopLive('escape')
-            stopSpeaking('escape')
-            stopMic('escape')
-            session.escape()
-          }
-        },
+        escape: escapeSession,
         user: ({ onPanel, changedFocus, duringInput, jitter }) => {
           if (
             !shouldTakeOver({
@@ -2856,11 +2861,7 @@ function register() {
         case 'escape':
           pendingPortal?.abort()
           // Desktop Escape is handled independently by the hardware poll when available.
-          if (!control || !control.capabilities?.keyState) {
-            stopLive('escape')
-            stopMic('escape')
-            session.escape()
-          }
+          if (!control || !control.capabilities?.keyState) escapeSession()
           break
         case 'exit':
           closeSession()

@@ -2425,6 +2425,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert(await $('pause').isVisible())
   assert(await $('stop').isVisible())
   assert(await $('resume').isHidden())
+  // Simulate an occupied global shortcut. Esc must still reach main from the panel.
+  await emit('state', {
+    phase: 'running',
+    text: 'Settings',
+    walkthrough: { active: true, status: 'guiding', escapeUnavailable: true },
+  })
+  assert.match(await $('walkthroughMeta').innerText(), /Esc/)
+  await page.evaluate(() => { window.calls.length = 0 })
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await page.evaluate(() => window.calls.filter((op) => op !== 'layout')), ['escape'])
   await page.evaluate(() => {
     window.calls.length = 0
   })
@@ -2785,6 +2795,10 @@ export async function checkIncrementalUI(browser, origin, lang) {
         return {
           status: 'step',
           stepNumber: 2,
+          ...(context.currentStep?.stepKey === 'open-settings' && {
+            verifiedStep: 'open-settings',
+            stepEvidence: 'The Settings panel is open.',
+          }),
           stepKey: 'toggle-captions',
           instruction: zh ? '请开启「字幕」开关' : 'Turn on Captions',
           expectedVisibleState: zh ? '字幕开关显示已开启' : 'Captions switch is On',

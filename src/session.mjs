@@ -768,7 +768,7 @@ export class Session {
     this.approval = null
     this.controller?.abort()
     this.controller = null
-    this.host.walkthrough?.cancel?.(reason)
+    if (this.task?.walkthrough) this.host.walkthrough?.cancel?.(reason)
     this.host.cancel?.()
   }
 
@@ -1009,58 +1009,13 @@ export class Session {
     if (!live && prev?.walkthrough && this.host.walkthrough?.isPause?.(text)) {
       return this.takeOver('引导教学已暂停，准备好后可继续')
     }
-    if (!live && this.config.guide && this.host.walkthrough) {
-      const wtRevision =
-        prev?.walkthrough
-          ? (this.host.walkthrough.parseRevision?.(text) ?? (route === 'revise' ? text : null))
-          : null
-      if (wtRevision) {
-        const goal = prev.goal
-        const revisions = [...(prev.revisions ?? []), wtRevision]
-        if (JSON.stringify(modelGoal(goal, revisions)).length > 2500)
-          return this.stop('改口后的任务太长，请重新输入完整要求')
-        this.interrupt('superseded')
-        this.scroll = null
-        this.task = {
-          activity: new Activity(),
-          goal,
-          revisions,
-          voice: Boolean(voice),
-          walkthrough: true,
-          completedSteps: [],
-          history: [],
-          pending: [],
-          rounds: 0,
-          roundLimit: this.roundsPerCheckpoint,
-          stepLimit: this.stepsPerCheckpoint,
-          checkpoint: null,
-          local: false,
-        }
-        return this.advance()
-      }
-      if (this.host.walkthrough.shouldStart?.(text, this.config)) {
-        this.interrupt('superseded')
-        if (prev) this.remember(prev, '已被新指令打断')
-        this.scroll = null
-        this.task = {
-          activity: (voice && voiceActivity) || new Activity(),
-          goal: text,
-          voice: Boolean(voice),
-          walkthrough: true,
-          completedSteps: [],
-          history: [],
-          pending: [],
-          rounds: 0,
-          roundLimit: this.roundsPerCheckpoint,
-          stepLimit: this.stepsPerCheckpoint,
-          checkpoint: null,
-          local: false,
-        }
-        return this.advance()
-      }
-    }
-    const correction =
+    const guide = !live && this.config.guide ? this.host.walkthrough : null
+    const guideRevision = guide && prev?.walkthrough
+      ? (guide.parseRevision?.(text) ?? (route === 'revise' ? text : null))
+      : null
+    const correction = guideRevision ?? (
       !live && this.config.reviseGoal ? (goalCorrection(text) ?? (route === 'revise' ? text : undefined)) : undefined
+    )
     // A background lookup replaces a running foreground task, even on a spoken revision.
     const bgGoal = correction ?? text
     const bgRequest = !live && parseBackgroundSearchRequest(bgGoal, {
@@ -1083,6 +1038,10 @@ export class Session {
       flow?.cancel()
       return this.#startBackgroundSearch(bgRequest, bgGoal, { voice })
     }
+    // An explicit background query can itself contain "how to". Never capture
+    // a foreground frame for it, even when a guide is already running.
+    const walkthrough = Boolean(guideRevision || guide?.shouldStart?.(text, this.config))
+    if (walkthrough) flow?.cancel()
     // Direct URL commands are accepted only here, from a complete user request.
     // Model actions and MCP actions cannot dispatch browser launches.
     const navigation =
@@ -1101,7 +1060,8 @@ export class Session {
       revisions,
       revisionTarget: revisions ? prev.revisionTarget : undefined,
       voice: Boolean(voice || live),
-      flow: revisions || navigation || live ? undefined : flow,
+      flow: revisions || navigation || live || walkthrough ? undefined : flow,
+      ...(walkthrough && { walkthrough: true, completedSteps: [] }),
       ...(live && { live, liveSource: live.provider || 'gemini-live' }),
       history: [],
       pending: [],
@@ -1109,7 +1069,7 @@ export class Session {
       roundLimit: this.roundsPerCheckpoint,
       stepLimit: this.stepsPerCheckpoint,
       checkpoint: null,
-      local: !live && (this.config.mode === 'local' || !!navigation),
+      local: !live && !walkthrough && (this.config.mode === 'local' || !!navigation),
       ...(navigation && { navigation, external: true }),
     }
     // A local follow-up can only use the immediately preceding scroll. Never
@@ -1280,7 +1240,7 @@ export class Session {
         goal: task.goal,
         revisions: task.revisions,
         resumed,
-        completedSteps: task.completedSteps ?? [],
+        completedSteps: task.completedSteps,
         signal: parent,
         update: (phase, text, extra = {}) => {
           if (parent.aborted || this.task !== task) return

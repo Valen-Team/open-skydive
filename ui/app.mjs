@@ -481,8 +481,8 @@ function render(state) {
           : wt.status === 'paused'
             ? t('已暂停 — 准备好后点击「继续引导」')
             : t('只读观察中 — 不会控制鼠标或键盘')
-      wtMeta.textContent = metaText
-      wtMeta.title = metaText
+      wtMeta.textContent = wt.escapeUnavailable ? t('全局 Esc 不可用，请点击停止或在面板内按 Esc') : metaText
+      wtMeta.title = wtMeta.textContent
     } else {
       wtMeta.hidden = true
       wtMeta.textContent = ''
@@ -1619,7 +1619,12 @@ document.addEventListener('keydown', (e) => {
       closeSettings(true)
       return
     }
-    // The desktop driver owns the emergency stop, even while the panel has focus.
+    // Guide-only drivers cannot see keystrokes. Keep a focused-panel fallback.
+    if (cfg.desktop && cfg.guide) {
+      e.preventDefault()
+      call('escape').catch(report)
+      return
+    }
     if (cfg.desktop) return
     e.preventDefault()
     if (document.activeElement === field && field.value.length) {

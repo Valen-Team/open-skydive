@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { parseResult } from '../src/actions.mjs'
+import { createGuideEscape } from '../desktop/window-policy.mjs'
 import { Session, defaults } from '../src/session.mjs'
-import { Control, createGuideOnlyDriver } from '../desktop/control.mjs'
+import { Control } from '../desktop/control.mjs'
 import { snapshotWithMeta } from '../desktop/capture.mjs'
 import { createOverlayCaptureGuard, shouldTakeOver } from '../desktop/virtual-pointer.mjs'
 import { inspectWalkthroughScreen } from '../desktop/native-route.mjs'
@@ -95,6 +97,10 @@ function makeFixtureWorld(initial = {}) {
       return {
         status: 'step',
         stepNumber: 2,
+        ...(context.currentStep?.stepKey === 'open-settings' && {
+          verifiedStep: 'open-settings',
+          stepEvidence: 'The Settings panel is open.',
+        }),
         totalSteps: 2,
         stepKey: 'toggle-contrast',
         instruction: zh ? '请打开「高对比度」开关' : 'Turn on the High Contrast switch.',
@@ -142,6 +148,10 @@ function makeFixtureWorld(initial = {}) {
     return {
       status: 'step',
       stepNumber: 2,
+      ...(context.currentStep?.stepKey === 'open-settings' && {
+        verifiedStep: 'open-settings',
+        stepEvidence: 'The Settings panel is open.',
+      }),
       totalSteps: 2,
       stepKey: 'toggle-captions',
       instruction: zh ? '请点击「字幕」开关将其开启' : 'Turn on the Captions toggle.',
@@ -215,9 +225,6 @@ function makeWalkthroughSession({ world, observeState, inspectWorld, backoffMs =
       }
       overlays.push(a)
     },
-    cancel() {
-      engine.cancel('host-cancel')
-    },
   }
 
   const session = new Session(host, (s) => states.push(structuredClone(s)))
@@ -285,6 +292,7 @@ test('intent classification detects EN/ZH walkthroughs and preserves single-step
   // Chinese single-step request also stays single-step.
   await session.submit('圈出设置')
   assert.equal(planCalls.length, 2)
+  assert.deepEqual(overlays.map((a) => a.name), ['mark', 'mark'])
   assert.equal(states.at(-1).phase, 'done')
   assert.equal(states.at(-1).walkthrough, undefined)
 
@@ -896,6 +904,8 @@ test('regression: Case-2 real-LLM mark.label drift on animated background never 
               color: 'blue',
               label: alt ? 'Step A' : 'Step B',
               note: 'Visible change',
+              verifiedStep: context.currentStep?.stepKey,
+              stepEvidence: 'The previous panel is visibly open.',
             },
           ],
           { goal: context.goal, config: { desktop: true, guide: true }, walkthrough: context },
@@ -997,6 +1007,26 @@ test('regression: valen slot falls back to single-step guide and textPlan suppor
   assert.equal(stepDecision.highlight.x, 760)
   assert.equal(stepDecision.highlight.y, 80)
 
+  const verifiedActions = await textPlan(
+    fakeProvider,
+    {
+      goal: guideGoal,
+      config: { desktop: true, guide: true },
+      history: [], memory: [], rounds: 1,
+      walkthrough: { phase: 'verify', language: 'en', currentStep: stepDecision, completedSteps: [] },
+    },
+    [{ text: 'Captions', x: 760, y: 80, width: 90, height: 32 }],
+    new AbortController().signal,
+    async (_url, init) => {
+      assert.match(JSON.parse(init.body).messages[0].content, /verifiedStep.*stepEvidence/)
+      const actions = [{ ...captionsMark, target: 't0', ...settingsProof }]
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ actions }) } }] })
+    },
+  )
+  const verified = sanitizeWalkthroughProposal(verifiedActions, { currentStep: stepDecision })
+  assert.equal(verified.stepEvidence, settingsProof.stepEvidence)
+  assert.equal(verified.highlight.stepEvidence, undefined)
+
   const completeActions = await textPlan(
     fakeProvider,
     {
@@ -1022,4 +1052,185 @@ test('regression: valen slot falls back to single-step guide and textPlan suppor
   const doneDecision = sanitizeWalkthroughProposal(completeActions, { language: 'en' })
   assert.equal(doneDecision.status, 'complete')
   assert.match(doneDecision.message, /Captions are now on/)
+})
+
+const guideGoal = 'Show me how to turn on captions'
+const settingsMark = { name: 'mark', x: 760, y: 80, label: 'Click Settings', note: 'Settings opens' }
+const captionsMark = { ...settingsMark, label: 'Enable captions', note: 'Captions on' }
+const settingsProof = { verifiedStep: 'click settings', stepEvidence: 'Settings panel is visible' }
+
+function nativeSteps(steps) {
+  return (context, obs, signal) => inspectWalkthroughScreen(
+    async () => parseResult(JSON.stringify({ actions: [steps.shift()] })),
+    { goal: context.goal, config: { guide: true }, walkthrough: context },
+    obs,
+    signal,
+  )
+}
+
+test('moving and renaming a control cannot verify it, but a verified next step may occupy the same spot', async () => {
+  const fx = makeFixtureWorld()
+  const { session, states, overlays } = makeWalkthroughSession({
+    ...fx,
+    customInspect: nativeSteps([
+      settingsMark,
+      { ...settingsMark, x: 550, label: 'Open Settings' },
+      { ...captionsMark, x: 550, ...settingsProof },
+      { name: 'done', text: 'complete: Captions are on' },
+    ]),
+    onSleep: () => { fx.world.animationTick++ },
+  })
+  await session.submit(guideGoal)
+  const guiding = states.filter((s) => s.phase === 'running')
+  assert.deepEqual(guiding.map((s) => [s.walkthrough.stepNumber, s.text]), [
+    [1, 'Click Settings'], [1, 'Click Settings'], [2, 'Enable captions'],
+  ])
+  assert.deepEqual(overlays.filter((a) => a.name === 'mark').map((a) => a.x), [760, 550, 550])
+  assert.equal(session.state.walkthrough.completedSteps, 2)
+})
+
+test('an unverified or mismatched new target pauses without showing it', async () => {
+  for (const proof of [{}, { verifiedStep: 'click settings' }, { ...settingsProof, verifiedStep: 'wrong step' }]) {
+    const fx = makeFixtureWorld()
+    const { session, overlays } = makeWalkthroughSession({
+      ...fx,
+      customInspect: nativeSteps([settingsMark, { ...captionsMark, x: 320, ...proof }]),
+      onSleep: () => { fx.world.animationTick++ },
+    })
+    await session.submit(guideGoal)
+    assert.equal(session.state.phase, 'paused')
+    assert.deepEqual(session.task.completedSteps, [])
+    assert.deepEqual(overlays.filter((a) => a.name === 'mark').map((a) => a.label), ['Click Settings'])
+  }
+})
+
+test('a moved arrow tip or changed stroke refreshes the highlight without advancing', async () => {
+  for (const shape of ['arrow', 'draw']) {
+    const fx = makeFixtureWorld()
+    const highlight = (x) => shape === 'arrow'
+      ? { ...settingsMark, name: 'arrow', x2: x, y2: 150 }
+      : { name: 'draw', label: settingsMark.label, note: settingsMark.note, points: [[100, 80], [x, 150]] }
+    const { session, overlays } = makeWalkthroughSession({
+      ...fx,
+      maxVerifyCallsPerStep: 1,
+      customInspect: nativeSteps([highlight(710), highlight(355)]),
+      onSleep: () => { fx.world.animationTick++ },
+    })
+    await session.submit(guideGoal)
+    assert.deepEqual(overlays.filter((a) => a.name === shape).map((a) => a.x2 ?? a.points.at(-1)[0]), [710, 355])
+    assert.deepEqual(session.task.completedSteps, [])
+  }
+})
+
+test('manual and spoken pause keep verified history and numbering on a fresh resume', async () => {
+  for (const voice of [false, true]) {
+    const fx = makeFixtureWorld()
+    const reached = deferred()
+    let resumed
+    const inspect = nativeSteps([settingsMark, { ...captionsMark, ...settingsProof }, captionsMark,
+      { name: 'done', text: 'complete: Captions on' }])
+    const { session, states } = makeWalkthroughSession({
+      ...fx,
+      customInspect(context, obs, signal) {
+        if (context.phase === 'resume') resumed = context
+        return inspect(context, obs, signal)
+      },
+      async onSleep(ms, signal, tick) {
+        fx.world.animationTick++
+        if (tick === 2) {
+          reached.resolve()
+          await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))
+        }
+      },
+    })
+    const task = session.submit(guideGoal)
+    await reached.promise
+    assert.equal(session.state.walkthrough.stepNumber, 2)
+    if (voice) await session.submit('pause', { voice: true })
+    else session.takeOver()
+    await task
+    assert.equal(session.state.phase, 'paused')
+    await session.resume()
+    assert.deepEqual(resumed.completedSteps.map((s) => s.stepKey), ['click settings'])
+    assert.equal(resumed.completedSteps[0].evidence, settingsProof.stepEvidence)
+    assert.deepEqual(states.filter((s) => s.phase === 'running').map((s) => s.walkthrough.stepNumber), [1, 2, 2])
+    assert.equal(session.state.walkthrough.completedSteps, 2)
+  }
+})
+
+test('normal desktop commands preserve earlier annotations and never cancel a non-existent guide', async () => {
+  const { session, overlays, host } = makeWalkthroughSession(makeFixtureWorld())
+  Object.assign(session.config, { mode: 'local', guide: false })
+  host.walkthrough.cancel = () => assert.fail('no walkthrough to cancel')
+  await session.submit('圈出 300,300 A')
+  await session.submit('圈出 500,500 B')
+  assert.deepEqual(overlays.map((a) => a.name), ['mark', 'mark'])
+})
+
+test('guide Escape stops pending inspection and releases only a shortcut it owns', async () => {
+  const pending = deferred()
+  const entered = deferred()
+  const { session, overlays } = makeWalkthroughSession({
+    ...makeFixtureWorld(),
+    customInspect: () => { entered.resolve(); return pending.promise },
+  })
+  const keys = new Map()
+  const bind = createGuideEscape({
+    register(key, handler) {
+      if (keys.has(key)) return false
+      keys.set(key, handler)
+      return true
+    },
+    unregister: (key) => keys.delete(key),
+  }, () => session.escape(1000))
+  session.publish = (state) => bind(state.walkthrough?.active && !state.walkthrough.paused)
+  const run = session.submit(guideGoal)
+  await entered.promise
+  const press = keys.get('Escape')
+  press()
+  assert.equal(session.state.phase, 'idle')
+  assert.equal(keys.size, 0)
+  pending.resolve([settingsMark])
+  await run
+  assert.equal(overlays.some((a) => a.name === 'mark'), false)
+  keys.set('Escape', 'reserved')
+  assert.equal(bind(true), false)
+  bind(false)
+  assert.equal(keys.get('Escape'), 'reserved')
+})
+
+test('an independent AbortError from inspection leaves no running task or stale highlight', async () => {
+  const fx = makeFixtureWorld()
+  const { session, overlays } = makeWalkthroughSession({
+    ...fx,
+    customInspect(context) {
+      if (context.phase === 'verify') throw new DOMException('Capture interrupted', 'AbortError')
+      return [settingsMark]
+    },
+    onSleep: () => { fx.world.animationTick++ },
+  })
+  await session.submit(guideGoal)
+  assert.equal(session.state.phase, 'error')
+  assert.equal(session.controller, null)
+  assert.equal(overlays.at(-1).name, 'clear')
+})
+
+test('a background query containing how-to instructions cannot start or revise a foreground guide', async () => {
+  const { session, host } = makeWalkthroughSession(makeFixtureWorld())
+  let runs = 0
+  host.walkthrough.run = async () => { runs++; return { status: 'paused' } }
+  const query = 'background search docs.example.com for how to enable captions'
+  await session.submit(query)
+  assert.equal(session.state.backgroundBrowser.fallbackPrevented, true)
+  assert.equal(runs, 0)
+  await session.submit(guideGoal)
+  assert.equal(runs, 1)
+  session.config.backgroundBrowser = true
+  host.backgroundSearch = () => assert.fail('requires approval')
+  const revision = session.submit('Actually, ' + query, { voice: true })
+  assert.equal(session.state.phase, 'review')
+  assert.equal(session.state.backgroundApproval.domain, 'docs.example.com')
+  assert.equal(runs, 1)
+  session.review(session.state.id, false)
+  await revision
 })

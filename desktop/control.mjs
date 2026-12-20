@@ -206,7 +206,7 @@ export function createGuideOnlyDriver(_platform, display, { os = process.platfor
       pointerSample: false,
       pointerButtons: false,
       keyState: false,
-      emergencyStop: true,
+      emergencyStop: false,
       takeoverDetection: false,
       pointerBorrowReturn: false,
       focusTracking: Boolean(focus),

@@ -72,7 +72,8 @@ export const walkthroughInstructions = [
   'If the user is on an unrelated/wrong panel, the next target is hidden, or the screen is ambiguous, return ONLY {"actions":[{"name":"done","text":"paused: <short explanation of what to open or confirm>"}]}. Never guess or skip a required step.',
   'If the masked assistant panel covers the next target, return ONLY {"actions":[{"name":"movePanel"}]}.',
   'During verify (walkthrough.phase === "verify"), if walkthrough.currentStep is NOT yet visibly satisfied on screen, you MUST reuse walkthrough.currentStep.instruction verbatim as mark.label and point at that same target (updating x/y only if the control moved).',
-  'Otherwise, return ONLY ONE highlight for the single first unsatisfied step visible on screen: {"actions":[{"name":"mark","x":500,"y":320,"width":110,"height":60,"shape":"box","color":"blue","label":"<short single-step instruction>","note":"<exact visible UI state change that confirms this step succeeded>"}]}. Never reveal or highlight future steps.',
+  'Only during verify, when the latest view visibly confirms walkthrough.currentStep.expectedVisibleState, include verifiedStep (copy walkthrough.currentStep.stepKey exactly) and stepEvidence (describe the observed change in at most 200 characters) on the NEXT highlight. Otherwise omit both or set them to null. A moved or renamed control alone is not evidence.',
+  'For a step, return ONLY ONE highlight for the single first unsatisfied step visible on screen: {"actions":[{"name":"mark","x":500,"y":320,"width":110,"height":60,"shape":"box","color":"blue","label":"<short single-step instruction>","note":"<exact visible UI state change that confirms this step succeeded>"}]}. Never reveal or highlight future steps.',
 ].join(' ')
 
 export function plannerInstructions(task) {

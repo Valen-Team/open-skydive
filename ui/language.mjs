@@ -944,6 +944,7 @@ const translations = {
   '屏幕画面读取超时，请重试': 'Screen capture timed out. Please try again.',
   '无法读取屏幕画面，请重试': 'Could not capture the screen. Please try again.',
   '显示器状态持续变化，请稍后重试': 'Display state kept changing. Please try again shortly.',
+  '全局 Esc 不可用，请点击停止或在面板内按 Esc': 'Global Esc unavailable. Click Stop or press Esc in this panel.',
   继续引导: 'Resume guide',
   '请你操作 — 等待界面变化确认': 'Your turn — waiting for visible change',
   '已暂停 — 准备好后点击「继续引导」': 'Paused — click Resume guide when ready',
@@ -1115,6 +1116,7 @@ const translations = {
   "指令已更改，已暂停操作": "Instruction changed. Action paused.",
 }
 const spanishTranslations = {
+  'Global Esc unavailable. Click Stop or press Esc in this panel.': 'Esc no está disponible de forma global. Haz clic en Detener o presiona Esc en este panel.',
   'Resume guide': 'Reanudar guía',
   'Your turn — waiting for visible change': 'Tu turno. Estamos esperando un cambio visible.',
   'Paused — click Resume guide when ready': 'En pausa. Haz clic en Reanudar guía cuando quieras continuar.',
