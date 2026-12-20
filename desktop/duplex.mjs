@@ -11,10 +11,10 @@ const maxPartialDecisions = 4
 // Only whole control utterances bypass classification. "Cancel saving" can
 // change one step of an existing task, and "click Stop" can name a button.
 function localControl(text) {
-  const command = text.trim().replace(/[。.!！]+$/, '').trim()
-  if (/^(?:请?(?:暂停|先暂停|先等一下|停一下|等一下)|(?:please )?(?:pause|hold on))$/i.test(command))
+  const command = text.normalize('NFC').trim().replace(/[。.!！।॥]+$/u, '').trim()
+  if (/^(?:请?(?:暂停|先暂停|先等一下|停一下|等一下)|(?:please )?(?:pause|hold on)|অপেক্ষা করুন|রুকুন|रुकिए|थोड़ा रुकें)$/iu.test(command))
     return 'pause'
-  if (/^(?:请?(?:停|停止|停下|取消)(?:操作|任务|执行)?|(?:please )?(?:stop|cancel)(?: the (?:whole )?task)?(?: now)?)$/i.test(command))
+  if (/^(?:请?(?:停|停止|停下|取消)(?:操作|任务|执行)?|(?:please )?(?:stop|cancel)(?: the (?:whole )?task)?(?: now)?|থামুন|থামো|বাতিল(?: করুন)?|रुकें|रुको|रद्द करें|बंद करें)$/iu.test(command))
     return 'stop'
 }
 
@@ -156,9 +156,13 @@ export class SpeechTurns {
   // Reserve the input gate before the recognizer produces any words. Don't
   // open a turn, send a request or cancel a running task on energy alone.
   // During a growing utterance its semantic gate already owns the input.
-  onset(active = () => true) {
+  // Non-streaming offline recognizers (e.g. Whisper + VAD) emit no partials
+  // until an utterance finishes decoding, so skip the 3 s partial watchdog to
+  // avoid quarantining valid >2.2 s speech segments.
+  onset(active = () => true, { streaming = true } = {}) {
     this.discardSegment = false
     this.onBargeIn?.('onset')
+    if (!streaming) return false
     if (this.acoustic || (this.current && !this.current.committed)) return false
     const release = this.holdInput?.()
     if (!release && !this.current?.decision) return false

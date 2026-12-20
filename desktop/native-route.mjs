@@ -21,9 +21,10 @@ const planners = new Map([
   ['codex', planCodex],
 ])
 export const AX_VISION_SLOTS = new Set(['primary', 'alternate', 'deepseek', 'gemini', 'anthropic', 'chat'])
+export const SUPPORTED_AX_PLATFORMS = Object.freeze(new Set(['darwin', 'win32', 'linux']))
 
 export function supportsAxTree({ platform = process.platform, env = process.env } = {}) {
-  return platform === 'darwin' && env?.SKYDIVE_AX_TREE !== '0'
+  return SUPPORTED_AX_PLATFORMS.has(platform) && env?.SKYDIVE_AX_TREE !== '0'
 }
 
 // Every source of a proposal (early, spoken step, typed or follow-up) uses

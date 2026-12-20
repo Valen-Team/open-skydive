@@ -177,15 +177,24 @@ export function parseEspeakVoices(stdout) {
 export function detectTextLanguage(text, fallback = 'en') {
   if (typeof text === 'string') {
     if (/\p{Script=Han}/u.test(text)) return 'zh'
-    if (/[A-Za-z]/.test(text)) return 'en'
+    if (/[áéíóúüñ¿¡]/iu.test(text)) return 'es'
+    if (/[A-Za-z]/.test(text)) return String(fallback || 'en').toLowerCase().startsWith('es') ? 'es' : 'en'
   }
-  return String(fallback || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  const fb = String(fallback || 'en').toLowerCase()
+  return fb.startsWith('zh') ? 'zh' : fb.startsWith('es') ? 'es' : 'en'
 }
 
 export function pickOfflineVoice(voices, lang, platform = process.platform) {
   if (!Array.isArray(voices) || !voices.length) return null
-  const target = String(lang || 'en').toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  const raw = String(lang || 'en').toLowerCase()
+  const target = raw.startsWith('zh') ? 'zh' : raw.startsWith('es') ? 'es' : 'en'
   const matchesLang = voices.filter((v) => v.lang === target && !v.novelty)
+  if (target === 'es') {
+    for (const pref of ['es-419', 'es-ar', 'es-mx', 'es-us', 'es-es']) {
+      const hit = matchesLang.find((v) => v.locale?.toLowerCase() === pref)
+      if (hit) return hit
+    }
+  }
   if (platform === 'darwin') {
     const preferred = target === 'zh' ? MAC_PREFERRED_ZH : MAC_PREFERRED_EN
     for (const wanted of preferred) {
@@ -334,14 +343,19 @@ export function prepareSpeechText(raw, { typedTexts = [], maxChars = MAX_SPOKEN_
 // Only speak app-owned phrases, never state.text or review payloads.
 export function summarizeStateForSpeech(state, { lang = 'zh' } = {}) {
   if (!state || typeof state !== 'object') return ''
-  const en = String(lang || 'zh').toLowerCase().startsWith('en')
+  const code = String(lang || 'zh').toLowerCase()
+  const en = code.startsWith('en')
+  const es = code.startsWith('es')
   if (state.phase === 'review') {
-    if (state.messageReview) return en ? 'Please review before sending.' : '请确认发送消息'
-    if (state.taskReview) return en ? 'Please confirm typing.' : '请确认连续输入'
-    return en ? 'Please confirm the action.' : '请确认操作'
+    if (state.messageReview)
+      return es ? 'Confirma antes de enviar el mensaje.' : en ? 'Please review before sending.' : '请确认发送消息'
+    if (state.taskReview)
+      return es ? 'Confirma la escritura continua.' : en ? 'Please confirm typing.' : '请确认连续输入'
+    return es ? 'Confirma la acción.' : en ? 'Please confirm the action.' : '请确认操作'
   }
-  if (state.phase === 'done') return en ? 'Done.' : '已完成'
-  if (state.phase === 'error') return en ? 'The task stopped. Please try again.' : '操作已中断，请重新下令'
+  if (state.phase === 'done') return es ? 'Listo.' : en ? 'Done.' : '已完成'
+  if (state.phase === 'error')
+    return es ? 'La tarea se detuvo. Intenta de nuevo.' : en ? 'The task stopped. Please try again.' : '操作已中断，请重新下令'
   return ''
 }
 
@@ -523,7 +537,8 @@ export class LocalTts {
   }
 
   setLanguage(lang) {
-    this.language = String(lang || 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh'
+    const code = String(lang || 'zh').toLowerCase()
+    this.language = code.startsWith('en') ? 'en' : code.startsWith('es') ? 'es' : 'zh'
   }
 
   isGatingMic() {

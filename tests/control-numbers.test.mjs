@@ -17,7 +17,7 @@ import {
   verifyHitIdentity,
 } from '../desktop/control-numbers.mjs'
 import { createOverlayCaptureGuard } from '../desktop/virtual-pointer.mjs'
-import { registerShortcuts, shortcutCandidates } from '../desktop/window-policy.mjs'
+import { createShortcutManager } from '../desktop/global-ptt.mjs'
 import { executionSettings } from '../desktop/native-route.mjs'
 
 const AREA = { x: 100, y: 80, width: 1000, height: 800 }
@@ -733,15 +733,24 @@ test('overlay rendering, capture guard, executionSettings localAx/dryRun, and co
   applyOverlayAction(null, null, { name: 'clearControlNumbers' }, { numbersLayer })
   assert.equal(numbersLayer.children.length, 0)
 
-  // Shortcut slot registration aligns with 04-global-ptt-shortcuts
-  assert.equal(shortcutCandidates('darwin').controlNumbers[0], 'CommandOrControl+Shift+G')
-  const registered = registerShortcuts({ register: () => true }, 'darwin', {
-    toggle: () => {},
-    voice: () => {},
-    controlNumbers: () => {},
+  const registered = new Map()
+  const toggle = () => {}
+  const manager = createShortcutManager({
+    platform: 'darwin',
+    globalShortcut: {
+      register(key, handler) { registered.set(key, handler); return true },
+      unregister(key) { registered.delete(key) },
+    },
+    controlNumbersEnabled: () => true,
+    handlers: { controlNumbers: toggle },
   })
-  assert.equal(registered.controlNumbers, 'CommandOrControl+Shift+G')
-  assert.equal(registered.conflicts.controlNumbers, false)
+  const key = 'CommandOrControl+Shift+G'
+  assert.equal(manager.status().registered.controlNumbers, key)
+  assert.equal(registered.get(key), toggle)
+  manager.setSuspended(true)
+  assert.equal(registered.has(key), false)
+  manager.setSuspended(false)
+  assert.equal(registered.get(key), toggle)
 
   // executionSettings allows localAx in keyless local mode and dryRun mode without enabling remote axTree
   const s = executionSettings(
@@ -921,7 +930,7 @@ test('real macOS wheelSeq and X11 Button4-7 wheel mask immediately invalidate ac
 
 test('main.mjs invalidates controlNumbers on tray emergency-stop, external MCP cancel, and chooseRegion, and guards openAddress in dryRun', async () => {
   const mainSrc = readFileSync(new URL('../desktop/main.mjs', import.meta.url), 'utf8')
-  assert.match(mainSrc, /onEmergencyStop:\s*\(\)\s*=>\s*\{[\s\S]*?controlNumbers\.invalidate\('stopped'\)/)
+  assert.match(mainSrc, /onEmergencyStop:\s*\(\)\s*=>\s*triggerEmergencyStop\('tray-emergency-stop'\)[\s\S]*?function triggerEmergencyStop\([^)]*\)\s*\{[\s\S]*?controlNumbers\.invalidate\('stopped'\)/)
   assert.match(mainSrc, /function cancelExternalMcpTask\(\)\s*\{[\s\S]*?controlNumbers\.invalidate\('stopped'\)/)
   assert.match(mainSrc, /async function chooseRegion\([^)]*\)\s*\{[\s\S]*?controlNumbers\.invalidate\('area_changed'\)/)
   assert.match(mainSrc, /async openAddress\([^)]*\)\s*\{[\s\S]*?if\s*\(session\.config\.dryRun\)\s*throw Error/)

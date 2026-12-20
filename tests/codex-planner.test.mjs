@@ -641,6 +641,39 @@ test('SIGKILL escalates when child ignores SIGTERM, concurrent callers survive f
   assert.equal(existsSync(hungStatus.spawns[0].cwd), false)
 })
 
+test('macOS uses the same fallback PATH for npm Codex detection and app-server', { skip: process.platform === 'win32' }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'skydive codex-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const nvm = join(home, '.nvm/versions/node/v22.13.0/bin')
+  fs.mkdirSync(nvm, { recursive: true })
+  fs.writeFileSync(join(nvm, 'codex'), '#!/usr/bin/env node\n')
+  const path = '/usr/bin:/bin:/usr/sbin:/sbin'
+  const env = { HOME: home, PATH: path, NODE_OPTIONS: '--invalid', OPENAI_API_KEY: 'fake' }
+  for (const bin of ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local/bin'), nvm]) {
+    const binary = join(bin, 'codex')
+    const fake = createFakeCodexSpawn(defaultRpcHandler())
+    let versionEnv
+    const status = await readCodexStatus({
+      platform: 'darwin',
+      env,
+      exists: (file) => file === binary,
+      execFile: async (file, args, options) => {
+        if (file !== binary) throw Error('ENOENT')
+        versionEnv = options.env
+        return { stdout: 'codex-cli 0.179.0' }
+      },
+      spawn: fake.spawn,
+    })
+    assert.equal(status.cliVersion, '0.179.0')
+    assert.equal(status.binarySource, 'system')
+    assert.equal(fake.spawns[0].binary, binary)
+    assert.equal(versionEnv.PATH.startsWith(path + ':'), true)
+    assert.ok(versionEnv.PATH.split(':').includes(bin))
+    assert.deepEqual(fake.spawns[0].env, { HOME: home, PATH: versionEnv.PATH })
+    assert.equal(env.PATH, path)
+  }
+})
+
 test('readCodexStatus never triggers login or leaks email, and startCodexLogin supports official flow and cancellation', async () => {
   let loginStarts = 0
   let loginCancels = 0

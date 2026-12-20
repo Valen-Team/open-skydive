@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { modelFiles, modelName } from '../desktop/speech.mjs'
-import { installVoice, resolveTarCommand } from '../tools/voice-install.mjs'
+import { installVoice, parseVoiceInstallArgs, resolveTarCommand } from '../tools/voice-install.mjs'
 
 test('resolveTarCommand selects System32\\tar.exe on Windows when present and falls back safely', () => {
   assert.equal(
@@ -172,7 +172,6 @@ test('reinstall repairs an incomplete, zero-byte or non-directory speech pack ta
         env: {},
         fetchImpl: async () => new Response(payload),
         home: root,
-        target,
         expectedSha256: sha,
         log: () => {},
       })
@@ -184,6 +183,35 @@ test('reinstall repairs an incomplete, zero-byte or non-directory speech pack ta
       rmSync(root, { recursive: true, force: true })
     }
   }
+})
+
+test('custom targets never erase files, even for model names or late writes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-target-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const archive = join(root, 'archive.tar.bz2')
+  writeFileSync(archive, 'fixture')
+  const options = { archive, expectedSha256: createHash('sha256').update('fixture').digest('hex') }
+  const file = join(root, 'notes.txt')
+  writeFileSync(file, 'keep')
+  await assert.rejects(installVoice({ ...options, target: file }), /empty directory/)
+  await assert.rejects(installVoice({ downloadOnly: file }), /overwrite existing file/)
+  assert.equal(readFileSync(file, 'utf8'), 'keep')
+
+  const target = join(root, modelName)
+  mkdirSync(target)
+  const sentinel = join(target, 'notes.txt')
+  writeFileSync(sentinel, 'keep')
+  await assert.rejects(installVoice({ ...options, target }), /non-empty directory/)
+  assert.equal(readFileSync(sentinel, 'utf8'), 'keep')
+  rmSync(sentinel)
+  const exec = (_, args) => {
+    writeFileSync(sentinel, 'arrived during extraction')
+    const staged = join(args.at(-1), modelName)
+    mkdirSync(staged)
+    for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(staged, f), 'ok')
+  }
+  await assert.rejects(installVoice({ ...options, target, exec }), /ENOTEMPTY|EEXIST/)
+  assert.equal(readFileSync(sentinel, 'utf8'), 'arrived during extraction')
 })
 
 test('modelFiles rejects zero-byte token or ONNX files', () => {
@@ -209,6 +237,195 @@ test('modelFiles treats a file at the model path as not installed', () => {
     writeFileSync(target, 'not a directory')
     assert.equal(modelFiles(target), undefined)
     assert.equal(modelFiles(join(root, 'missing')), undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('modelFiles rejects symlinks and zero-byte bpe.model', () => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-symlink-'))
+  try {
+    const real = join(root, 'real')
+    mkdirSync(real, { recursive: true })
+    writeFileSync(join(real, 'tokens.txt'), 'a\n')
+    writeFileSync(join(real, 'encoder.onnx'), 'enc')
+    writeFileSync(join(real, 'decoder.onnx'), 'dec')
+    writeFileSync(join(real, 'joiner.onnx'), 'joi')
+    writeFileSync(join(real, 'bpe.model'), 'bpe')
+    assert.ok(modelFiles(real))
+
+    const linkedDir = join(root, 'linked-dir')
+    symlinkSync(real, linkedDir)
+    assert.equal(modelFiles(linkedDir), undefined)
+
+    const withSymlinkFile = join(root, 'linked-file')
+    mkdirSync(withSymlinkFile, { recursive: true })
+    for (const f of ['tokens.txt', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(withSymlinkFile, f), 'ok')
+    symlinkSync(join(real, 'encoder.onnx'), join(withSymlinkFile, 'encoder.onnx'))
+    assert.equal(modelFiles(withSymlinkFile), undefined)
+
+    const withEmptyBpe = join(root, 'empty-bpe')
+    mkdirSync(withEmptyBpe, { recursive: true })
+    for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(withEmptyBpe, f), 'ok')
+    writeFileSync(join(withEmptyBpe, 'bpe.model'), '')
+    assert.equal(modelFiles(withEmptyBpe), undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('parseVoiceInstallArgs and installVoice support --target, --download-only and verified offline archive import', async () => {
+  assert.deepEqual(parseVoiceInstallArgs(['/tmp/pack.tar.bz2']), {
+    archive: '/tmp/pack.tar.bz2',
+    target: undefined,
+    downloadOnly: undefined,
+  })
+  assert.deepEqual(parseVoiceInstallArgs(['--target', '/tmp/out', '--archive=/tmp/pack.tar.bz2']), {
+    archive: '/tmp/pack.tar.bz2',
+    target: '/tmp/out',
+    downloadOnly: undefined,
+  })
+  assert.deepEqual(parseVoiceInstallArgs(['--download-only', '/tmp/speech.tar.bz2']), {
+    archive: undefined,
+    target: undefined,
+    downloadOnly: '/tmp/speech.tar.bz2',
+  })
+  assert.throws(() => parseVoiceInstallArgs(['--download-only', '/tmp/a', '--target', '/tmp/b']), /cannot be combined/)
+  assert.throws(() => parseVoiceInstallArgs(['--target']), /Missing value/)
+  assert.throws(() => parseVoiceInstallArgs(['--unknown']), /Unknown option/)
+
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-offline-'))
+  try {
+    const payload = Buffer.from('verified-offline-archive')
+    const sha = createHash('sha256').update(payload).digest('hex')
+    const archiveFile = join(root, 'downloaded', 'speech.tar.bz2')
+    let fetches = 0
+    const fetchImpl = async () => {
+      fetches++
+      return new Response(payload)
+    }
+
+    // 1. --download-only fetches once, verifies SHA-256, and skips re-download on second call.
+    const downloaded = await installVoice({
+      downloadOnly: archiveFile,
+      envFile: join(root, '.env'),
+      env: { SKYDIVE_VOICE_URL: 'https://downloads.example/speech.tar.bz2' },
+      fetchImpl,
+      expectedSha256: sha,
+      log: () => {},
+    })
+    assert.equal(downloaded, true)
+    assert.equal(fetches, 1)
+    assert.deepEqual(readFileSync(archiveFile), payload)
+
+    const skipped = await installVoice({
+      downloadOnly: archiveFile,
+      envFile: join(root, '.env'),
+      env: { SKYDIVE_VOICE_URL: 'https://downloads.example/speech.tar.bz2' },
+      fetchImpl,
+      expectedSha256: sha,
+      log: () => {},
+    })
+    assert.equal(skipped, false)
+    assert.equal(fetches, 1)
+
+    // 2. Offline archive import into custom --target works with zero network calls.
+    const targetDir = join(root, 'custom-target')
+    const imported = await installVoice({
+      archive: archiveFile,
+      target: targetDir,
+      expectedSha256: sha,
+      fetchImpl: async () => {
+        throw Error('Offline import must not use network')
+      },
+      exec: (_cmd, args) => {
+        const dest = join(args[args.indexOf('-C') + 1], modelName)
+        mkdirSync(dest, { recursive: true })
+        for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(dest, f), 'ok')
+      },
+      log: () => {},
+    })
+    assert.equal(imported, true)
+    assert.ok(modelFiles(targetDir))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('installVoice refuses directory targets for --download-only and non-empty arbitrary directories for --target', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-guards-'))
+  try {
+    const existingDir = join(root, 'keep-me-download-dir')
+    mkdirSync(existingDir, { recursive: true })
+    const keepFile = join(existingDir, 'important.txt')
+    writeFileSync(keepFile, 'preserve')
+
+    let fetches = 0
+    let extracts = 0
+    await assert.rejects(
+      installVoice({
+        downloadOnly: existingDir,
+        envFile: join(root, '.env'),
+        env: { SKYDIVE_VOICE_URL: 'https://downloads.example/speech.tar.bz2' },
+        fetchImpl: async () => {
+          fetches++
+          return new Response('should-not-fetch')
+        },
+        log: () => {},
+      }),
+      /Expected a file path for --download-only, not a directory/,
+    )
+    assert.equal(fetches, 0)
+    assert.equal(existsSync(keepFile), true)
+    assert.equal(readFileSync(keepFile, 'utf8'), 'preserve')
+
+    const nonEmptyTarget = join(root, 'arbitrary-non-empty')
+    mkdirSync(nonEmptyTarget, { recursive: true })
+    const sentinel = join(nonEmptyTarget, 'user-data.txt')
+    writeFileSync(sentinel, 'do-not-wipe')
+
+    const archiveFile = join(root, 'valid.tar.bz2')
+    const archiveBytes = Buffer.from('valid-archive')
+    const sha = createHash('sha256').update(archiveBytes).digest('hex')
+    writeFileSync(archiveFile, archiveBytes)
+
+    await assert.rejects(
+      installVoice({
+        archive: archiveFile,
+        target: nonEmptyTarget,
+        expectedSha256: sha,
+        fetchImpl: async () => {
+          fetches++
+          return new Response('should-not-fetch')
+        },
+        exec: () => {
+          extracts++
+        },
+        log: () => {},
+      }),
+      /Refusing to overwrite non-empty directory/,
+    )
+    assert.equal(fetches, 0)
+    assert.equal(extracts, 0)
+    assert.equal(existsSync(sentinel), true)
+    assert.equal(readFileSync(sentinel, 'utf8'), 'do-not-wipe')
+
+    // Empty custom --target directory is still allowed (e.g. CI staging dir).
+    const emptyTarget = join(root, 'empty-voice-pack')
+    mkdirSync(emptyTarget, { recursive: true })
+    const installed = await installVoice({
+      archive: archiveFile,
+      target: emptyTarget,
+      expectedSha256: sha,
+      exec: (_cmd, args) => {
+        const dest = join(args[args.indexOf('-C') + 1], modelName)
+        mkdirSync(dest, { recursive: true })
+        for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(dest, f), 'ok')
+      },
+      log: () => {},
+    })
+    assert.equal(installed, true)
+    assert.ok(modelFiles(emptyTarget))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

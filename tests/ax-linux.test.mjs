@@ -1,7 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
 import koffi from 'koffi'
+import { createAxContext, modelAction } from '../src/actions.mjs'
+import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
+import { runAxWorker } from '../desktop/ax-worker.mjs'
+import { computeX11Occluders, createX11WindowStackReader } from '../desktop/x11.mjs'
+import { captureDesktopSample } from '../desktop/ax.mjs'
 import {
   LINUX_ROLE,
   createLinuxAxReader,
@@ -1240,4 +1246,429 @@ test('hitTest rejects stale, mismatched, sensitive, occluded and unrelated targe
   assert.equal(focusMoved.ok, false)
   assert.equal(focusMoved.reason, 'window_changed')
   assert.equal(focusApi.activeRefs, 0)
+})
+
+test('X11 top-level window stacking occludes covered controls in snapshot and hitTest, and detects occlusion_changed', () => {
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: {
+      role: LINUX_ROLE.FRAME,
+      parent: 'app',
+      rect: AREA,
+      states: { active: true },
+      children: ['btnVisible', 'btnCovered'],
+    },
+    btnVisible: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'win1',
+      name: 'Save',
+      rect: { x: 40, y: 40, width: 80, height: 30 },
+    },
+    btnCovered: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'win1',
+      name: 'Covered',
+      rect: { x: 620, y: 200, width: 100, height: 30 },
+    },
+  })
+  const stack = [
+    // Own panel window above target must not count as foreign occluder.
+    { id: 9001, pid: process.pid, rect: { x: 400, y: 0, width: 200, height: 60 }, visible: true },
+    // Higher-Z-order foreign window covering btnCovered.
+    { id: 2002, pid: 7777, rect: { x: 600, y: 160, width: 200, height: 120 }, visible: true },
+    // Target window.
+    { id: 1001, pid: 5000, rect: AREA, visible: true },
+  ]
+  const occ = computeX11Occluders(stack, { pid: 5000, xid: 1001, rect: AREA }, process.pid)
+  assert.equal(occ.ok, true)
+  assert.equal(occ.occluders.length, 1)
+
+  const api = makeFakeLinuxApi({
+    nodes,
+    hitMap: new Map([
+      ['80,55', 'btnVisible'],
+      ['670,215', 'btnCovered'],
+    ]),
+  })
+  api.sessionType = () => 'x11'
+  api.onScreenWindows = () => stack.map((w) => ({ ...w, rect: { ...w.rect } }))
+  const reader = createLinuxAxReader(api)
+
+  const snap = reader.snapshot({ pid: 5000, xid: 1001, area: AREA })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.candidates.length, 1)
+  assert.equal(snap.observation.candidates[0].name, 'Save')
+  assert.equal(snap.stats.occluderCount, 1)
+  assert.equal(snap.stats.skippedOccluded, 1)
+
+  const hitOk = reader.hitTest({
+    binding: snap.observation.bindings.c1,
+    xid: 1001,
+    point: { x: 80, y: 55 },
+    area: AREA,
+  })
+  assert.equal(hitOk.ok, true)
+  assert.equal(hitOk.matched, true)
+
+  // Higher-Z-order window moves over Save -> hitTest fails closed.
+  stack[1].rect = { x: 20, y: 20, width: 150, height: 80 }
+  const hitBlocked = reader.hitTest({
+    binding: snap.observation.bindings.c1,
+    xid: 1001,
+    point: { x: 80, y: 55 },
+    area: AREA,
+  })
+  assert.equal(hitBlocked.ok, false)
+  assert.equal(hitBlocked.reason, 'occluded_by_window')
+
+  // New occluder appearing between traversal and recheck rejects snapshot with occlusion_changed.
+  stack[1].rect = { x: 600, y: 160, width: 200, height: 120 }
+  let stackReads = 0
+  api.onScreenWindows = () => {
+    stackReads++
+    const copy = stack.map((w) => ({ ...w, rect: { ...w.rect } }))
+    if (stackReads === 2) {
+      copy.unshift({ id: 3003, pid: 8888, rect: { x: 20, y: 20, width: 120, height: 80 }, visible: true })
+    }
+    return copy
+  }
+  const snapChanged = reader.snapshot({ pid: 5000, xid: 1001, area: AREA })
+  assert.equal(snapChanged.ok, false)
+  assert.equal(snapChanged.reason, 'occlusion_changed')
+  assert.equal(api.activeRefs, 0)
+  assert.equal(api.doubleReleases, 0)
+})
+
+test('X11 uses root stacking even with a managed list and rejects truncated stacks', () => {
+  // The WM knows only the client. The root also contains an unmanaged popup above it.
+  let rootChildren = [10, 20]
+  const symbols = {
+    XOpenDisplay: () => 1,
+    XDefaultRootWindow: () => 1,
+    XGetXCBConnection: () => 1,
+    XCloseDisplay() {},
+    xcb_query_tree: (_, id) => id === 1 ? rootChildren : [],
+    xcb_query_tree_children_length: (ids) => ids.length,
+    xcb_query_tree_children: (ids) => ids,
+    xcb_intern_atom: (_, _only, _size, name) => ({ 8: { _NET_CLIENT_LIST_STACKING: 1, _NET_WM_PID: 2 }[name] || 0 }),
+    xcb_get_property: (_, _del, id, atom) => atom === 1 ? [10] : id === 10 ? [5000] : [],
+    xcb_get_property_value_length: (values) => values.length * 4,
+    xcb_get_property_value: (values) => values,
+    xcb_get_window_attributes: () => ({ 26: 2 }),
+    xcb_get_geometry: (_, id) => ({ 16: id === 10 ? [800, 600] : [200, 100] }),
+    xcb_translate_coordinates: (_, id) => ({ 1: 1, 12: id === 10 ? [0, 0] : [50, 50] }),
+  }
+  const reader = createX11WindowStackReader({
+    load: () => ({
+      func(decl) {
+        const name = decl.match(/(\w+)\(/)?.[1] ?? decl
+        return name.endsWith('_reply') ? (_, reply) => reply : symbols[name]
+      },
+    }),
+    struct: () => ({}),
+    free() {},
+    decode: (data, offset, count) => Array.isArray(data) ? data.slice(0, count) : data[offset],
+  }, { DISPLAY: ':1' })
+  const stack = reader.onScreenWindows()
+  assert.deepEqual(stack.map((w) => w.id), [20, 10])
+  const result = computeX11Occluders(stack, { pid: 5000, xid: 10, rect: stack[1].rect })
+  assert.deepEqual(result.occluders, [{ x: 50, y: 50, width: 200, height: 100 }])
+  rootChildren = Array.from({ length: 513 }, (_, i) => i + 10)
+  assert.equal(reader.onScreenWindows(), null)
+  reader.close()
+})
+
+test('Wayland guide does not pair an earlier screenshot with controls discovered in a new window', async () => {
+  const config = { desktop: true, axTree: true, guide: true, mode: 'vision', modelSlot: 'primary', brain: 'single' }
+  const area = { x: 0, y: 0, width: 800, height: 600 }
+  const panel = { x: 680, y: 0, width: 120, height: 40 }
+  const rawRect = { x: 60, y: 85, width: 80, height: 30 }
+  let active = 'A'
+  const sample = await captureDesktopSample({
+    task: { config },
+    provider: { textOnly: false },
+    signal: new AbortController().signal,
+    platform: 'linux',
+    sessionType: 'wayland',
+    focusToken: () => null,
+    getArea: () => area,
+    getDisplay: () => ({ bounds: area }),
+    getPanelBounds: () => panel,
+    assertDisplay() {},
+    captureWithMeta: async () => {
+      const frame = active
+      active = 'B'
+      return { frame, area, rawPanels: [panel], maskRects: [] }
+    },
+    getAxCollector: () => ({
+      async snapshot(req) {
+        assert.equal(req.allowActiveDiscovery, true)
+        return {
+          ok: true,
+          observation: {
+            observationId: 'obs-b',
+            windowId: active,
+            readOnly: true,
+            occlusionVerified: false,
+            candidates: [{ id: 'c1', role: 'button', name: 'Window B', x: 100, y: 100 }],
+            bindings: { c1: { id: 'c1', windowId: active, rawRect } },
+            protectedRects: [{ rawRect, focused: true }],
+          },
+        }
+      },
+    }),
+  })
+  assert.equal(sample.frame, 'A')
+  const ctx = createAxContext(sample.observation)
+  assert.equal(ctx.hitsProtected({ x: 100, y: 100 }), true)
+  assert.equal(ctx.sensitiveFocused, true)
+  assert.equal(uiControlsFor({ config, axContext: ctx }), null)
+  assert.equal(ctx.lookup('c1'), null)
+})
+
+test('Wayland session honestly restricts AT-SPI to read-only observation while preserving password protectedRects', () => {
+  const SECRET = 'WAYLAND_SECRET_4455'
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: {
+      role: LINUX_ROLE.FRAME,
+      parent: 'app',
+      rect: AREA,
+      states: { active: true },
+      children: ['btnSave', 'pwd'],
+    },
+    btnSave: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'win1',
+      name: 'Save',
+      rect: { x: 40, y: 40, width: 80, height: 30 },
+    },
+    pwd: {
+      role: LINUX_ROLE.PASSWORD_TEXT,
+      parent: 'win1',
+      name: SECRET,
+      states: { focused: true },
+      rect: { x: 40, y: 120, width: 220, height: 32 },
+    },
+  })
+  const api = makeFakeLinuxApi({
+    nodes,
+    hitMap: new Map([['80,55', 'btnSave']]),
+  })
+  api.sessionType = () => 'wayland'
+  const reader = createLinuxAxReader(api)
+
+  // Even without pid (Wayland has no focusTracking), active window discovery works read-only.
+  const snap = reader.snapshot({ pid: null, area: AREA, sessionType: 'wayland' })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.readOnly, true)
+  assert.equal(snap.observation.occlusionVerified, false)
+  assert.equal(snap.observation.candidates.length, 1)
+  assert.equal(snap.observation.sensitiveFocused, true)
+  assert.equal(snap.observation.protectedRects.length, 1)
+  assert.equal(snap.observation.protectedRects[0].focused, true)
+  assert.equal(JSON.stringify(snap).includes(SECRET), false)
+
+  // hitTest on Wayland fails closed (never confirms an unverified-occlusion click target).
+  const hit = reader.hitTest({
+    binding: snap.observation.bindings.c1,
+    point: { x: 80, y: 55 },
+    area: AREA,
+    sessionType: 'wayland',
+  })
+  assert.equal(hit.ok, false)
+  assert.equal(hit.reason, 'wayland_occlusion_unverified')
+  assert.equal(hit.readOnly, true)
+
+  // createAxContext blocks click binding while preserving mark and protectedRects.
+  const ctx = createAxContext(snap.observation)
+  assert.equal(ctx.readOnly, true)
+  assert.equal(ctx.sensitiveFocused, true)
+  assert.equal(ctx.hitsProtected({ x: 100, y: 135 }), true)
+  assert.equal(ctx.lock('c1'), false)
+  assert.throws(
+    () => modelAction({ name: 'click', target: 'c1', observationId: snap.observation.observationId }, null, ctx),
+    /只读观察/,
+  )
+  const marked = modelAction({ name: 'mark', target: 'c1', observationId: snap.observation.observationId }, null, ctx)
+  assert.equal(marked.name, 'mark')
+  assert.equal(api.activeRefs, 0)
+})
+
+test('Linux AT-SPI unknown password bounds cover window in protectedRects and suppress clickable candidates', () => {
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: {
+      role: LINUX_ROLE.FRAME,
+      parent: 'app',
+      rect: AREA,
+      states: { active: true },
+      children: ['btn', 'pwdMissing'],
+    },
+    btn: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'win1',
+      name: 'Submit',
+      rect: { x: 40, y: 40, width: 80, height: 30 },
+    },
+    pwdMissing: {
+      role: LINUX_ROLE.PASSWORD_TEXT,
+      parent: 'win1',
+      name: 'SECRET_NO_RECT',
+      rect: null,
+    },
+  })
+  const api = makeFakeLinuxApi({ nodes })
+  const snap = createLinuxAxReader(api).snapshot({ pid: 5000, area: AREA })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.sensitiveBoundaryUnknown, true)
+  assert.equal(snap.observation.sensitiveFocused, true)
+  assert.equal(snap.observation.candidates.length, 0)
+  assert.equal(snap.observation.protectedRects[0].boundaryUnknown, true)
+  assert.equal(JSON.stringify(snap).includes('SECRET_NO_RECT'), false)
+  assert.equal(api.activeRefs, 0)
+})
+
+test('ax-worker wires linux platform backend cleanly', async () => {
+  const port = new EventEmitter()
+  const replies = []
+  let selectedPlatform = null
+  let closedBackend = false
+  port.postMessage = (m) => replies.push(m)
+  port.close = () => {}
+
+  runAxWorker(port, { platform: 'linux' }, (plat) => {
+    selectedPlatform = plat
+    return {
+      snapshot: () => ({ ok: true, observation: { observationId: 'lin-obs', candidates: [] }, stats: { elapsedMs: 2 } }),
+      close() {
+        closedBackend = true
+      },
+    }
+  })
+
+  port.emit('message', { type: 'warmup' })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(selectedPlatform, 'linux')
+  assert.deepEqual(replies[0], { type: 'ready', ok: true })
+  port.emit('message', { type: 'close' })
+  assert.equal(closedBackend, true)
+})
+
+test('X11 focus-proxy subwindow XID resolution, GTK CSD/SSD frame tolerance, reparented clientIds, and preserved binding.xid', () => {
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: {
+      role: LINUX_ROLE.FRAME,
+      parent: 'app',
+      rect: { x: 100, y: 100, width: 800, height: 600 },
+      states: { active: true },
+      children: ['btnSave'],
+    },
+    btnSave: {
+      role: LINUX_ROLE.PUSH_BUTTON,
+      parent: 'win1',
+      name: 'Save',
+      rect: { x: 140, y: 150, width: 80, height: 30 },
+    },
+  })
+
+  // 1. GTK3/4 CSD window has 26px shadow per side (52px width/height delta) and XGetInputFocus returns a 1x1 focus-proxy subwindow 0x9999.
+  const csdStack = [
+    { id: 0x2002, pid: 7777, rect: { x: 700, y: 400, width: 200, height: 150 }, visible: true },
+    { id: 0x1001, pid: 5000, rect: { x: 74, y: 74, width: 852, height: 652 }, visible: true },
+  ]
+  const api = makeFakeLinuxApi({
+    nodes,
+    hitMap: new Map([['180,165', 'btnSave']]),
+  })
+  api.sessionType = () => 'x11'
+  api.onScreenWindows = () => csdStack.map((w) => ({ ...w, rect: { ...w.rect } }))
+  api.ancestorXids = (xid) => (xid === 0x9999 ? [0x9999, 0x5555, 0x1001] : [xid])
+  const reader = createLinuxAxReader(api)
+
+  const snap = reader.snapshot({ pid: 5000, xid: 0x9999, area: { x: 0, y: 0, width: 1200, height: 900 } })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.candidates.length, 1)
+  assert.equal(snap.observation.bindings.c1.xid, 0x1001)
+  assert.equal(snap.stats.occluderCount, 1)
+
+  // hitTest without explicit request.xid uses preserved binding.xid seamlessly.
+  const hit = reader.hitTest({
+    binding: snap.observation.bindings.c1,
+    point: { x: 180, y: 165 },
+    area: { x: 0, y: 0, width: 1200, height: 900 },
+  })
+  assert.equal(hit.ok, true)
+  assert.equal(hit.matched, true)
+
+  // 2. Unparented focus-proxy XID (0x8888 not in stack or ancestors) falls back to PID + geometry match.
+  const proxyFallback = computeX11Occluders(
+    csdStack,
+    { pid: 5000, xid: 0x8888, ancestorXids: [0x8888], rect: { x: 100, y: 100, width: 800, height: 600 } },
+    process.pid,
+  )
+  assert.equal(proxyFallback.ok, true)
+  assert.equal(proxyFallback.matched.id, 0x1001)
+
+  // 3. Explicit top-level XID in stack with wrong PID still fails closed (no fallback to another window).
+  const mismatchListed = computeX11Occluders(
+    csdStack,
+    { pid: 5000, xid: 0x2002, rect: { x: 100, y: 100, width: 800, height: 600 } },
+    process.pid,
+  )
+  assert.equal(mismatchListed.ok, false)
+  assert.equal(mismatchListed.reason, 'window_unconfirmed')
+
+  // 4. SSD WM titlebar (38px height delta) and reparented query_tree frame with clientIds match cleanly.
+  const ssdReparentedStack = [
+    { id: 0x3001, pid: 5000, clientIds: [0x1001], rect: { x: 100, y: 62, width: 800, height: 638 }, visible: true },
+  ]
+  const ssdMatch = computeX11Occluders(
+    ssdReparentedStack,
+    { pid: 5000, xid: 0x1001, rect: { x: 100, y: 100, width: 800, height: 600 } },
+    process.pid,
+  )
+  assert.equal(ssdMatch.ok, true)
+  assert.equal(ssdMatch.matched.id, 0x3001)
+  assert.equal(api.activeRefs, 0)
+})
+
+test('Wayland read-only AX omits uiControls in operate vision turns while keeping protectedRects and guide mark targets', () => {
+  const ctx = createAxContext({
+    observationId: 'obs-wayland-ro',
+    windowId: '5000:win1',
+    scope: { area: AREA, panels: [] },
+    candidates: [{ id: 'c1', role: 'button', name: 'Save', x: 100, y: 100, width: 80, height: 30 }],
+    bindings: { c1: { id: 'c1', pid: 5000, windowId: '5000:win1', rawRect: { x: 60, y: 85, width: 80, height: 30 } } },
+    protectedRects: [{ rawRect: { x: 40, y: 200, width: 200, height: 30 }, focused: true }],
+    sensitiveFocused: true,
+    readOnly: true,
+    occlusionVerified: false,
+  })
+
+  // Operate mode: uiControls and AX click instructions are withheld so vision falls back cleanly to coordinates.
+  const operateTask = {
+    goal: 'Click Save',
+    config: { desktop: true, mode: 'vision', guide: false, axTree: true },
+    history: [],
+    memory: [],
+    rounds: 1,
+    axContext: ctx,
+  }
+  assert.equal(uiControlsFor(operateTask), null)
+  assert.doesNotMatch(systemInstructions('BASE', operateTask), /uiControls/)
+  assert.equal(JSON.parse(requestText(operateTask)).uiControls, undefined)
+  // Safety-floor protection remains active on the observation context.
+  assert.equal(ctx.sensitiveFocused, true)
+  assert.equal(ctx.hitsProtected({ x: 100, y: 215 }), true)
+
+  // Guide mode: read-only mark targets remain available.
+  const guideTask = { ...operateTask, config: { ...operateTask.config, guide: true } }
+  assert.equal(uiControlsFor(guideTask)?.length, 1)
+  assert.equal(JSON.parse(requestText(guideTask)).uiControls[0].id, 'c1')
 })

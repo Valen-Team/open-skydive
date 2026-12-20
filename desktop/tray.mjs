@@ -91,8 +91,33 @@ export function syncLoginItem(app, platform = process.platform, openAtLogin = fa
   }
 }
 
-function menuLabels(en) {
-  return en
+function normalizeLanguage(language) {
+  if (language === true) return 'en'
+  if (language === false || language == null) return 'zh'
+  const raw = String(language).toLowerCase()
+  if (raw.startsWith('es')) return 'es'
+  if (raw.startsWith('en')) return 'en'
+  return 'zh'
+}
+
+function menuLabels(language) {
+  const lang = normalizeLanguage(language)
+  if (lang === 'es') {
+    return {
+      show: 'Mostrar panel de control',
+      hide: 'Ocultar en la bandeja',
+      startVoice: 'Empezar a escuchar',
+      stopVoice: 'Dejar de escuchar',
+      emergencyStop: 'Parada de emergencia',
+      startupOptions: 'Opciones de inicio y bandeja',
+      keepInTray: 'Mantener en la bandeja al cerrar',
+      openAtLogin: 'Iniciar en silencio al encender',
+      listenOnReveal: 'Escuchar automáticamente al mostrar',
+      quit: 'Salir de Open Skydive',
+      tooltip: 'Open Skydive',
+    }
+  }
+  return lang === 'en'
     ? {
         show: 'Show control panel',
         hide: 'Hide to tray',
@@ -467,8 +492,8 @@ export function createTrayController({
     destroyTrayIcon()
   }
 
-  function setLanguage(english) {
-    isEnglish = english === true
+  function setLanguage(language) {
+    isEnglish = normalizeLanguage(language)
     if (tray && !tray.isDestroyed?.()) {
       tray.setToolTip?.(menuLabels(isEnglish).tooltip)
       refreshMenu()

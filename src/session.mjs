@@ -423,7 +423,8 @@ const staleMessages = {
 function liveErrorOutcome(task, error, dryRun = false) {
   const msg = error?.message || '操作中断'
   const executedActions = task.history.slice()
-  const acted = !dryRun && task.history.some(isInput)
+  // A driver can fail partway through a multi-chunk input, before history is updated.
+  const acted = !dryRun && (task.inputInFlight || task.history.some(isInput))
   // Once at least one real input was already dispatched to the OS, any
   // subsequent verification failure, focus switch or error MUST report
   // status="unknown" with executed=true so the model never retries blindly.
@@ -716,7 +717,7 @@ export class Session {
             ? {
                 status: 'unknown',
                 reason: this.task.inputInFlight ? 'interrupted_in_flight' : 'interrupted_after_action',
-                executed: acted,
+                executed: Boolean(acted || this.task.inputInFlight),
                 verified: false,
                 uncertain: true,
                 executedActions: this.task.history.slice(),
@@ -916,8 +917,16 @@ export class Session {
     this.scroll = null
     // Direct URL commands are accepted only here, from a complete user request.
     // Model actions and MCP actions cannot dispatch browser launches.
-    const navigation = !live && this.host.openAddress && this.config.desktop && !this.config.guide &&
-      this.config.quick !== false && !revisions && !flow?.started ? browserAddress(goal) : null
+    const navigation =
+      !live &&
+      (this.host.openAddress || this.config.dryRun) &&
+      this.config.desktop &&
+      !this.config.guide &&
+      this.config.quick !== false &&
+      !revisions &&
+      !flow?.started
+        ? browserAddress(goal)
+        : null
     this.task = {
       activity: (voice && !revisions && !navigation && voiceActivity) || new Activity(),
       goal,
@@ -925,7 +934,7 @@ export class Session {
       revisionTarget: revisions ? prev.revisionTarget : undefined,
       voice: Boolean(voice || live),
       flow: revisions || navigation || live ? undefined : flow,
-      ...(live && { live }),
+      ...(live && { live, liveSource: live.provider || 'gemini-live' }),
       history: [],
       pending: [],
       rounds: 0,
@@ -949,10 +958,10 @@ export class Session {
     const plan = planLocal(text.trim())
     // The last step is the local parser's completion marker.
     if (plan.length - 1 > 8) throw Error('每次必须提供 1 到 8 个动作')
-    return this.#startExternal(plan, text, onAccepted)
+    return this.#startExternal(plan, text, { onAccepted })
   }
 
-  submitActions(list, goal = 'MCP action', { onAccepted } = {}) {
+  submitActions(list, goal = 'MCP action', options = {}) {
     if (!Array.isArray(list) || !list.length || list.length > 8) {
       throw Error('每次必须提供 1 到 8 个动作')
     }
@@ -973,10 +982,10 @@ export class Session {
     if (validated.at(-1).name !== 'done') validated.push({ name: 'done', text: '已完成' })
     if (validated.slice(0, -2).some((a) => a.name === 'movePanel'))
       throw Error('移动控制条后请重新观察屏幕再提交动作')
-    return this.#startExternal(validated, goal, onAccepted)
+    return this.#startExternal(validated, goal, options)
   }
 
-  #startExternal(pending, goal, onAccepted) {
+  #startExternal(pending, goal, { onAccepted, prepare, assertTarget }) {
     if (
       this.config.guide &&
       pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
@@ -997,6 +1006,8 @@ export class Session {
       voice: false,
       history: [],
       pending,
+      prepare,
+      assertTarget,
       rounds: 1,
       roundLimit: this.roundsPerCheckpoint,
       stepLimit: this.stepsPerCheckpoint,
@@ -1090,6 +1101,12 @@ export class Session {
   }
 
   async runTask(task, cfg, previous, parent) {
+    // Start external preflight under the same cancellation as the input it guards.
+    if (task.prepare) {
+      await untilAbort(task.prepare(parent), parent)
+      parent.throwIfAborted()
+      task.assertTarget?.()
+    }
     if (task.navigation) {
       task.activity.route = 'local'
       if (cfg.dryRun) {
@@ -1149,7 +1166,7 @@ export class Session {
         task.activity.route = 'local'
         const quick = !task.live && task.rounds === 1 && !task.flow && !task.revisions ? quickPlan(task.goal, cfg, previous) : null
         task.local = !task.live && (cfg.mode === 'local' || !!quick)
-        if (!task.local) task.activity.route = task.live ? 'gemini-live' : cfg.mode
+        if (!task.local) task.activity.route = task.live ? (task.live.provider || 'gemini-live') : cfg.mode
         if (!task.local) task.turn = new PlanningTurn(parent, this.host.timing)
         const next =
           quick ??
@@ -1283,7 +1300,7 @@ export class Session {
         task.axContext?.invalidate()
         task.axContext = null
         task.turn?.abort()
-        if (task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll') {
+        if (!cfg.dryRun && task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll') {
           const first = task.history[0]
           const horizontal = Boolean(first.dx && !first.dy)
           this.scroll = {
@@ -1493,6 +1510,7 @@ export class Session {
         local: task.local,
         external: task.external,
         voice: task.voice,
+        live: Boolean(task.live),
         flow: !!task.flow,
         focus,
         focusName: activeFocusName,
@@ -1746,13 +1764,14 @@ export class Session {
             a,
             cfg,
             signal,
-            () => {
+            (position) => {
               // A new utterance can start during pointer travel or focus restore.
               // Never send a key or mouse-down on the preceding approval then.
               if (guardVoice && (dispatchEpoch !== task.voiceEpoch || this.voiceHold?.task === task))
                 throw Error('指令未确认，已暂停操作')
               if (axClick) verifyAx.assertBinding()
               assertFocus()
+              task.assertTarget?.(position)
             },
             beforePress,
             verifyAx,

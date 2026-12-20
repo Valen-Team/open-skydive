@@ -452,6 +452,7 @@ export function evaluateApproval(a, config, ctx = {}) {
     !ctx.local &&
     !ctx.external &&
     !ctx.voice &&
+    !ctx.live &&
     !ctx.flow
 
   // Stage ②: Unwaivable safety floor across all three policies.

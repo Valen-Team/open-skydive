@@ -87,7 +87,8 @@ export const axInstructions = [
 
 export function uiControlsFor(task) {
   if (!task || task.reviewing || task.verifyingGoal || task.controls || task.landmarks || !task.axContext) return null
-  return typeof task.axContext.promptControls === 'function' ? task.axContext.promptControls() : null
+  if (typeof task.axContext.promptControls !== 'function') return null
+  return task.axContext.promptControls({ allowReadOnly: task.config?.guide === true })
 }
 
 export function systemInstructions(basePrompt, task) {

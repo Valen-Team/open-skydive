@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { tesseractEnv } from './ocr.mjs'
-import { modelFiles } from './speech.mjs'
+import { listSpeechPacks, resolveVoice } from './speech.mjs'
 import { isWaylandPortalDisabled, isWaylandSession, waylandPortalHelperPath, waylandProbeEnv } from './wayland.mjs'
 import { pickOfflineVoice, probeLocalTts } from './tts.mjs'
 
@@ -275,10 +275,37 @@ export async function runDoctor({
   systemPreferences = null,
   config = null,
   exec = execFileAsync,
-  checkVoice = modelFiles,
+  checkVoice = null,
+  resourcesPath,
+  appRoot,
   checkTts = probeLocalTts,
 } = {}) {
-  const voiceReady = Boolean(checkVoice(config?.voicePath || env.SKYDIVE_ASR_DIR))
+  const explicitVoicePath = config?.voicePath || env.SKYDIVE_ASR_DIR
+  const customVoiceCheck = typeof checkVoice === 'function'
+  const resolveOpts = { voicePath: explicitVoicePath, env, resourcesPath, appRoot }
+  const resolvedVoice = customVoiceCheck ? null : resolveVoice(resolveOpts)
+  const packs = customVoiceCheck ? null : listSpeechPacks(resolveOpts)
+  const zhEnPack = customVoiceCheck ? null : packs.find((p) => p.id === 'zh-en')
+  const multiPack = customVoiceCheck ? null : packs.find((p) => p.id === 'multilingual')
+  const zhEnReady = customVoiceCheck ? Boolean(checkVoice(explicitVoicePath)) : Boolean(zhEnPack?.installed)
+  const multilingualReady = customVoiceCheck ? false : Boolean(multiPack?.installed)
+  const voiceReady = zhEnReady || multilingualReady || Boolean(resolvedVoice)
+  const sourceTag =
+    resolvedVoice?.source === 'bundled'
+      ? ' (bundled)'
+      : resolvedVoice?.source === 'env'
+        ? ' (custom)'
+        : ''
+  const speechDetail = voiceReady
+    ? [
+        zhEnReady ? 'Sherpa-ONNX (Mandarin & English)' : '',
+        multilingualReady ? 'Whisper Base + Silero VAD (bn/hi/zh/en/auto)' : '',
+      ]
+        .filter(Boolean)
+        .join(' + ') +
+      ' ready' +
+      sourceTag
+    : 'not installed (optional)'
   const waylandChecks = platform === 'linux' && isWaylandSession(env) ? [await checkWaylandPortal(exec, env)] : []
   const checks = [
     checkNode(nodeVersion),
@@ -289,7 +316,7 @@ export async function runDoctor({
       id: 'speech',
       label: 'Offline Speech Pack',
       status: voiceReady ? 'ok' : 'warn',
-      detail: voiceReady ? 'Sherpa-ONNX (Mandarin & English) ready' : 'not installed (optional)',
+      detail: speechDetail,
       fix: voiceReady ? '' : 'Run `npm run voice:install` or click Settings → Download speech pack.',
     },
     await checkLocalTts(checkTts, platform, env),

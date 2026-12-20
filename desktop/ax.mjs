@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { isAxClick } from '../src/actions.mjs'
 import { compareEvidence } from './capture.mjs'
-import { AX_VISION_SLOTS, supportsAxTree } from './native-route.mjs'
+import { AX_VISION_SLOTS, SUPPORTED_AX_PLATFORMS, supportsAxTree } from './native-route.mjs'
 
 const DEFAULT_BUDGET_MS = 150
 const COLD_START_GRACE_MS = 350
@@ -43,6 +44,22 @@ export function isLocalAxEnabled(config, runtime) {
 
 export function canUseAxCollector(config, runtime) {
   return Boolean(config?.desktop && (config.localAx === true || config.axTree === true) && supportsAxTree(runtime))
+}
+
+export function isEligibleAxPlan(task, provider) {
+  const cfg = task?.config
+  return Boolean(
+    cfg?.desktop &&
+      cfg.axTree === true &&
+      cfg.mode === 'vision' &&
+      cfg.brain === 'single' &&
+      !cfg.prelocate &&
+      !cfg.localOcr &&
+      !task.reviewing &&
+      !task.landmarks &&
+      AX_VISION_SLOTS.has(cfg.modelSlot) &&
+      !provider?.textOnly,
+  )
 }
 
 export function resolveAxFocusTarget(
@@ -155,7 +172,7 @@ export function localAxFallbackHint(reason, { platform = process.platform, wayla
   }
 }
 
-// Local-only read access for control numbering (07b) and workflow targeting.
+// Local-only read access for control numbering (07b) and workflow targeting (09).
 // Strictly isolated from model prompts, history, and remote planners.
 export function createLocalAxAccess({
   getConfig,
@@ -176,21 +193,45 @@ export function createLocalAxAccess({
   excludePid = process.pid,
 } = {}) {
   let cached = null
+  let activeScope = null
 
   const isAuthorized = () => Boolean(hasControl?.() && isLocalAxEnabled(getConfig?.(), runtime))
   const currentSessionType = () => (typeof sessionType === 'function' ? sessionType() : sessionType)
 
   function clear() {
+    activeScope = null
     cached = null
   }
 
   function close() {
-    cached = null
+    clear()
     onClose?.()
   }
 
+  function scopeIsCurrent(scope) {
+    try {
+      assertAuthorized()
+      return (
+        isAuthorized() &&
+        scope.focus === getFocusToken?.() &&
+        scope.sessionType === currentSessionType() &&
+        sameRect(scope.area, getArea?.()) &&
+        sameRectList(scope.panels, getPanels?.() ?? []) &&
+        sameRectList(scope.maskRects, getMaskRects?.() ?? []) &&
+        isDeepStrictEqual(scope.display, getDisplay?.() ?? null)
+      )
+    } catch {
+      return false
+    }
+  }
+
+  function currentEntry() {
+    if (cached && !scopeIsCurrent(cached.scope)) clear()
+    return cached
+  }
+
   function getCached() {
-    if (!isAuthorized() || !cached) return null
+    if (!currentEntry()) return null
     return {
       observation: cached.observation,
       numbered: cached.numbered,
@@ -254,6 +295,16 @@ export function createLocalAxAccess({
       }
     }
 
+    clear()
+    const scope = {
+      focus: startFocus,
+      sessionType: st,
+      area: startArea,
+      panels: startPanels,
+      maskRects,
+      display: structuredClone(getDisplay?.() ?? null),
+    }
+    activeScope = scope
     const displays = getDisplays?.() ?? null
     const res = await collector.snapshot(
       {
@@ -261,7 +312,7 @@ export function createLocalAxAccess({
         area: startArea,
         panels: startPanels,
         maskRects,
-        display: getDisplay?.() ?? null,
+        display: scope.display,
         ...(Array.isArray(displays) ? { displays } : {}),
         ...(st ? { sessionType: st } : {}),
         excludePid,
@@ -269,43 +320,9 @@ export function createLocalAxAccess({
       },
       signal,
     )
-    if (signal?.aborted) {
-      return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: res?.stats ?? { elapsedMs: 0 } }
-    }
-    if (!isAuthorized()) {
-      clear()
-      return {
-        ok: false,
-        reason: 'local_ax_disabled',
-        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
-    }
-    try {
-      assertAuthorized()
-    } catch {
-      clear()
-      return {
-        ok: false,
-        reason: 'scope_changed',
-        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
-    }
-    const afterArea = getArea?.()
-    const afterPanels = getPanels?.() ?? []
-    if (
-      getFocusToken?.() !== startFocus ||
-      !sameRect(afterArea, startArea) ||
-      !sameRectList(afterPanels, startPanels)
-    ) {
-      clear()
-      return {
-        ok: false,
-        reason: 'scope_changed',
-        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
+    if (signal?.aborted || scope !== activeScope || !scopeIsCurrent(scope)) {
+      const reason = signal?.aborted ? 'aborted' : !isAuthorized() ? 'local_ax_disabled' : 'scope_changed'
+      return { ok: false, reason, hint: localAxFallbackHint(reason, { platform, wayland }), stats: res?.stats }
     }
     if (!res?.ok || !res.observation) {
       clear()
@@ -318,19 +335,18 @@ export function createLocalAxAccess({
       }
     }
     const numbered = numberAxCandidates(res.observation)
-    cached = {
-      observation: res.observation,
-      numbered,
-      capturedAt: res.observation.capturedAt ?? performance.now(),
-      scope: { area: startArea, panels: startPanels },
+    if (!target.allowActiveDiscovery) {
+      cached = {
+        observation: res.observation,
+        numbered,
+        capturedAt: res.observation.capturedAt ?? performance.now(),
+        scope,
+      }
     }
     return {
       ok: true,
       observation: res.observation,
       numbered,
-      focusToken: startFocus,
-      area: startArea,
-      panels: startPanels,
       readOnly: res.observation.readOnly === true,
       occlusionVerified: res.observation.occlusionVerified !== false,
       stats: res.stats,
@@ -352,19 +368,21 @@ export function createLocalAxAccess({
     if (signal?.aborted) {
       return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: { elapsedMs: 0 } }
     }
-    try {
-      assertAuthorized()
-    } catch {
-      clear()
+    const entry = currentEntry()
+    if (wayland || entry?.observation.readOnly === true) {
       return {
         ok: false,
-        reason: 'unauthorized_scope',
-        hint: localAxFallbackHint('unauthorized_scope', { platform, wayland }),
-        stats: { elapsedMs: 0 },
+        reason: 'wayland_occlusion_unverified',
+        readOnly: true,
+        hint: localAxFallbackHint('wayland_occlusion_unverified', { platform, wayland }),
       }
     }
-    const binding = options.binding
-    if (!binding || typeof binding !== 'object') {
+    const id = options.binding?.id ?? (Number.isInteger(options.number)
+      ? entry?.numbered[options.number - 1]?.id
+      : options.id)
+    const bindings = entry?.observation.bindings
+    const binding = bindings && Object.hasOwn(bindings, id) ? bindings[id] : null
+    if (!binding || (options.binding && !isDeepStrictEqual(binding, options.binding))) {
       return {
         ok: false,
         reason: 'invalid_binding',
@@ -372,6 +390,15 @@ export function createLocalAxAccess({
         stats: { elapsedMs: 0 },
       }
     }
+    if (entry.observation.sensitiveBoundaryUnknown === true) {
+      return {
+        ok: false,
+        reason: 'sensitive_boundary_unknown',
+        hint: localAxFallbackHint('sensitive_boundary_unknown', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+
     const point =
       options.point ??
       (binding.rawRect
@@ -382,8 +409,8 @@ export function createLocalAxAccess({
         : null)
     if (
       point &&
-      Array.isArray(cached?.observation?.protectedRects) &&
-      cached.observation.protectedRects.some((p) => pointInRawRect(point, p?.rawRect))
+      Array.isArray(entry.observation.protectedRects) &&
+      entry.observation.protectedRects.some((p) => pointInRawRect(point, p?.rawRect))
     ) {
       return {
         ok: false,
@@ -402,10 +429,7 @@ export function createLocalAxAccess({
         stats: { elapsedMs: 0 },
       }
     }
-    const rawArea = getArea?.()
-    const area = rawArea ? { ...rawArea } : null
-    const panels = (getPanels?.() ?? []).map((p) => ({ ...p }))
-    const maskRects = (getMaskRects?.() ?? []).map((r) => ({ ...r }))
+    const { area, panels, maskRects, display } = entry.scope
     const displays = getDisplays?.() ?? null
     const res = await collector.hitTest(
       {
@@ -414,7 +438,7 @@ export function createLocalAxAccess({
         area,
         panels,
         maskRects,
-        display: getDisplay?.() ?? null,
+        display,
         ...(Array.isArray(displays) ? { displays } : {}),
         ...(st ? { sessionType: st } : {}),
         excludePid,
@@ -422,14 +446,9 @@ export function createLocalAxAccess({
       },
       signal,
     )
-    if (!isAuthorized()) {
-      clear()
-      return {
-        ok: false,
-        reason: 'local_ax_disabled',
-        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
+    if (signal?.aborted || entry !== currentEntry()) {
+      const reason = signal?.aborted ? 'aborted' : !isAuthorized() ? 'local_ax_disabled' : 'scope_changed'
+      return { ok: false, reason, hint: localAxFallbackHint(reason, { platform, wayland }), stats: res?.stats }
     }
     if (!res?.ok || !res.matched) {
       const reason = res?.reason || 'target_mismatch'
@@ -447,6 +466,9 @@ export function createLocalAxAccess({
 
   return {
     isAuthorized,
+    observeFocus(id) {
+      if (activeScope && activeScope.focus !== id) clear()
+    },
     snapshot,
     hitTest,
     getCached,
@@ -455,28 +477,28 @@ export function createLocalAxAccess({
   }
 }
 
-export function isEligibleAxPlan(task, provider) {
-  const cfg = task?.config
-  return Boolean(
-    cfg?.desktop &&
-      cfg.axTree === true &&
-      cfg.mode === 'vision' &&
-      cfg.brain === 'single' &&
-      !cfg.prelocate &&
-      !cfg.localOcr &&
-      !task.reviewing &&
-      !task.landmarks &&
-      AX_VISION_SLOTS.has(cfg.modelSlot) &&
-      !provider?.textOnly,
-  )
-}
-
 // Speech previews use AX without a screenshot. Keep the original control
 // instance so a lock or a new desktop session invalidates a pending read.
-export async function captureAxPreview(control, collector, pid, signal) {
+export async function captureAxPreview(control, collector, focusOrPid, signal, options = {}) {
   control.assertDisplay()
+  const platform = options.platform ?? control.os ?? process.platform
+  const target = resolveAxFocusTarget(focusOrPid, {
+    platform,
+    resolvePid: options.resolvePid ?? ((id) => control.driver?.focusPid?.(id)),
+    excludePid: options.excludePid ?? process.pid,
+    sessionType: options.sessionType ?? null,
+  })
+  if (!target) return null
   const result = await collector.snapshot(
-    { pid, area: control.area, panels: [control.panel.getBounds()], display: control.display, budgetMs: 65 },
+    {
+      ...target,
+      area: control.area,
+      panels: [control.panel.getBounds()],
+      display: options.display ?? control.display,
+      ...(Array.isArray(options.displays) ? { displays: options.displays } : {}),
+      ...(options.sessionType ? { sessionType: options.sessionType } : {}),
+      budgetMs: 65,
+    },
     signal,
   )
   signal.throwIfAborted()
@@ -494,9 +516,13 @@ export async function captureDesktopSample({
   recentImage,
   captureWithMeta,
   focusToken,
+  resolvePid = null,
+  platform = process.platform,
+  sessionType = null,
   getPanelBounds,
   getArea,
   getDisplay,
+  getDisplays = null,
   assertDisplay,
   getAxCollector,
   excludePid = process.pid,
@@ -505,7 +531,7 @@ export async function captureDesktopSample({
   if (!isEligibleAxPlan(task, provider)) {
     return recentImage(signal, compact)
   }
-  const startPid = focusToken()
+  const startFocus = focusToken()
   const startArea = { ...getArea() }
   const startPanel = { ...getPanelBounds() }
   const cap = await captureWithMeta(signal, compact)
@@ -513,21 +539,25 @@ export async function captureDesktopSample({
   assertDisplay()
   const invalidScope = () =>
     cap.panelMoved ||
-    focusToken() !== startPid ||
+    focusToken() !== startFocus ||
     !sameRect(getArea(), startArea) ||
     !sameRect(getPanelBounds(), startPanel)
-  if (invalidScope() || !Number.isInteger(startPid) || startPid <= 0 || startPid === excludePid) {
+  const target = resolveAxFocusTarget(startFocus, { platform, resolvePid, excludePid, sessionType })
+  if (invalidScope() || !target) {
     return { frame: cap.frame, observation: null }
   }
   const collector = getAxCollector()
   if (!collector) return { frame: cap.frame, observation: null }
+  const displays = getDisplays?.() ?? null
   const axRes = await collector.snapshot(
     {
-      pid: startPid,
+      ...target,
       area: cap.area,
       panels: cap.rawPanels,
       maskRects: cap.maskRects,
       display: getDisplay(),
+      ...(Array.isArray(displays) ? { displays } : {}),
+      ...(sessionType ? { sessionType } : {}),
       excludePid,
       ...(budgetMs != null ? { budgetMs } : {}),
     },
@@ -538,7 +568,16 @@ export async function captureDesktopSample({
   if (invalidScope() || !axRes?.ok || !axRes.observation) {
     return { frame: cap.frame, observation: null }
   }
-  return { frame: cap.frame, observation: axRes.observation }
+  const observation = axRes.observation
+  // Active discovery cannot bind a Wayland window to the earlier screenshot.
+  // Keep only local safeguards if identity or stacking could not be verified.
+  if (target.allowActiveDiscovery || observation.occlusionVerified === false) {
+    return {
+      frame: cap.frame,
+      observation: { ...observation, readOnly: true, candidates: [], bindings: {} },
+    }
+  }
+  return { frame: cap.frame, observation }
 }
 
 // Shared post-click evidence + frame-bound AX registration used by desktop/main.mjs
@@ -690,7 +729,7 @@ export function createAxCollector({
 
   function dispatch(type, request = {}, signal) {
     if (closed) return Promise.resolve({ ok: false, reason: 'closed', stats: { elapsedMs: 0 } })
-    if (platform !== 'darwin') {
+    if (!SUPPORTED_AX_PLATFORMS.has(platform)) {
       return Promise.resolve({ ok: false, reason: 'unsupported_platform', stats: { elapsedMs: 0 } })
     }
     if (signal?.aborted) {
@@ -756,7 +795,7 @@ export function createAxCollector({
 
   return {
     warmup() {
-      if (closed || platform !== 'darwin' || worker) return false
+      if (closed || !SUPPORTED_AX_PLATFORMS.has(platform) || worker) return false
       try {
         const w = ensureWorker()
         w.postMessage({ type: 'warmup' })

@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { projectWindowBounds } from '../src/viewport.mjs'
+import { isWaylandSession } from './wayland.mjs'
+import { computeX11Occluders, createX11WindowStackReader } from './x11.mjs'
 
 // Read-only Linux AT-SPI accessibility collector.
 // Mirrors the snapshot()/hitTest() contract of ax-macos.mjs while keeping the
-// same fail-closed privacy and geometry rules. Does not inject input or change
-// runtime wiring; desktop/ax-worker.mjs selects it in a follow-up change.
+// same fail-closed privacy and geometry rules.
 //
-// Scope note: this read-only probe enforces panel/mask exclusion and AT-SPI
-// SHOWING/VISIBLE states. Stacking/occlusion by unrelated top-level windows is
-// not modeled yet; the X11/Wayland window-stack check belongs to the wiring PR.
+// X11 sessions verify top-level window occlusion via _NET_CLIENT_LIST_STACKING
+// (with xcb_query_tree fallback). Wayland sessions honestly restrict results to
+// read-only observation while preserving password protectedRects.
 
 const DEFAULT_BUDGET_MS = 150
 const DEFAULT_MAX_DEPTH = 12
@@ -201,6 +203,36 @@ const pointInRect = (pt, rect) =>
   pt.y >= rect.y &&
   pt.y <= rect.y + rect.height
 
+function intersectRects(a, b) {
+  if (!validRect(a) || !validRect(b)) return null
+  const left = Math.max(a.x, b.x)
+  const top = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  return right > left && bottom > top
+    ? { x: left, y: top, width: right - left, height: bottom - top }
+    : null
+}
+
+function projectX11Stack(stack, display) {
+  if (!Array.isArray(stack)) return stack
+  const scale = Number.isFinite(display?.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1
+  if (scale === 1 && !display?.physicalOrigin) return stack
+  return stack.map((w) => {
+    if (!validRect(w?.rect)) return w
+    const rect =
+      display?.bounds && display?.physicalOrigin
+        ? projectWindowBounds(w.rect, display, display.physicalOrigin)
+        : {
+            x: w.rect.x / scale,
+            y: w.rect.y / scale,
+            width: w.rect.width / scale,
+            height: w.rect.height / scale,
+          }
+    return { ...w, rect }
+  })
+}
+
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
 
 const isVisibleRect = (rect, area, maskRects) =>
@@ -344,11 +376,75 @@ function findApplication(api, pid, budget) {
       if (budget.expired()) return { ok: false, reason: 'timeout' }
       const app = api.getChildAt(desktop, i)
       if (!app) continue
-      if (api.getProcessId(app) === pid) return { ok: true, app }
+      if (api.getProcessId(app) === pid) return { ok: true, app, pid }
       api.release(app)
     }
     return { ok: false, reason: 'app_unavailable' }
   } finally {
+    api.release(desktop)
+  }
+}
+
+function appHasActiveWindow(api, app, budget) {
+  const count = api.getChildCount(app)
+  for (let i = 0; i < count; i++) {
+    if (budget.expired()) return { timedOut: true, active: false }
+    const child = api.getChildAt(app, i)
+    if (!child) continue
+    try {
+      const roleId = api.getRole(child)
+      if (!TOP_LEVEL_ROLES.has(roleId)) continue
+      const states = api.getStates(child)
+      if (
+        states &&
+        (states.active || states.focused) &&
+        states.showing &&
+        states.visible &&
+        !states.iconified
+      ) {
+        return { timedOut: false, active: true }
+      }
+    } finally {
+      api.release(child)
+    }
+  }
+  return { timedOut: false, active: false }
+}
+
+function findActiveApplication(api, excludePid, budget) {
+  const desktop = api.getDesktop()
+  if (!desktop) return { ok: false, reason: 'app_unavailable' }
+  const matches = []
+  let ok = false
+  let picked = null
+  try {
+    const count = api.getChildCount(desktop)
+    for (let i = 0; i < count; i++) {
+      if (budget.expired()) return { ok: false, reason: 'timeout' }
+      const app = api.getChildAt(desktop, i)
+      if (!app) continue
+      const appPid = api.getProcessId(app)
+      if (!Number.isInteger(appPid) || appPid <= 0 || appPid === excludePid) {
+        api.release(app)
+        continue
+      }
+      const probe = appHasActiveWindow(api, app, budget)
+      if (probe.timedOut) {
+        api.release(app)
+        return { ok: false, reason: 'timeout' }
+      }
+      if (probe.active) matches.push({ app, pid: appPid })
+      else api.release(app)
+    }
+    if (matches.length === 0) return { ok: false, reason: 'no_focused_window' }
+    if (matches.length > 1) return { ok: false, reason: 'window_ambiguous' }
+    picked = matches[0]
+    ok = true
+    return { ok: true, app: picked.app, pid: picked.pid }
+  } finally {
+    for (const m of matches) {
+      if (!ok || m !== picked) api.release(m.app)
+    }
     api.release(desktop)
   }
 }
@@ -518,6 +614,7 @@ function selectCandidates(
       id,
       pid,
       windowId: winInfo.windowId,
+      ...(Number.isInteger(winInfo.xid) && winInfo.xid > 0 ? { xid: winInfo.xid } : {}),
       role: d.role,
       rawRole: d.rawRole,
       name: d.name,
@@ -577,6 +674,7 @@ export function createLinuxAxReader(
       skippedUnnamed: 0,
       skippedCapped: 0,
       prunedOutOfArea: 0,
+      occluderCount: 0,
       nodeCapped: false,
       depthCapped: false,
       budgetExceeded: false,
@@ -589,10 +687,17 @@ export function createLinuxAxReader(
     const unavailable = availability()
     if (unavailable) return finish({ ok: false, reason: unavailable.reason })
 
+    const sessionType = request.sessionType ?? api.sessionType?.() ?? 'x11'
+    const wayland = sessionType === 'wayland'
     const pid = request.pid
     const excludePid = request.excludePid ?? process.pid
     const area = request.area
-    if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid)
+    const allowActiveDiscovery =
+      wayland && pid == null && request.allowActiveDiscovery !== false
+    if (
+      !allowActiveDiscovery &&
+      (!Number.isInteger(pid) || pid <= 0 || pid === excludePid)
+    )
       return finish({ ok: false, reason: 'invalid_target' })
     if (!validRect(area)) return finish({ ok: false, reason: 'invalid_area' })
 
@@ -604,14 +709,17 @@ export function createLinuxAxReader(
     const maxNameChars = request.maxNameChars ?? DEFAULT_MAX_NAME_CHARS
     const budget = makeBudget(startedAt, budgetMs)
     const panelRects = panelRectsFrom(request)
-    const maskRects = masksFrom(request, panelRects)
+    const baseMasks = masksFrom(request, panelRects)
 
     budget.apply()
-    const found = findApplication(api, pid, budget)
+    const found = allowActiveDiscovery
+      ? findActiveApplication(api, excludePid, budget)
+      : findApplication(api, pid, budget)
     if (!found.ok) {
       if (found.reason === 'timeout') stats.budgetExceeded = true
       return finish({ ok: false, reason: found.reason })
     }
+    const targetPid = found.pid ?? pid
     const appElem = found.app
     let winElem = null
     const queue = []
@@ -621,15 +729,49 @@ export function createLinuxAxReader(
         stats.budgetExceeded = true
         return finish({ ok: false, reason: 'timeout' })
       }
-      const winInfo = resolveWindowStrict(api, appElem, pid, {}, budget)
+      const winInfo = resolveWindowStrict(api, appElem, targetPid, {}, budget)
       if (!winInfo.ok) {
         if (winInfo.reason === 'timeout') stats.budgetExceeded = true
         return finish({ ok: false, reason: winInfo.reason })
       }
       winElem = winInfo.winElem
+
+      let occluders = []
+      let resolvedXid = Number.isInteger(request.xid) && request.xid > 0 ? request.xid : null
+      let occlusionVerified = !wayland
+      let readOnly = wayland
+      if (!wayland && typeof api.onScreenWindows === 'function') {
+        const rawStack = api.onScreenWindows()
+        if (budget.expired()) {
+          stats.budgetExceeded = true
+          return finish({ ok: false, reason: 'timeout' })
+        }
+        if (rawStack === null) {
+          occlusionVerified = false
+          readOnly = true
+        } else if (Array.isArray(rawStack)) {
+          const stack = projectX11Stack(rawStack, request.display)
+          const ancestorXids =
+            resolvedXid != null && typeof api.ancestorXids === 'function' ? api.ancestorXids(resolvedXid) : null
+          const occ = computeX11Occluders(
+            stack,
+            { pid: targetPid, xid: resolvedXid, ancestorXids, rect: winInfo.windowRect },
+            excludePid,
+          )
+          if (!occ.ok) return finish({ ok: false, reason: occ.reason })
+          occluders = occ.occluders
+          if (Number.isInteger(occ.matched?.id) && occ.matched.id > 0) {
+            resolvedXid = occ.matched.id
+            winInfo.xid = resolvedXid
+          }
+          stats.occluderCount = occluders.length
+        }
+      }
+      const maskRects = baseMasks.concat(occluders)
       const protectedRects = []
       const discovered = []
       let sensitiveFocused = false
+      let sensitiveBoundaryUnknown = false
 
       queue.push({
         ref: winElem,
@@ -666,10 +808,14 @@ export function createLinuxAxReader(
               stats.budgetExceeded = true
               return finish({ ok: false, reason: 'timeout' })
             }
-            if (
-              rect &&
+            if (!validRect(rect)) {
+              sensitiveBoundaryUnknown = true
+              sensitiveFocused = true
+              stats.protectedCount++
+            } else if (
               rectsIntersect(rect, area) &&
-              !maskRects.some((m) => rectContained(rect, m))
+              !occluders.some((m) => rectContained(rect, m)) &&
+              !baseMasks.some((m) => rectContained(rect, m))
             ) {
               protectedRects.push({
                 ...normalizeRect(rect, area),
@@ -798,7 +944,7 @@ export function createLinuxAxReader(
       const recheck = resolveWindowStrict(
         api,
         appElem,
-        pid,
+        targetPid,
         { expectedWindowId: winInfo.windowId },
         budget,
       )
@@ -814,14 +960,57 @@ export function createLinuxAxReader(
         stats.budgetExceeded = true
         return finish({ ok: false, reason: 'timeout' })
       }
+      if (!wayland && occlusionVerified && typeof api.onScreenWindows === 'function') {
+        const freshRaw = api.onScreenWindows()
+        if (budget.expired()) {
+          stats.budgetExceeded = true
+          return finish({ ok: false, reason: 'timeout' })
+        }
+        if (freshRaw === null) {
+          occlusionVerified = false
+          readOnly = true
+        } else if (Array.isArray(freshRaw)) {
+          const freshStack = projectX11Stack(freshRaw, request.display)
+          const ancestorXids =
+            resolvedXid != null && typeof api.ancestorXids === 'function' ? api.ancestorXids(resolvedXid) : null
+          const freshOcc = computeX11Occluders(
+            freshStack,
+            { pid: targetPid, xid: resolvedXid, ancestorXids, rect: recheck.windowRect },
+            excludePid,
+          )
+          if (!freshOcc.ok) return finish({ ok: false, reason: freshOcc.reason })
+          if (
+            freshOcc.occluders.some(
+              (m) =>
+                rectsIntersect(m, area) &&
+                !occluders.some((prev) => rectNear(prev, m, 2)),
+            )
+          ) {
+            return finish({ ok: false, reason: 'occlusion_changed' })
+          }
+        }
+      }
 
-      const { candidates, bindings } = selectCandidates(discovered, {
-        maxNodes,
-        maxPromptChars,
-        pid,
-        winInfo,
-        stats,
-      })
+      if (sensitiveBoundaryUnknown) {
+        const winClip = intersectRects(winInfo.windowRect, area) ?? { ...area }
+        protectedRects.push({
+          ...normalizeRect(winClip, area),
+          rawRect: winClip,
+          boundaryUnknown: true,
+          focused: true,
+        })
+      }
+
+      const { candidates, bindings } = sensitiveBoundaryUnknown
+        ? { candidates: [], bindings: Object.create(null) }
+        : selectCandidates(discovered, {
+            maxNodes,
+            maxPromptChars,
+            pid: targetPid,
+            winInfo,
+            stats,
+          })
+      if (sensitiveBoundaryUnknown) stats.exported = 0
       return finish({
         ok: true,
         observation: {
@@ -837,6 +1026,10 @@ export function createLinuxAxReader(
           bindings,
           protectedRects,
           ...(sensitiveFocused ? { sensitiveFocused: true } : {}),
+          ...(sensitiveBoundaryUnknown ? { sensitiveBoundaryUnknown: true } : {}),
+          ...(readOnly ? { readOnly: true } : {}),
+          ...(!occlusionVerified ? { occlusionVerified: false } : {}),
+          ...(sessionType ? { sessionType } : {}),
         },
       })
     } finally {
@@ -859,6 +1052,11 @@ export function createLinuxAxReader(
     const unavailable = availability()
     if (unavailable) return finish({ ok: false, reason: unavailable.reason })
 
+    const sessionType = request.sessionType ?? api.sessionType?.() ?? 'x11'
+    if (sessionType === 'wayland') {
+      return finish({ ok: false, reason: 'wayland_occlusion_unverified', readOnly: true })
+    }
+
     const { binding, area, point } = request
     if (!binding || !Number.isInteger(binding.pid) || !binding.windowId) {
       return finish({ ok: false, reason: 'invalid_binding' })
@@ -872,11 +1070,12 @@ export function createLinuxAxReader(
     const budgetMs = Math.max(1, request.budgetMs ?? DEFAULT_BUDGET_MS)
     const maxHops = request.maxDepth ?? DEFAULT_MAX_DEPTH
     const budget = makeBudget(startedAt, budgetMs)
+    const excludePid = request.excludePid ?? process.pid
     const panelRects = panelRectsFrom(request)
     if (panelRects.some((p) => pointInRect(point, p)))
       return finish({ ok: false, reason: 'occluded_by_panel' })
-    const maskRects = masksFrom(request, panelRects)
-    if (maskRects.some((m) => pointInRect(point, m)))
+    const baseMasks = masksFrom(request, panelRects)
+    if (baseMasks.some((m) => pointInRect(point, m)))
       return finish({ ok: false, reason: 'occluded' })
 
     budget.apply()
@@ -900,6 +1099,38 @@ export function createLinuxAxReader(
       const targetRect = winRes.windowRect
       if (!pointInRect(point, targetRect))
         return finish({ ok: false, reason: 'outside_window' })
+
+      let occluders = []
+      let targetXid =
+        Number.isInteger(request.xid) && request.xid > 0
+          ? request.xid
+          : Number.isInteger(binding.xid) && binding.xid > 0
+            ? binding.xid
+            : null
+      if (typeof api.onScreenWindows === 'function') {
+        const rawStack = api.onScreenWindows()
+        if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
+        if (rawStack === null) {
+          return finish({ ok: false, reason: 'occlusion_unverified', readOnly: true })
+        }
+        if (Array.isArray(rawStack)) {
+          const stack = projectX11Stack(rawStack, request.display)
+          const ancestorXids =
+            targetXid != null && typeof api.ancestorXids === 'function' ? api.ancestorXids(targetXid) : null
+          const occ = computeX11Occluders(
+            stack,
+            { pid: binding.pid, xid: targetXid, ancestorXids, rect: targetRect },
+            excludePid,
+          )
+          if (!occ.ok) return finish({ ok: false, reason: occ.reason })
+          occluders = occ.occluders
+          if (Number.isInteger(occ.matched?.id) && occ.matched.id > 0) targetXid = occ.matched.id
+          if (occluders.some((r) => pointInRect(point, r))) {
+            return finish({ ok: false, reason: 'occluded_by_window' })
+          }
+        }
+      }
+      const maskRects = baseMasks.concat(occluders)
       if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
 
       current = api.getAccessibleAtPoint(focusedWin, point.x, point.y)
@@ -1011,6 +1242,30 @@ export function createLinuxAxReader(
             return finish({ ok: false, reason: 'window_moved' })
           if (!pointInRect(point, recheck.windowRect))
             return finish({ ok: false, reason: 'outside_window' })
+          if (typeof api.onScreenWindows === 'function') {
+            const freshRaw = api.onScreenWindows()
+            if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
+            if (freshRaw === null) {
+              return finish({ ok: false, reason: 'occlusion_unverified', readOnly: true })
+            }
+            if (Array.isArray(freshRaw)) {
+              const freshStack = projectX11Stack(freshRaw, request.display)
+              const ancestorXids =
+                targetXid != null && typeof api.ancestorXids === 'function' ? api.ancestorXids(targetXid) : null
+              const freshOcc = computeX11Occluders(
+                freshStack,
+                { pid: binding.pid, xid: targetXid, ancestorXids, rect: recheck.windowRect },
+                excludePid,
+              )
+              if (!freshOcc.ok) return finish({ ok: false, reason: freshOcc.reason })
+              if (freshOcc.occluders.some((r) => pointInRect(point, r))) {
+                return finish({ ok: false, reason: 'occluded_by_window' })
+              }
+              if (freshOcc.occluders.some((m) => rectsIntersect(rect, m))) {
+                return finish({ ok: false, reason: 'occluded' })
+              }
+            }
+          }
 
           stats.matchedBy = binding.nativeId
             ? binding.context
@@ -1068,6 +1323,8 @@ export function linuxAxApi(koffiRef = null) {
   let lastWindow = null
   let token = null
   let closed = false
+  let x11Stack = null
+  const sessionKind = () => (isWaylandSession(process.env) ? 'wayland' : 'x11')
 
   function load() {
     if (loaded) return Boolean(fns)
@@ -1168,6 +1425,17 @@ export function linuxAxApi(koffiRef = null) {
   return {
     isSupported: () => load(),
     isAvailable: () => ensureInit(),
+    sessionType: sessionKind,
+    onScreenWindows() {
+      if (closed || sessionKind() === 'wayland') return null
+      if (!x11Stack) x11Stack = createX11WindowStackReader(koffiRef)
+      return x11Stack.onScreenWindows()
+    },
+    ancestorXids(id) {
+      if (closed || sessionKind() === 'wayland') return []
+      if (!x11Stack) x11Stack = createX11WindowStackReader(koffiRef)
+      return x11Stack.ancestorXids(id)
+    },
     setTimeout(ms) {
       if (!ensureInit() || closed) return
       try {
@@ -1343,6 +1611,10 @@ export function linuxAxApi(koffiRef = null) {
     close() {
       if (closed) return
       closed = true
+      if (x11Stack) {
+        x11Stack.close()
+        x11Stack = null
+      }
       if (lastWindow) fns.unref(lastWindow)
       if (ownsInit) {
         try {

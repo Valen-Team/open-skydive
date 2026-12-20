@@ -31,6 +31,8 @@ function windowReader(koffi, display, root) {
   const connection = bridge.func('void *XGetXCBConnection(void *)')(display)
   const xcb = koffi.load('libxcb.so.1')
   const cookie = koffi.struct({ sequence: 'unsigned int' })
+  const internAtom = xcb.func('xcb_intern_atom', cookie, ['void *', 'uint8_t', 'uint16_t', 'const char *'])
+  const internAtomReply = xcb.func('xcb_intern_atom_reply', 'void *', ['void *', cookie, 'void *'])
   const get = xcb.func('xcb_get_property', cookie, [
     'void *', 'uint8_t', 'uint32_t', 'uint32_t', 'uint32_t', 'uint32_t', 'uint32_t',
   ])
@@ -41,6 +43,119 @@ function windowReader(koffi, display, root) {
   const geometryReply = xcb.func('xcb_get_geometry_reply', 'void *', ['void *', cookie, 'void *'])
   const translate = xcb.func('xcb_translate_coordinates', cookie, ['void *', 'uint32_t', 'uint32_t', 'int16_t', 'int16_t'])
   const translateReply = xcb.func('xcb_translate_coordinates_reply', 'void *', ['void *', cookie, 'void *'])
+  const attrs = xcb.func('xcb_get_window_attributes', cookie, ['void *', 'uint32_t'])
+  const attrsReply = xcb.func('xcb_get_window_attributes_reply', 'void *', ['void *', cookie, 'void *'])
+  const queryTree = xcb.func('xcb_query_tree', cookie, ['void *', 'uint32_t'])
+  const queryTreeReply = xcb.func('xcb_query_tree_reply', 'void *', ['void *', cookie, 'void *'])
+  const queryTreeChildren = xcb.func('void *xcb_query_tree_children(void *)')
+  const queryTreeChildrenLength = xcb.func('int xcb_query_tree_children_length(void *)')
+
+  const atomCache = new Map()
+  function atom(name) {
+    if (atomCache.has(name)) return atomCache.get(name)
+    if (!connection) return 0
+    const rep = internAtomReply(connection, internAtom(connection, 0, Buffer.byteLength(name), name), null)
+    if (!rep) {
+      atomCache.set(name, 0)
+      return 0
+    }
+    try {
+      // xcb_intern_atom_reply_t: atom is uint32 at offset 8.
+      const id = koffi.decode(rep, 8, 'uint32_t')
+      atomCache.set(name, id)
+      return id
+    } finally {
+      koffi.free(rep)
+    }
+  }
+
+  function readUint32List(winId, propAtom, typeAtom, maxWords = 256) {
+    if (!connection || !propAtom) return []
+    const data = reply(connection, get(connection, 0, winId, propAtom, typeAtom, 0, maxWords), null)
+    if (!data) return []
+    try {
+      const bytes = length(data)
+      if (bytes < 4) return []
+      const count = Math.floor(bytes / 4)
+      return Array.from(koffi.decode(value(data), 'uint32_t', count))
+    } finally {
+      koffi.free(data)
+    }
+  }
+
+  function parentOf(id) {
+    if (!connection) return 0
+    const rep = queryTreeReply(connection, queryTree(connection, id), null)
+    if (!rep) return 0
+    try {
+      // xcb_query_tree_reply_t: root @ 8, parent @ 12.
+      return koffi.decode(rep, 12, 'uint32_t')
+    } finally {
+      koffi.free(rep)
+    }
+  }
+
+  function childrenOf(id, limit = 32) {
+    if (!connection || !id) return []
+    const rep = queryTreeReply(connection, queryTree(connection, id), null)
+    if (!rep) return id === root ? null : []
+    try {
+      const n = queryTreeChildrenLength(rep)
+      // Root children are bottom-to-top. Truncation would discard the top layer.
+      if (id === root && n > limit) return null
+      if (n <= 0) return []
+      return Array.from(koffi.decode(queryTreeChildren(rep), 'uint32_t', Math.min(n, limit)))
+    } finally {
+      koffi.free(rep)
+    }
+  }
+
+  function ancestorXids(id, maxDepth = 16) {
+    if (!connection || !id) return []
+    const chain = []
+    const seen = new Set()
+    let cursor = id
+    for (let depth = 0; depth < maxDepth && cursor && cursor !== root && !seen.has(cursor); depth++) {
+      seen.add(cursor)
+      chain.push(cursor)
+      const next = parentOf(cursor)
+      if (!next || next === cursor) break
+      cursor = next
+    }
+    return chain
+  }
+
+  function ownPid(id) {
+    const CARDINAL = 6
+    const pidAtom = atom('_NET_WM_PID')
+    if (!pidAtom || !id) return null
+    const vals = readUint32List(id, pidAtom, CARDINAL, 1)
+    return vals.length && vals[0] > 0 ? vals[0] : null
+  }
+
+  // Inspect a top-level or reparented WM frame window for its client _NET_WM_PID.
+  function frameClientInfo(frameId) {
+    const direct = ownPid(frameId)
+    if (direct) return { pid: direct, clientIds: [] }
+    const directChildren = childrenOf(frameId, 16)
+    const clientIds = []
+    for (const childId of directChildren) {
+      const childPid = ownPid(childId)
+      if (childPid) {
+        clientIds.push(childId)
+        return { pid: childPid, clientIds }
+      }
+      for (const grandId of childrenOf(childId, 8)) {
+        const grandPid = ownPid(grandId)
+        if (grandPid) {
+          clientIds.push(childId, grandId)
+          return { pid: grandPid, clientIds }
+        }
+      }
+    }
+    return { pid: 0, clientIds: [] }
+  }
+
   function focusName(id) {
     const WM_CLASS = 67, STRING = 31
     const data = connection && reply(connection, get(connection, 0, id, WM_CLASS, STRING, 0, 256), null)
@@ -53,6 +168,22 @@ function windowReader(koffi, display, root) {
       koffi.free(data)
     }
   }
+
+  function focusPid(id) {
+    const CARDINAL = 6
+    const pidAtom = atom('_NET_WM_PID')
+    if (!pidAtom || !id) return null
+    let cursor = id
+    for (let depth = 0; depth < 8 && cursor && cursor !== root; depth++) {
+      const vals = readUint32List(cursor, pidAtom, CARDINAL, 1)
+      if (vals.length && vals[0] > 0) return vals[0]
+      const next = parentOf(cursor)
+      if (!next || next === cursor) break
+      cursor = next
+    }
+    return null
+  }
+
   function windowRect(id) {
     if (!connection) return null
     // Send both requests before waiting, and drain both replies if the window vanishes.
@@ -71,7 +202,253 @@ function windowReader(koffi, display, root) {
       if (pos) koffi.free(pos)
     }
   }
-  return { focusName, windowRect }
+
+  function isViewable(id) {
+    if (!connection) return false
+    const rep = attrsReply(connection, attrs(connection, id), null)
+    if (!rep) return null
+    try {
+      // xcb_get_window_attributes_reply_t: map_state is uint8 at offset 26 (2 = VIEWABLE).
+      return koffi.decode(rep, 26, 'uint8_t') === 2
+    } finally {
+      koffi.free(rep)
+    }
+  }
+
+  // Returns visible top-level windows in top-to-bottom Z-order.
+  function windowStack() {
+    if (!connection) return null
+    // Managed client lists omit override-redirect popups. The root tree
+    // includes both those windows and the WM frames around managed clients.
+    const ids = childrenOf(root, 512)
+    if (!ids) return null
+    const ATOM = 4
+    const stateAtom = atom('_NET_WM_STATE')
+    const hiddenAtom = atom('_NET_WM_STATE_HIDDEN')
+    const typeAtom = atom('_NET_WM_WINDOW_TYPE')
+    const desktopAtom = atom('_NET_WM_WINDOW_TYPE_DESKTOP')
+    const windows = []
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const id = ids[i]
+      const visible = isViewable(id)
+      if (visible == null) return null
+      if (!visible) continue
+      const states = stateAtom ? readUint32List(id, stateAtom, ATOM, 32) : []
+      if (hiddenAtom && states.includes(hiddenAtom)) continue
+      const types = typeAtom ? readUint32List(id, typeAtom, ATOM, 16) : []
+      if (desktopAtom && types.includes(desktopAtom)) continue
+      const rect = windowRect(id)
+      if (!rect) return null
+      const { pid, clientIds } = frameClientInfo(id)
+      windows.push({ id, pid, rect, visible: true, ...(clientIds.length ? { clientIds } : {}) })
+    }
+    return windows
+  }
+
+  function windowAt({ x, y }, id) {
+    // Descend through window-manager frames to the focused client. XCB's
+    // translate_coordinates reply identifies the top mapped child at the point.
+    if (!connection || x < -32768 || x > 32767 || y < -32768 || y > 32767) return null
+    let parent = root
+    while (parent) {
+      const pos = translateReply(connection, translate(connection, root, parent, x, y), null)
+      if (!pos) return null
+      try {
+        if (!koffi.decode(pos, 1, 'uint8_t')) return null
+        parent = koffi.decode(pos, 8, 'uint32_t')
+        if (parent === id) return id
+      } finally {
+        koffi.free(pos)
+      }
+    }
+    return null
+  }
+  return { focusName, focusPid, windowRect, windowAt, windowStack, ancestorXids }
+}
+
+function rectNearX11(a, b, tol = 64) {
+  return (
+    !!a &&
+    !!b &&
+    Math.abs(a.x - b.x) <= tol &&
+    Math.abs(a.y - b.y) <= tol &&
+    Math.abs(a.width - b.width) <= tol &&
+    Math.abs(a.height - b.height) <= tol
+  )
+}
+
+function rectsMatchX11(winRect, targetRect, tol = 64) {
+  if (!winRect || !targetRect) return false
+  if (rectNearX11(winRect, targetRect, tol)) return true
+  const left = Math.max(winRect.x, targetRect.x)
+  const top = Math.max(winRect.y, targetRect.y)
+  const right = Math.min(winRect.x + winRect.width, targetRect.x + targetRect.width)
+  const bottom = Math.min(winRect.y + winRect.height, targetRect.y + targetRect.height)
+  if (right <= left || bottom <= top) return false
+  const inter = (right - left) * (bottom - top)
+  const areaA = winRect.width * winRect.height
+  const areaB = targetRect.width * targetRect.height
+  const union = areaA + areaB - inter
+  if (union > 0 && inter / union >= 0.72) return true
+  const minArea = Math.min(areaA, areaB)
+  if (
+    minArea > 0 &&
+    inter / minArea >= 0.9 &&
+    Math.abs(winRect.width - targetRect.width) <= Math.max(tol, 80) &&
+    Math.abs(winRect.height - targetRect.height) <= Math.max(tol, 96) &&
+    Math.abs(winRect.x + winRect.width / 2 - (targetRect.x + targetRect.width / 2)) <= tol &&
+    Math.abs(winRect.y + winRect.height / 2 - (targetRect.y + targetRect.height / 2)) <= tol
+  ) {
+    return true
+  }
+  return false
+}
+
+// Pure Z-order occlusion resolver over a top-to-bottom X11 window stack.
+// Resolves GTK/Qt focus-proxy subwindow XIDs via ancestorXids or falls back to
+// PID + CSD/SSD-tolerant geometry matching when xid is not a top-level window.
+export function computeX11Occluders(stack, target, excludePid = process.pid, tol = 64) {
+  if (!Array.isArray(stack)) return { ok: false, reason: 'occlusion_unverified', occluders: [] }
+  const visible = stack.filter(
+    (w) =>
+      w &&
+      w.visible !== false &&
+      w.hidden !== true &&
+      w.desktop !== true &&
+      w.rect &&
+      Number.isFinite(w.rect.x) &&
+      Number.isFinite(w.rect.y) &&
+      w.rect.width >= 2 &&
+      w.rect.height >= 2,
+  )
+
+  const matchWindowById = (w, id) => w.id === id || (Array.isArray(w.clientIds) && w.clientIds.includes(id))
+  const candidateXids = []
+  const seenXids = new Set()
+  const addXid = (id) => {
+    if (Number.isInteger(id) && id > 0 && !seenXids.has(id)) {
+      seenXids.add(id)
+      candidateXids.push(id)
+    }
+  }
+  addXid(target?.xid)
+  if (Array.isArray(target?.ancestorXids)) {
+    for (const aid of target.ancestorXids) addXid(aid)
+  }
+
+  let targetIndex = -1
+  let matchedListedXid = false
+  for (const cid of candidateXids) {
+    const idx = visible.findIndex((w) => matchWindowById(w, cid))
+    if (idx >= 0) {
+      matchedListedXid = true
+      const w = visible[idx]
+      if (
+        (!w.pid || !target?.pid || w.pid === target.pid) &&
+        (!target?.rect || rectsMatchX11(w.rect, target.rect, tol))
+      ) {
+        targetIndex = idx
+      }
+      break
+    }
+  }
+
+  if (targetIndex < 0) {
+    // If an explicit top-level XID WAS found in the stack but failed PID/geometry
+    // confirmation, fail closed instead of falling back to another window.
+    if (matchedListedXid) return { ok: false, reason: 'window_unconfirmed', occluders: [] }
+    const matches = []
+    for (let i = 0; i < visible.length; i++) {
+      const w = visible[i]
+      if (w.pid === target?.pid && target?.rect && rectsMatchX11(w.rect, target.rect, tol)) {
+        matches.push(i)
+      }
+    }
+    if (matches.length > 1) return { ok: false, reason: 'window_ambiguous', occluders: [] }
+    if (matches.length === 0) return { ok: false, reason: 'window_unconfirmed', occluders: [] }
+    targetIndex = matches[0]
+  }
+  const occluders = []
+  for (let i = 0; i < targetIndex; i++) {
+    const w = visible[i]
+    if (w.pid && w.pid === excludePid) continue
+    occluders.push({ ...w.rect })
+  }
+  return { ok: true, matched: visible[targetIndex], occluders }
+}
+
+// Read-only X11 window-stack reader for the Linux AX worker (never loads libXtst).
+export function createX11WindowStackReader(koffiRef = null, env = process.env) {
+  let loaded = false
+  let display = null
+  let closeDisplay = null
+  let reader = null
+  let closed = false
+
+  function ensure() {
+    if (closed) return false
+    if (loaded) return Boolean(reader)
+    loaded = true
+    if (
+      (!koffiRef && process.platform !== 'linux') ||
+      !env?.DISPLAY ||
+      env?.XDG_SESSION_TYPE === 'wayland' ||
+      env?.WAYLAND_DISPLAY
+    ) {
+      return false
+    }
+    try {
+      koffiRef ??= createRequire(import.meta.url)('koffi')
+      const x = koffiRef.load('libX11.so.6')
+      const open = x.func('void *XOpenDisplay(const char *)')
+      closeDisplay = x.func('int XCloseDisplay(void *)')
+      const rootWindow = x.func('unsigned long XDefaultRootWindow(void *)')
+      display = open(null)
+      if (!display) return false
+      const root = rootWindow(display)
+      reader = windowReader(koffiRef, display, root)
+      return true
+    } catch {
+      if (display && closeDisplay) {
+        try {
+          closeDisplay(display)
+        } catch {}
+      }
+      display = null
+      reader = null
+      return false
+    }
+  }
+
+  return {
+    onScreenWindows() {
+      if (!ensure()) return null
+      try {
+        return reader.windowStack()
+      } catch {
+        return null
+      }
+    },
+    ancestorXids(id) {
+      if (!ensure()) return []
+      try {
+        return reader.ancestorXids(id)
+      } catch {
+        return []
+      }
+    },
+    close() {
+      if (closed) return
+      closed = true
+      reader = null
+      if (display && closeDisplay) {
+        try {
+          closeDisplay(display)
+        } catch {}
+      }
+      display = null
+    },
+  }
 }
 
 function x11Api() {
@@ -110,7 +487,10 @@ function x11Api() {
       return Number(id[0])
     },
     focusName: (id) => windows().focusName(id),
+    focusPid: (id) => windows().focusPid(id),
     windowRect: (id) => windows().windowRect(id),
+    windowStack: () => windows().windowStack(),
+    windowAt: (pos, id) => windows().windowAt(pos, id),
     activate(id) {
       setFocus(connection, id, 2, 0)
       flush()
@@ -143,6 +523,105 @@ function x11Api() {
 
 function keyDown(bits, code) {
   return Boolean(code && bits[code >> 3] & (1 << (code & 7)))
+}
+
+// Lightweight read-only X11 keymap reader for Global PTT release detection.
+// Caches libX11 FFI bindings once and opens/closes only Display * per hold.
+// Never loads libX11 on non-X11 or Wayland sessions.
+let x11KeyBindings
+function loadX11KeyBindings() {
+  if (
+    process.platform !== 'linux' ||
+    !process.env.DISPLAY ||
+    process.env.XDG_SESSION_TYPE === 'wayland' ||
+    Boolean(process.env.WAYLAND_DISPLAY)
+  ) {
+    throw Error('全局按键物理状态检测需要 Linux X11 会话')
+  }
+  if (!x11KeyBindings) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const x = koffi.load('libX11.so.6')
+    x11KeyBindings = {
+      open: x.func('void *XOpenDisplay(const char *)'),
+      close: x.func('int XCloseDisplay(void *)'),
+      symbol: x.func('unsigned long XStringToKeysym(const char *)'),
+      code: x.func('unsigned char XKeysymToKeycode(void *, unsigned long)'),
+      keymap: x.func('int XQueryKeymap(void *, void *)'),
+    }
+  }
+  return x11KeyBindings
+}
+
+function x11KeyStateApi() {
+  const { open, close, symbol, code, keymap } = loadX11KeyBindings()
+  const connection = open(null)
+  if (!connection) throw Error('无法连接 X11 显示器')
+  const bits = Buffer.alloc(32)
+  let closed = false
+  return {
+    scanCode: (name) => {
+      if (closed) throw Error('X11 key state reader closed')
+      const sym = symbol(name)
+      return sym ? code(connection, sym) : 0
+    },
+    keymap: () => {
+      if (closed) throw Error('X11 key state reader closed')
+      keymap(connection, bits)
+      return bits
+    },
+    close() {
+      if (closed) return
+      closed = true
+      close(connection)
+    },
+  }
+}
+
+export function createX11KeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const cache = new Map()
+  const ensure = () => {
+    if (closed) throw Error('X11 key state reader closed')
+    if (!bound) bound = x11KeyStateApi()
+    return bound
+  }
+  const resolveCode = (keysym) => {
+    if (!cache.has(keysym)) cache.set(keysym, Number(ensure().scanCode(keysym)) || 0)
+    return cache.get(keysym)
+  }
+  return {
+    checkChord(descriptor) {
+      if (!descriptor || typeof descriptor.keysym !== 'string') {
+        throw Error('Invalid X11 shortcut descriptor')
+      }
+      const bits = ensure().keymap()
+      if (!bits || bits.length < 32) throw Error('Invalid X11 keymap buffer')
+      const escCode = resolveCode(descriptor.escapeKeysym ?? 'Escape')
+      if (keyDown(bits, escCode)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      const primaryCode = resolveCode(descriptor.keysym)
+      if (!primaryCode || !keyDown(bits, primaryCode)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      for (const mod of mods) {
+        if (!Array.isArray(mod.keysyms) || !mod.keysyms.some((sym) => keyDown(bits, resolveCode(sym)))) {
+          return { held: false, escaped: false, locked: false }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      if (closed) return
+      closed = true
+      cache.clear()
+      try {
+        bound?.close?.()
+      } catch {}
+    },
+  }
 }
 
 // All X coordinates here are physical pixels on the X11 root window.
@@ -217,7 +696,9 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
 
   return {
     foreground,
+    trialWindowAt: (pos, id) => closed ? null : api.windowAt(toPhysical(pos), id),
     focusName: (id) => !closed && validWindow(id) && api.focusName?.(id),
+    focusPid: (id) => (!closed && validWindow(id) ? (api.focusPid?.(id) ?? null) : null),
     activate(id) {
       if (closed || !validWindow(id)) throw Error('无法确认目标窗口，已取消输入')
       api.activate(id)

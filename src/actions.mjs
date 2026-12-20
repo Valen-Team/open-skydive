@@ -308,8 +308,10 @@ export function createAxContext(observation, { maxPromptChars = AX_MAX_PROMPT_CH
       }
       return protectedRects.some((p) => rectIntersectsRawRect(box, p.rawRect))
     },
-    promptControls() {
+    promptControls({ allowReadOnly = false } = {}) {
       if (!active || consumed || !promptList.length) return null
+      if (sensitiveBoundaryUnknown) return null
+      if (readOnly && !allowReadOnly) return null
       return promptList.slice()
     },
     exposedLabels() {
@@ -461,6 +463,12 @@ export function modelAction(input, controls, axContext) {
   if (input.target != null) {
     if (ax) {
       if (!axSupportedGestures.has(input.name)) throw Error('当前动作不支持无障碍目标标识')
+      if (ax.readOnly && input.name !== 'mark') {
+        throw Error('当前会话无法核验顶层窗口遮挡，无障碍控件仅作只读观察')
+      }
+      if (ax.sensitiveBoundaryUnknown && input.name !== 'mark') {
+        throw Error('敏感控件边界未确认，已阻止无障碍定位操作')
+      }
       if (input.observationId != null && input.observationId !== ax.observationId) {
         throw Error('无障碍观测标识不匹配')
       }

@@ -198,6 +198,51 @@ function mockFrame(size, tag = 'frame', { onCrop, onResize } = {}) {
   return image(size.width, size.height)
 }
 
+test('X11 matches a single truncated display ID for both full-screen and region capture (#153)', async () => {
+  const size = { width: 1920, height: 1080 }
+  // An eDP-1 ID pair observed on X11 in getopenscreen/openscreen#1810.
+  const display = { id: 2785062953156674, size, scaleFactor: 1, bounds: { x: 0, y: 0, ...size } }
+  const control = { os: 'linux', capabilities: { backend: 'native' }, display, assertDisplay() {} }
+  const panel = { getBounds: () => ({ x: 0, y: 0, width: 80, height: 40 }) }
+  const source = { id: 'screen:382:0', display_id: '66', thumbnail: mockFrame(size) }
+  const platform = {
+    screen: { getAllDisplays: () => [display] },
+    desktopCapturer: { getSources: async () => [source] },
+    nativeImage: { createFromBitmap: () => ({ toJPEG: () => Buffer.from('jpeg') }) },
+  }
+  const capture = (region) => snapshotWithMeta(platform, control, panel, region, new AbortController().signal)
+  const region = { x: 100, y: 80, width: 400, height: 300 }
+  assert.deepEqual((await capture(null)).area, display.bounds)
+  assert.deepEqual((await capture(region)).area, region)
+
+  // electron/electron#41755: the full ID is rounded when exposed as a JS number.
+  display.id = 13702250537190212
+  source.display_id = '3487859523'
+  assert.deepEqual((await capture(null)).area, display.bounds)
+})
+
+test('a truncated display ID never selects an ambiguous, stale or non-X11 screen', async () => {
+  const size = { width: 640, height: 480 }
+  const display = { id: 2785062953156674, size, scaleFactor: 1, bounds: { x: 0, y: 0, ...size } }
+  const other = { ...display, id: 66 }
+  const source = { id: 'screen:382:0', display_id: '66', thumbnail: mockFrame(size) }
+  const panel = { getBounds: () => display.bounds }
+  const reject = (displays, sources, os = 'linux', backend = 'native') => {
+    const platform = { screen: { getAllDisplays: () => displays }, desktopCapturer: { getSources: async () => sources } }
+    const control = { os, capabilities: { backend }, display, assertDisplay() {} }
+    return assert.rejects(snapshot(platform, control, panel, null, new AbortController().signal), /无法唯一确定/)
+  }
+  await reject([display, other], [source])
+  await reject([display], [source, source])
+  await reject([other], [source])
+  await reject([{ ...display, scaleFactor: 2 }], [source])
+  await reject([display], [{ ...source, display_id: '67' }])
+  await reject([display], [{ ...source, display_id: '4294967362' }])
+  await reject([display], [source], 'linux', 'wayland-portal')
+  await reject([display], [source], 'darwin')
+  await reject([display], [source], 'win32')
+})
+
 test('snapshot requests scaled HiDPI thumbnailSize and preserves full physical pixels in crops', async () => {
   const cases = [
     {
