@@ -71,6 +71,52 @@ export function withdrawn(text) {
   )
 }
 
+function stripPolite(text, voice = false) {
+  const raw = String(text ?? '')
+    .trim()
+    .replace(/[。！!]+$/, '')
+  const trimmed = voice ? raw.replace(/(?<!\.)\.$/, '') : raw
+  return trimmed
+    .replace(/^(?:could|can|would) you (?:please )?|^please[ ,]+/i, '')
+    .replace(/^(?:能不能|可以|能否)?(?:请|麻烦你?)?(?:帮我)?\s*/, '')
+    .replace(/(?:,? please|好吗|可以吗|一下)?[。.!！?？]?$/i, '')
+    .trim()
+}
+
+const SHOW_NUMBERS_RE =
+  /^(?:显示(?:控件)?编号|打开(?:控件)?编号|开启(?:控件)?编号|控件编号|show (?:control )?numbers?|show control labels?|control numbers?)$/i
+const HIDE_NUMBERS_RE =
+  /^(?:隐藏(?:控件)?编号|清除(?:控件)?编号|清空(?:控件)?编号|关闭(?:控件)?编号|hide (?:control )?numbers?|clear (?:control )?numbers?)$/i
+const NUMBER_ACTION_RE =
+  /^(click|double[ -]?click|right[ -]?click|circle|mark|highlight|点击|单击|点一下|双击|右击|右键|圈出|标注|标出)\s*(?:(编号|number|no\.?|num|#)\s*)?(\d+)$/i
+
+export function parseControlNumberCommand(text, { voice = false } = {}) {
+  if (typeof text !== 'string') return null
+  const raw = text.trim()
+  if (!raw) return null
+  if (withdrawn(raw) || /如果|除非|假如|要是|仅当|只在|\b(?:if|unless|when|provided that)\b/i.test(unquoted(raw))) {
+    return null
+  }
+  const s = stripPolite(raw, voice)
+  if (!s) return null
+  if (SHOW_NUMBERS_RE.test(s)) return { name: 'controlNumbers', action: 'show', explicit: true }
+  if (HIDE_NUMBERS_RE.test(s)) return { name: 'controlNumbers', action: 'hide', explicit: true }
+  const match = NUMBER_ACTION_RE.exec(s)
+  if (!match) return null
+  const verb = match[1]
+  const explicit = Boolean(match[2])
+  const number = Number(match[3])
+  if (!Number.isSafeInteger(number)) return null
+  const gesture = /^double|双击/i.test(verb)
+    ? 'doubleClick'
+    : /^right|右击|右键/i.test(verb)
+      ? 'rightClick'
+      : /^(?:click|点击|单击|点一下)/i.test(verb)
+        ? 'click'
+        : 'mark'
+  return { name: 'controlNumber', gesture, number, explicit }
+}
+
 function unquote(value) {
   return value
     .replace(/^"([^"]*)"$/, '$1')
@@ -97,6 +143,13 @@ function single(text, anchors, voice) {
     throw Error('指令包含撤回或条件，请明确要执行的操作')
   const points = [...s.matchAll(point)].map(([, x, y]) => ({ x: Number(x), y: Number(y) }))
   const [p, end] = points
+  if (!p) {
+    const numbered = parseControlNumberCommand(s, { voice })
+    if (numbered && (!anchors || numbered.name === 'controlNumbers' || numbered.explicit)) {
+      const { explicit: _e, ...cmd } = numbered
+      return [cmd]
+    }
+  }
   const color = annotationColor(s)
   if (/^clear$/i.test(s)) return [{ name: 'clear' }]
   if (/^(输入|type )/i.test(s))
@@ -115,7 +168,7 @@ function single(text, anchors, voice) {
   if (/^(滚动|[往向][上下]滚|scroll)/i.test(s)) throw Error('请指定向上或向下滚动')
   if (!anchors && (!p || /["“「]/.test(s))) {
     const found = s.match(
-      /^(click |double[ -]?click |right[ -]?click |circle |mark |highlight |point to |圈出|标注|点击|单击|双击|右击)\s*(.+)$/i,
+      /^(?:(?:please |请(?:帮我)?\s*|帮我\s*))?(click |double[ -]?click |right[ -]?click |circle |mark |highlight |point to |圈出|标注|标出|点击|单击|双击|右击|右键)\s*(.+)$/i,
     )
     if (found) {
       const raw = found[2].trim()
@@ -124,7 +177,7 @@ function single(text, anchors, voice) {
       if (!label || label.length > 90) throw Error('请提供简短的控件文字')
       const gesture = /^double|双击/i.test(found[1])
         ? 'doubleClick'
-        : /^right|右击/i.test(found[1])
+        : /^right|右击|右键/i.test(found[1])
           ? 'rightClick'
           : /click|点击|单击/i.test(found[1])
             ? 'click'
@@ -236,7 +289,7 @@ export function planLocal(text, anchors, { voice = false } = {}) {
   const plan = parts
     .filter((s) => s.trim())
     .flatMap((s) => single(s, anchors, voice))
-    .map((a) => (a.name === 'locate' ? a : action(a)))
+    .map((a) => (['locate', 'controlNumbers', 'controlNumber'].includes(a.name) ? a : action(a)))
   if (!plan.length || plan.length > 16) throw Error('本地指令需包含 1 到 16 个动作')
   return [...plan, { name: 'done', text: '已完成' }]
 }

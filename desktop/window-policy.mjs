@@ -20,11 +20,13 @@ export function shortcutCandidates(platform = process.platform) {
     return {
       toggle: ['Control+Shift+Space', 'Control+Alt+Space'],
       voice: ['Alt+Shift+Space', 'Control+Alt+V'],
+      controlNumbers: ['CommandOrControl+Shift+G', 'Alt+Shift+G'],
     }
   }
   return {
     toggle: ['Control+Space', 'Control+Shift+Space'],
     voice: ['Alt+Space', 'Alt+Shift+Space'],
+    controlNumbers: ['CommandOrControl+Shift+G', 'Alt+Shift+G'],
   }
 }
 
@@ -61,6 +63,17 @@ export function registerShortcuts(globalShortcut, platform = process.platform, h
       }
     }
     result.conflicts.voice = !result.voice
+  }
+  if (handlers.controlNumbers) {
+    result.controlNumbers = ''
+    result.attempted.controlNumbers = [...candidates.controlNumbers]
+    for (const key of candidates.controlNumbers) {
+      if (tryRegister(key, handlers.controlNumbers)) {
+        result.controlNumbers = key
+        break
+      }
+    }
+    result.conflicts.controlNumbers = !result.controlNumbers
   }
   return result
 }

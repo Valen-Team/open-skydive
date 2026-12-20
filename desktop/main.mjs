@@ -25,7 +25,15 @@ import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs
 import { Session, defaults } from '../src/session.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTarget, isTargetStable, selectionPanels, revalidateAction, targetPadding } from './capture.mjs'
-import { captureAxPreview, captureDesktopSample, createAxCollector, observeDesktopFrame } from './ax.mjs'
+import {
+  canUseAxCollector,
+  captureAxPreview,
+  captureDesktopSample,
+  createAxCollector,
+  createLocalAxAccess,
+  observeDesktopFrame,
+} from './ax.mjs'
+import { createControlNumberController } from './control-numbers.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
@@ -106,7 +114,8 @@ let win,
   geometry,
   shortcut = '',
   voiceShortcut = '',
-  shortcutConflicts = { toggle: false, voice: false }
+  controlNumbersShortcut = '',
+  shortcutConflicts = { toggle: false, voice: false, controlNumbers: false }
 const primaryInstance = claimSingleInstance(app, () =>
   trayController ? trayController.handleSecondInstance() : revealWindow(win),
 )
@@ -208,11 +217,34 @@ function timing(stage, start) {
 }
 
 function getAxCollector() {
-  if (!control || !session.config.axTree || !supportsAxTree()) return null
+  if (!control || !canUseAxCollector(session.config)) return null
   control.assertUnlocked()
   if (!axCollector) axCollector = createAxCollector()
   return axCollector
 }
+
+const localAx = createLocalAxAccess({
+  getConfig: () => session.config,
+  hasControl: () => Boolean(control),
+  assertAuthorized: () => control?.assertDisplay(),
+  getFocusToken: () => focusToken(),
+  resolvePid: (id) => control?.driver?.focusPid?.(id) ?? null,
+  getArea: () => control?.area ?? null,
+  getPanels: () => (win && !win.isDestroyed() ? [win.getBounds()] : []),
+  getDisplay: () => control?.display ?? null,
+  getCollector: getAxCollector,
+  sessionType: () => (process.platform === 'linux' ? (isWaylandSession(process.env) ? 'wayland' : 'x11') : null),
+})
+
+const controlNumbers = createControlNumberController({
+  localAx,
+  getConfig: () => session.config,
+  getFocusToken: () => focusToken(),
+  getArea: () => control?.area ?? null,
+  getPanels: () => (win && !win.isDestroyed() ? [win.getBounds()] : []),
+  overlay: (a) => mark(a),
+  onStateChange: (state) => send('controlNumbersState', state),
+})
 
 // Only a digest crosses the observation boundary. Never cache a previous frame as new evidence.
 const digest = (value) => createHash('sha256').update(value).digest('hex')
@@ -609,6 +641,7 @@ const host = {
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
   async openAddress({ url, edge }, signal) {
+    if (session.config.dryRun) throw Error('预演模式下禁止打开外部链接或应用')
     signal.throwIfAborted()
     try {
       if (!edge || process.platform === 'win32') {
@@ -665,10 +698,30 @@ const host = {
     mark({ name: 'clearPreview' })
   },
   hitTest(request, signal) {
-    if (!control || !session.config.axTree || !supportsAxTree() || !axCollector) {
+    if (!control || !canUseAxCollector(session.config) || !axCollector) {
       return Promise.resolve({ ok: false, reason: 'ax_unavailable' })
     }
     return axCollector.hitTest({ ...request, excludePid: process.pid }, signal)
+  },
+  controlNumbers(op, signal) {
+    if (op === 'hide') return Promise.resolve(controlNumbers.hide('command'))
+    if (op === 'toggle') return controlNumbers.toggle(signal)
+    return controlNumbers.show(signal)
+  },
+  resolveControlNumber(cmd, signal) {
+    return controlNumbers.resolveNumber(cmd.number, cmd.gesture, signal)
+  },
+  resolveControlName(cmd, signal) {
+    return controlNumbers.resolveByName(cmd.label, cmd.gesture, signal)
+  },
+  invalidateControlNumbers(reason) {
+    controlNumbers.invalidate(reason)
+  },
+  onControlNumberActionComplete() {
+    controlNumbers.onActionComplete()
+  },
+  hasControlNumbers() {
+    return controlNumbers.hasActive()
   },
   async recheck(before, a, signal, compact) {
     mark({ name: 'clearPreview' })
@@ -1094,10 +1147,23 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
   },
 })
 
+let overlayReady = false
+let pendingOverlayMarks = []
+
 function mark(a) {
   if (!a || typeof a !== 'object') return
   overlayCaptureGuard.noteMark(a)
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('mark', a)
+  if (!overlay || overlay.isDestroyed()) return
+  if (overlayReady) {
+    overlay.webContents.send('mark', a)
+  } else {
+    if (a.name === 'clear') pendingOverlayMarks = [a]
+    else if (a.name === 'clearPreview')
+      pendingOverlayMarks = pendingOverlayMarks.filter((item) => !item.preview && item.name !== 'pointer')
+    else if (a.name === 'clearControlNumbers')
+      pendingOverlayMarks = pendingOverlayMarks.filter((item) => item.name !== 'controlNumbers')
+    else pendingOverlayMarks.push(a)
+  }
 }
 
 // Only opt-in OCR can use a speculative frame. Neither the partial text
@@ -1547,6 +1613,8 @@ function dispose({ keepSpeech = false } = {}) {
   if (!keepSpeech) speech.close()
   session.forget()
   closeCodexRuntime()
+  controlNumbers.invalidate('scope_changed')
+  localAx.clear()
   if (axCollector) {
     void axCollector.close()
     axCollector = null
@@ -1555,6 +1623,8 @@ function dispose({ keepSpeech = false } = {}) {
   control = null
   if (overlay && !overlay.isDestroyed()) overlay.destroy()
   overlay = null
+  overlayReady = false
+  pendingOverlayMarks = []
   overlayCaptureGuard.reset()
 }
 
@@ -1612,6 +1682,7 @@ async function chooseRegion(options) {
   checkDesktopStart()
   stopMic()
   session.takeOver()
+  controlNumbers.invalidate('area_changed')
   const request = typeof options === 'string' ? { language: options } : (options ?? {})
   const display = resolveDisplay(screen, request.displayId ?? null)
   const picker = (selecting = new BrowserWindow({
@@ -1712,12 +1783,22 @@ function makePanel() {
   overlay.setIgnoreMouseEvents(true, { forward: true })
   overlay.setAlwaysOnTop(true, 'pop-up-menu')
   overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  overlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
-    if (overlay && !overlay.isDestroyed()) {
-      overlay.setBounds(control.area)
-      overlay.showInactive()
-    }
-  })
+  const currentOverlay = overlay
+  overlayReady = false
+  pendingOverlayMarks = []
+  currentOverlay
+    .loadFile(join(root, 'ui/overlay.html'))
+    .then(() => {
+      if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
+        currentOverlay.setBounds(control.area)
+        currentOverlay.showInactive()
+        overlayReady = true
+        const queued = pendingOverlayMarks
+        pendingOverlayMarks = []
+        for (const item of queued) currentOverlay.webContents.send('mark', item)
+      }
+    })
+    .catch(() => {})
 }
 
 function makeStudio() {
@@ -1764,7 +1845,7 @@ async function configure(options, notify = true) {
   try {
     if (settings.desktop) {
       checkDesktopStart()
-      if (process.platform === 'linux' && isWaylandSession()) {
+      if (process.platform === 'linux' && isWaylandSession() && !settings.dryRun) {
         pendingPortal = pending = new AbortController()
         portal = await openWaylandPortal(electron, targetDisplay, {
           signal: pending.signal,
@@ -1777,14 +1858,20 @@ async function configure(options, notify = true) {
         if (!sameDisplayMetrics(targetDisplay, portal.display)) throw Error('显示器已变化，请重新选择屏幕')
       }
       control = new Control(electron, win, {
+        dryRun: settings.dryRun,
         displayId: targetDisplay.id,
         region,
         timing,
         overlay: mark,
         locate: host.locate,
-        focus: (id) => session.observeFocus(id),
+        focus: (id) => {
+          session.observeFocus(id)
+          controlNumbers.observeFocus(id)
+        },
+        scroll: () => controlNumbers.notifyScroll(),
         escape: () => {
           if (!selecting) {
+            controlNumbers.invalidate('escape')
             stopLive('escape')
             stopSpeaking('escape')
             stopMic('escape')
@@ -1822,7 +1909,8 @@ async function configure(options, notify = true) {
       if (!trayController?.isHidden()) bridge?.resumeDesktop?.()
     } else if (wasDesktop) makeStudio()
     session.config = effectiveSettings
-    if (effectiveSettings.axTree) getAxCollector()?.warmup()
+    controlNumbers.notifyLocalAxChanged(effectiveSettings.localAx === true)
+    if (canUseAxCollector(effectiveSettings)) getAxCollector()?.warmup()
   } catch (e) {
     portal?.close()
     if (pending?.signal.aborted && pendingPortal !== pending) throw Error('已取消 Wayland Portal 授权')
@@ -1957,6 +2045,8 @@ function capabilities() {
     tts: tts.status(),
     hotkey: shortcut,
     voiceHotkey: voiceShortcut,
+    controlNumbersHotkey: controlNumbersShortcut,
+    controlNumbers: true,
     shortcutConflicts,
     tray: trayController ? trayController.status() : null,
     globalPtt: { supported: false, reason: 'in-panel-only' },
@@ -2214,11 +2304,24 @@ function register() {
             session.submit(data)
           }
           break
+        case 'controlNumbers': {
+          const actionKind = data?.action === 'hide' ? 'hide' : data?.action === 'show' ? 'show' : 'toggle'
+          const res =
+            actionKind === 'hide'
+              ? controlNumbers.hide('ipc')
+              : actionKind === 'show'
+                ? await controlNumbers.show()
+                : await controlNumbers.toggle()
+          if (res?.message) session.update(res.ok ? 'done' : 'error', res.message)
+          return res
+        }
         case 'erase':
+          controlNumbers.invalidate('cleared')
           mark({ name: 'clear' })
           break
         case 'stop':
           pendingPortal?.abort()
+          controlNumbers.invalidate('stopped')
           stopLive('stop')
           stopMic('stop')
           session.stop()
@@ -2226,6 +2329,7 @@ function register() {
           break
         case 'escape':
           pendingPortal?.abort()
+          controlNumbers.invalidate('escape')
           // Desktop Escape is handled independently by the hardware poll when available.
           if (!control || !control.capabilities?.keyState) {
             stopLive('escape')
@@ -2316,6 +2420,7 @@ function register() {
 function cancelExternalMcpTask() {
   if (session.task?.external && !session.task.navigation) {
     session.stop()
+    controlNumbers.invalidate('stopped')
     mark({ name: 'clearPreview' })
     mark({ name: 'clear' })
   }
@@ -2383,6 +2488,7 @@ else app.whenReady().then(async () => {
       },
       onEmergencyStop: () => {
         pendingPortal?.abort()
+        controlNumbers.invalidate('stopped')
         stopLive('tray-emergency-stop')
         stopMic('tray-emergency-stop')
         session.stop()
@@ -2412,9 +2518,21 @@ else app.whenReady().then(async () => {
       trayController.reveal({ allowListen: false })
       if (!trayController.captureBlocked()) send('voiceToggle')
     },
+    controlNumbers: () => {
+      if (!win || win.isDestroyed() || selecting || trayController.captureBlocked()) return
+      void controlNumbers
+        .toggle()
+        .then((res) => {
+          if (res?.message) session.update(res.ok ? 'done' : 'error', res.message)
+        })
+        .catch((err) => {
+          session.update('error', err?.message || '无法切换控件编号')
+        })
+    },
   })
   shortcut = registered.toggle
   voiceShortcut = registered.voice
+  controlNumbersShortcut = registered.controlNumbers
   shortcutConflicts = registered.conflicts
   win.webContents.on('before-input-event', (_event, input) => {
     if (input.type === 'keyDown' && (input.meta || input.control) && input.key.toLowerCase() === 'q') {

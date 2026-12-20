@@ -214,6 +214,10 @@
       <div class="setting" id="brainBox" hidden><label for="brain">执行模式</label>
         <select id="brain"><option value="single">单脑</option><option value="dual">双脑</option></select>
       </div>
+      <div id="localAxBox" hidden>
+        <label class="setting" for="localAx">允许在本地读取控件（辅助功能）<input type="checkbox" id="localAx" autocomplete="off" aria-describedby="localAxNote"></label>
+        <p id="localAxNote"></p>
+      </div>
       <div id="axBox" hidden>
         <label class="setting" for="axTree">共享可见控件信息（辅助功能）<input type="checkbox" id="axTree" autocomplete="off" aria-describedby="axNote"></label>
         <p id="axNote"></p>
@@ -310,6 +314,10 @@
             <option value="ptt">面板内按住说话（PTT）</option>
           </select></div>
         <p id="pttNote" hidden></p>
+        <div class="setting" id="shortcutRowControlNumbers" hidden>
+          <span>控件编号快捷键</span>
+          <span id="controlNumbersHotkey" class="hotkeyTag"></span>
+        </div>
         <label class="setting" id="speechWarmupBox" for="speechWarmup" hidden>待命时预热本地语音<input type="checkbox" id="speechWarmup" checked autocomplete="off"></label>
         <div id="ttsSection" hidden>
           <label class="setting" for="ttsEnabled">本机离线语音播报<input type="checkbox" id="ttsEnabled" autocomplete="off" aria-describedby="ttsNote"></label>

@@ -108,8 +108,9 @@ export function syncDisplayOptions(select, displays, id) {
   return selected?.id ?? ''
 }
 
-export function revokeScopeConsent(ax, policy, prelocate) {
+export function revokeScopeConsent(ax, policy, prelocate, localAx) {
   ax.checked = prelocate.checked = false
+  if (localAx) localAx.checked = false
   if (policy.value === 'turbo') policy.value = preferredAskPolicy()
 }
 
@@ -147,6 +148,22 @@ export function axSlotSupported(slot, model) {
     !!model &&
     !model.textOnly
   )
+}
+
+export function localAxDisclosure(caps, { area } = {}) {
+  const parts = [
+    en
+      ? `Reads visible control names, roles, states and geometry locally inside ${area} without requiring any vision model. Supports offline control numbers (1–48) and by-name actions with zero network requests. Password fields are excluded; turning this off clears numbers immediately.`
+      : `仅在本机读取${area}内可见控件的名称、角色、状态与位置，无需视觉模型或联网。支持离线控件编号（1–48）与按控件名称操作。密码框始终排除；关闭后立即清除编号。`,
+  ]
+  if (caps?.axTree?.trusted === false) {
+    parts.push(
+      en
+        ? 'Accessibility permission is currently unavailable; local control reading stops safely and basic local commands remain available.'
+        : '当前未授予辅助功能权限，本地控件读取将安全停下，基础本地命令仍可使用。',
+    )
+  }
+  return parts.join(' ')
 }
 
 export function axDisclosure(caps, { modelName, endpoint, area, dual = false } = {}) {

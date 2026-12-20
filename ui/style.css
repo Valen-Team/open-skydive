@@ -868,6 +868,7 @@ input[type='checkbox'] {
 #updateNote,
 #liveNote,
 #incrementalNote,
+#localAxNote,
 #axNote,
 #ttsNote {
   font-size: 12px;
@@ -875,12 +876,26 @@ input[type='checkbox'] {
   color: var(--muted);
   line-height: 1.6;
 }
+#localAxBox,
 #axBox {
   border-bottom: 1px solid #e9edf3;
   padding-bottom: 8px;
 }
+#localAxBox .setting,
 #axBox .setting {
   border-bottom: 0;
+}
+.hotkeyTag {
+  font:
+    600 12px/1.3 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #edf2f9;
+  color: #1c2c42;
 }
 #continuousBox {
   margin: 10px 0 5px;

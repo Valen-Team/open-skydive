@@ -683,6 +683,24 @@ const translations = {
   '屏幕画面读取超时，请重试': 'Screen capture timed out. Please try again.',
   '无法读取屏幕画面，请重试': 'Could not capture the screen. Please try again.',
   '显示器状态持续变化，请稍后重试': 'Display state kept changing. Please try again shortly.',
+  '允许在本地读取控件（辅助功能）': 'Read controls locally (Accessibility)',
+  控件编号快捷键: 'Control numbers shortcut',
+  控件编号快捷键冲突: 'Control numbers shortcut conflict',
+  已隐藏控件编号: 'Control numbers hidden.',
+  '控件编号仅在桌面模式下可用，请先切换到桌面屏幕。':
+    'Control numbers are only available on desktop. Switch to Desktop display first.',
+  '前台窗口已切换，控件编号已失效，请重新说“显示编号”':
+    'Foreground window changed. Control numbers expired — say "show numbers" again.',
+  '页面已滚动，控件编号已失效，请重新说“显示编号”':
+    'Page scrolled. Control numbers expired — say "show numbers" again.',
+  '共享屏幕或区域已变化，控件编号已失效，请重新说“显示编号”':
+    'Shared screen or area changed. Control numbers expired — say "show numbers" again.',
+  '已按 Esc 清除控件编号，请重新说“显示编号”':
+    'Control numbers cleared by Esc — say "show numbers" again.',
+  '目标控件已移动或身份变化，已取消操作，请重新说“显示编号”':
+    'Target control moved or changed. Action cancelled — say "show numbers" again.',
+  '目标紧邻密码或敏感控件，需要你明确确认。':
+    'Target is adjacent to a password or sensitive field and requires your confirmation.',
 }
 const setupErrors = {
   'Choose a provider.': '请选择服务商',

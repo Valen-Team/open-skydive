@@ -164,7 +164,7 @@ function projectAxCandidate(c) {
   return Object.freeze(projected)
 }
 
-export function createAxContext(observation) {
+export function createAxContext(observation, { maxPromptChars = AX_MAX_PROMPT_CHARS } = {}) {
   if (
     !observation ||
     typeof observation !== 'object' ||
@@ -181,12 +181,22 @@ export function createAxContext(observation) {
 
   const observationId = observation.observationId
   const scope = structuredClone(observation.scope ?? {})
+  const readOnly = observation.readOnly === true
+  const occlusionVerified = observation.occlusionVerified !== false
+  const sensitiveBoundaryUnknown = observation.sensitiveBoundaryUnknown === true
   const protectedRects = Array.isArray(observation.protectedRects)
     ? observation.protectedRects
         .filter((p) => validRawRect(p?.rawRect))
-        .map((p) => ({ rawRect: { ...p.rawRect }, ...(p.focused === true ? { focused: true } : {}) }))
+        .map((p) => ({
+          rawRect: { ...p.rawRect },
+          ...(p.focused === true ? { focused: true } : {}),
+          ...(p.boundaryUnknown === true ? { boundaryUnknown: true } : {}),
+        }))
     : []
-  const sensitiveFocused = observation.sensitiveFocused === true || protectedRects.some((p) => p.focused === true)
+  const sensitiveFocused =
+    observation.sensitiveFocused === true ||
+    sensitiveBoundaryUnknown ||
+    protectedRects.some((p) => p.focused === true)
 
   const counts = new Map()
   for (const c of observation.candidates) {
@@ -215,7 +225,7 @@ export function createAxContext(observation) {
     }
     const projected = projectAxCandidate(c)
     const itemLen = JSON.stringify(projected).length + (promptList.length ? 1 : 0)
-    if (promptChars + itemLen > AX_MAX_PROMPT_CHARS) break
+    if (promptChars + itemLen > maxPromptChars) break
     promptChars += itemLen
     promptList.push(projected)
     if (projected.name) labels.add(projected.name)
@@ -231,6 +241,9 @@ export function createAxContext(observation) {
     observationId,
     windowId: observation.windowId,
     scope,
+    readOnly,
+    occlusionVerified,
+    sensitiveBoundaryUnknown,
     protectedRects,
     sensitiveFocused,
     get active() {
@@ -255,7 +268,7 @@ export function createAxContext(observation) {
       return { ...entry, token }
     },
     lock(id) {
-      if (!active || consumed || !displayed.has(id)) return false
+      if (!active || consumed || readOnly || sensitiveBoundaryUnknown || !displayed.has(id)) return false
       if (lockedId != null && lockedId !== id) return false
       lockedId = id
       return true
@@ -320,7 +333,11 @@ export function resolveAxBinding(a, expectedCtx) {
 }
 
 export function isAxClick(a) {
-  return Boolean(a?.name === 'click' && a[axTarget] && axRefs.has(a[axTarget]))
+  return Boolean(
+    (a?.name === 'click' || a?.name === 'doubleClick' || a?.name === 'rightClick') &&
+      a[axTarget] &&
+      axRefs.has(a[axTarget]),
+  )
 }
 
 export function sameAction(a, b) {

@@ -1,14 +1,458 @@
 import { Worker } from 'node:worker_threads'
 import { isAxClick } from '../src/actions.mjs'
 import { compareEvidence } from './capture.mjs'
-import { AX_VISION_SLOTS } from './native-route.mjs'
+import { AX_VISION_SLOTS, supportsAxTree } from './native-route.mjs'
 
 const DEFAULT_BUDGET_MS = 150
 const COLD_START_GRACE_MS = 350
 const CLOSE_GRACE_MS = 300
+const LOCAL_COMMANDS_FALLBACK = '当前可使用本地命令：滚动、按键、输入文字、等待或标注。'
 
 function sameRect(a, b) {
   return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+function sameRectList(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sameRect(a[i], b[i])) return false
+  }
+  return true
+}
+
+function pointInRawRect(pt, rect) {
+  return (
+    !!pt &&
+    !!rect &&
+    Number.isFinite(pt.x) &&
+    Number.isFinite(pt.y) &&
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    pt.x >= rect.x &&
+    pt.x <= rect.x + rect.width &&
+    pt.y >= rect.y &&
+    pt.y <= rect.y + rect.height
+  )
+}
+
+export function isLocalAxEnabled(config, runtime) {
+  return Boolean(config?.desktop && config.localAx === true && supportsAxTree(runtime))
+}
+
+export function canUseAxCollector(config, runtime) {
+  return Boolean(config?.desktop && (config.localAx === true || config.axTree === true) && supportsAxTree(runtime))
+}
+
+export function resolveAxFocusTarget(
+  focus,
+  { platform = process.platform, resolvePid = null, excludePid = process.pid, sessionType = null } = {},
+) {
+  if (platform === 'win32') {
+    if (typeof focus === 'string') {
+      const [hwndPart, pidPart] = focus.split(':')
+      const pid = Number(pidPart)
+      if (!hwndPart || !/^\d+$/.test(hwndPart) || !Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
+      return { pid, hwnd: hwndPart }
+    }
+    if (focus && typeof focus === 'object') {
+      const pid = Number(focus.pid)
+      if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
+      return { pid, ...(focus.hwnd != null ? { hwnd: String(focus.hwnd) } : {}) }
+    }
+    if (Number.isInteger(focus) && focus > 0 && focus !== excludePid) return { pid: focus }
+    return null
+  }
+  if (platform === 'linux') {
+    if (focus == null && sessionType === 'wayland') {
+      return { pid: null, allowActiveDiscovery: true, sessionType: 'wayland' }
+    }
+    if (focus && typeof focus === 'object') {
+      const pid = Number(focus.pid)
+      if (focus.allowActiveDiscovery && (!Number.isInteger(pid) || pid <= 0)) {
+        return { pid: null, allowActiveDiscovery: true, ...(sessionType ? { sessionType } : {}) }
+      }
+      if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
+      return {
+        pid,
+        ...(Number.isInteger(focus.xid) && focus.xid > 0 ? { xid: focus.xid } : {}),
+        ...(sessionType ? { sessionType } : {}),
+      }
+    }
+    if (Number.isInteger(focus) && focus > 0) {
+      if (typeof resolvePid === 'function') {
+        const pid = resolvePid(focus)
+        if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
+        return { pid, xid: focus, ...(sessionType ? { sessionType } : {}) }
+      }
+      if (focus === excludePid) return null
+      return { pid: focus, ...(sessionType ? { sessionType } : {}) }
+    }
+    return null
+  }
+  if (!Number.isInteger(focus) || focus <= 0 || focus === excludePid) return null
+  return { pid: focus }
+}
+
+export function numberAxCandidates(observation) {
+  if (!observation || !Array.isArray(observation.candidates)) return []
+  const bindings = observation.bindings && typeof observation.bindings === 'object' ? observation.bindings : {}
+  const list = []
+  for (let i = 0; i < observation.candidates.length; i++) {
+    const c = observation.candidates[i]
+    if (!c || typeof c.id !== 'string') continue
+    const rawRect = bindings[c.id]?.rawRect ?? null
+    list.push(
+      Object.freeze({
+        number: list.length + 1,
+        id: c.id,
+        role: c.role,
+        name: c.name ?? '',
+        context: c.context ?? '',
+        x: c.x,
+        y: c.y,
+        width: c.width,
+        height: c.height,
+        rawRect: rawRect ? { ...rawRect } : null,
+        disabled: c.disabled === true,
+        focused: c.focused === true,
+      }),
+    )
+  }
+  return list
+}
+
+export function localAxFallbackHint(reason, { platform = process.platform, wayland = false } = {}) {
+  switch (reason) {
+    case 'local_ax_disabled':
+      return '未开启“允许在本地读取控件”。' + LOCAL_COMMANDS_FALLBACK
+    case 'permission_denied':
+    case 'access_denied':
+      return (
+        (platform === 'darwin'
+          ? '未授予辅助功能权限，已停止本地控件读取。'
+          : platform === 'win32'
+            ? '目标窗口受权限保护（UIPI）或无权读取 UIA，已停止本地控件读取。'
+            : '当前无权读取系统无障碍接口，已停止本地控件读取。') + LOCAL_COMMANDS_FALLBACK
+      )
+    case 'atspi_unavailable':
+    case 'uia_unavailable':
+    case 'unsupported_platform':
+    case 'ax_unavailable':
+      return '系统无障碍总线暂不可用，已停止本地控件读取。' + LOCAL_COMMANDS_FALLBACK
+    case 'wayland_occlusion_unverified':
+      return 'Wayland 会话无法可靠确认跨顶层窗口遮挡，仅保留只读观察与敏感区域保护，不作为自动点击目标。' + LOCAL_COMMANDS_FALLBACK
+    case 'sensitive_boundary_unknown':
+    case 'sensitive_target':
+      return '检测到密码或敏感控件且边界需保护，已阻止定位输入。' + LOCAL_COMMANDS_FALLBACK
+    default:
+      return (
+        (wayland
+          ? '未能复核目标控件，当前 Wayland 会话仅支持只读观察。'
+          : '未能复核目标控件，已停止本次操作。') + LOCAL_COMMANDS_FALLBACK
+      )
+  }
+}
+
+// Local-only read access for control numbering (07b) and workflow targeting.
+// Strictly isolated from model prompts, history, and remote planners.
+export function createLocalAxAccess({
+  getConfig,
+  hasControl,
+  assertAuthorized = () => {},
+  getFocusToken,
+  resolvePid = null,
+  getArea,
+  getPanels,
+  getMaskRects = () => [],
+  getDisplay,
+  getDisplays = () => null,
+  getCollector,
+  onClose = null,
+  runtime = undefined,
+  platform = runtime?.platform ?? process.platform,
+  sessionType = null,
+  excludePid = process.pid,
+} = {}) {
+  let cached = null
+
+  const isAuthorized = () => Boolean(hasControl?.() && isLocalAxEnabled(getConfig?.(), runtime))
+  const currentSessionType = () => (typeof sessionType === 'function' ? sessionType() : sessionType)
+
+  function clear() {
+    cached = null
+  }
+
+  function close() {
+    cached = null
+    onClose?.()
+  }
+
+  function getCached() {
+    if (!isAuthorized() || !cached) return null
+    return {
+      observation: cached.observation,
+      numbered: cached.numbered,
+      capturedAt: cached.capturedAt,
+      readOnly: cached.observation.readOnly === true,
+      occlusionVerified: cached.observation.occlusionVerified !== false,
+    }
+  }
+
+  async function snapshot(options = {}, signal) {
+    const st = currentSessionType()
+    const wayland = st === 'wayland'
+    if (!isAuthorized()) {
+      clear()
+      return {
+        ok: false,
+        reason: 'local_ax_disabled',
+        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    if (signal?.aborted) {
+      return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: { elapsedMs: 0 } }
+    }
+    try {
+      assertAuthorized()
+    } catch (err) {
+      clear()
+      return {
+        ok: false,
+        reason: 'unauthorized_scope',
+        error: err?.message || 'unauthorized',
+        hint: localAxFallbackHint('unauthorized_scope', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+
+    const startFocus = getFocusToken?.()
+    const target = resolveAxFocusTarget(startFocus, { platform, resolvePid, excludePid, sessionType: st })
+    if (!target) {
+      clear()
+      return {
+        ok: false,
+        reason: 'invalid_target',
+        hint: localAxFallbackHint('invalid_target', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    const rawArea = getArea?.()
+    const startArea = rawArea ? { ...rawArea } : null
+    const startPanels = (getPanels?.() ?? []).map((p) => ({ ...p }))
+    const maskRects = (getMaskRects?.() ?? []).map((r) => ({ ...r }))
+    const collector = getCollector?.()
+    if (!collector) {
+      clear()
+      return {
+        ok: false,
+        reason: 'ax_unavailable',
+        hint: localAxFallbackHint('ax_unavailable', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+
+    const displays = getDisplays?.() ?? null
+    const res = await collector.snapshot(
+      {
+        ...target,
+        area: startArea,
+        panels: startPanels,
+        maskRects,
+        display: getDisplay?.() ?? null,
+        ...(Array.isArray(displays) ? { displays } : {}),
+        ...(st ? { sessionType: st } : {}),
+        excludePid,
+        ...(options.budgetMs != null ? { budgetMs: options.budgetMs } : {}),
+      },
+      signal,
+    )
+    if (signal?.aborted) {
+      return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: res?.stats ?? { elapsedMs: 0 } }
+    }
+    if (!isAuthorized()) {
+      clear()
+      return {
+        ok: false,
+        reason: 'local_ax_disabled',
+        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    try {
+      assertAuthorized()
+    } catch {
+      clear()
+      return {
+        ok: false,
+        reason: 'scope_changed',
+        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    const afterArea = getArea?.()
+    const afterPanels = getPanels?.() ?? []
+    if (
+      getFocusToken?.() !== startFocus ||
+      !sameRect(afterArea, startArea) ||
+      !sameRectList(afterPanels, startPanels)
+    ) {
+      clear()
+      return {
+        ok: false,
+        reason: 'scope_changed',
+        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    if (!res?.ok || !res.observation) {
+      clear()
+      const reason = res?.reason || 'ax_unavailable'
+      return {
+        ok: false,
+        reason,
+        hint: localAxFallbackHint(reason, { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    const numbered = numberAxCandidates(res.observation)
+    cached = {
+      observation: res.observation,
+      numbered,
+      capturedAt: res.observation.capturedAt ?? performance.now(),
+      scope: { area: startArea, panels: startPanels },
+    }
+    return {
+      ok: true,
+      observation: res.observation,
+      numbered,
+      focusToken: startFocus,
+      area: startArea,
+      panels: startPanels,
+      readOnly: res.observation.readOnly === true,
+      occlusionVerified: res.observation.occlusionVerified !== false,
+      stats: res.stats,
+    }
+  }
+
+  async function hitTest(options = {}, signal) {
+    const st = currentSessionType()
+    const wayland = st === 'wayland'
+    if (!isAuthorized()) {
+      clear()
+      return {
+        ok: false,
+        reason: 'local_ax_disabled',
+        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    if (signal?.aborted) {
+      return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: { elapsedMs: 0 } }
+    }
+    try {
+      assertAuthorized()
+    } catch {
+      clear()
+      return {
+        ok: false,
+        reason: 'unauthorized_scope',
+        hint: localAxFallbackHint('unauthorized_scope', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    const binding = options.binding
+    if (!binding || typeof binding !== 'object') {
+      return {
+        ok: false,
+        reason: 'invalid_binding',
+        hint: localAxFallbackHint('invalid_binding', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    const point =
+      options.point ??
+      (binding.rawRect
+        ? {
+            x: Math.round(binding.rawRect.x + binding.rawRect.width / 2),
+            y: Math.round(binding.rawRect.y + binding.rawRect.height / 2),
+          }
+        : null)
+    if (
+      point &&
+      Array.isArray(cached?.observation?.protectedRects) &&
+      cached.observation.protectedRects.some((p) => pointInRawRect(point, p?.rawRect))
+    ) {
+      return {
+        ok: false,
+        reason: 'sensitive_target',
+        hint: localAxFallbackHint('sensitive_target', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+
+    const collector = getCollector?.()
+    if (!collector) {
+      return {
+        ok: false,
+        reason: 'ax_unavailable',
+        hint: localAxFallbackHint('ax_unavailable', { platform, wayland }),
+        stats: { elapsedMs: 0 },
+      }
+    }
+    const rawArea = getArea?.()
+    const area = rawArea ? { ...rawArea } : null
+    const panels = (getPanels?.() ?? []).map((p) => ({ ...p }))
+    const maskRects = (getMaskRects?.() ?? []).map((r) => ({ ...r }))
+    const displays = getDisplays?.() ?? null
+    const res = await collector.hitTest(
+      {
+        binding,
+        point,
+        area,
+        panels,
+        maskRects,
+        display: getDisplay?.() ?? null,
+        ...(Array.isArray(displays) ? { displays } : {}),
+        ...(st ? { sessionType: st } : {}),
+        excludePid,
+        ...(options.budgetMs != null ? { budgetMs: options.budgetMs } : {}),
+      },
+      signal,
+    )
+    if (!isAuthorized()) {
+      clear()
+      return {
+        ok: false,
+        reason: 'local_ax_disabled',
+        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    if (!res?.ok || !res.matched) {
+      const reason = res?.reason || 'target_mismatch'
+      return {
+        ok: false,
+        matched: false,
+        reason,
+        ...(res?.readOnly ? { readOnly: true } : {}),
+        hint: localAxFallbackHint(reason, { platform, wayland }),
+        stats: res?.stats ?? { elapsedMs: 0 },
+      }
+    }
+    return res
+  }
+
+  return {
+    isAuthorized,
+    snapshot,
+    hitTest,
+    getCached,
+    clear,
+    close,
+  }
 }
 
 export function isEligibleAxPlan(task, provider) {

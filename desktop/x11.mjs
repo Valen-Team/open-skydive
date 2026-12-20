@@ -120,7 +120,8 @@ function x11Api() {
         px = [0],
         py = [0]
       pointer(connection, root, [0], [0], px, py, [0], [0], buttons)
-      return { x: px[0], y: py[0], buttons: (buttons[0] >> 8) & 31 }
+      const mask = buttons[0]
+      return { x: px[0], y: py[0], buttons: (mask >> 8) & 31, mask }
     },
     keymap() {
       const bits = Buffer.alloc(32)
@@ -236,17 +237,20 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
     },
     sample() {
       if (closed) throw Error(inputError)
-      const { x, y, buttons } = api.pointer()
+      const { x, y, buttons, mask } = api.pointer()
       // Never return, retain or log typed keys. Only active input and Esc matter.
       const bits = api.keymap()
       const esc = keyDown(bits, escape)
       const dip = toDip({ x, y })
+      // X11 Button4Mask..Button7Mask (0x0800..0x4000) indicate physical scroll wheel ticks.
+      const wheel = typeof mask === 'number' ? Boolean(mask & 0x7800) : Boolean(buttons & 0x18)
       return {
         x: dip.x,
         y: dip.y,
         esc,
         typing: bits.some((v) => v !== 0),
         buttons,
+        ...(wheel ? { wheel: true } : {}),
       }
     },
     move(pos) {

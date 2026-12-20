@@ -62,6 +62,7 @@ export const defaults = Object.freeze({
   speed: 'normal',
   instructions: '',
   guide: false,
+  dryRun: false,
   askPolicy: null,
   fastClicks: false,
   taskReview: false,
@@ -74,6 +75,7 @@ export const defaults = Object.freeze({
   incremental: false,
   quick: true,
   localOcr: false,
+  localAx: false,
   axTree: false,
   displayId: null,
   region: null,
@@ -418,10 +420,10 @@ const staleMessages = {
   body: '界面持续变化，请等画面稳定后重试',
 }
 
-function liveErrorOutcome(task, error) {
+function liveErrorOutcome(task, error, dryRun = false) {
   const msg = error?.message || '操作中断'
   const executedActions = task.history.slice()
-  const acted = task.history.some(isInput)
+  const acted = !dryRun && task.history.some(isInput)
   // Once at least one real input was already dispatched to the OS, any
   // subsequent verification failure, focus switch or error MUST report
   // status="unknown" with executed=true so the model never retries blindly.
@@ -670,6 +672,10 @@ export class Session {
   }
 
   observeFocus(focus) {
+    if (this.lastFocus !== undefined && focus !== this.lastFocus) {
+      this.host.invalidateControlNumbers?.('focus_changed')
+    }
+    this.lastFocus = focus
     if (!this.task) return
     const prev = this.task.lastObservedFocus !== undefined ? this.task.lastObservedFocus : this.task.focus
     if (prev !== undefined && focus !== prev) {
@@ -703,7 +709,7 @@ export class Session {
   interrupt(reason = 'cancelled') {
     if (this.task) {
       if (this.task.live) {
-        const acted = this.task.history.some(isInput)
+        const acted = !this.config.dryRun && this.task.history.some(isInput)
         settleLiveTask(
           this.task,
           this.task.inputInFlight || acted
@@ -748,10 +754,12 @@ export class Session {
   forget() {
     this.stop('已重置记忆', 'cancelled')
     this.memory.length = 0
+    this.host.invalidateControlNumbers?.('reset')
     this.host.forget?.()
   }
 
   escape(now = performance.now()) {
+    this.host.invalidateControlNumbers?.('escape')
     if (now - this.escAt <= 1000 && now >= this.escAt) {
       this.escAt = -Infinity
       this.stop(undefined, 'escape')
@@ -867,7 +875,12 @@ export class Session {
       if (countdownMs > 0) {
         timer = setTimeout(() => this.review(id, true), countdownMs)
       }
-      this.update('review', messageReview ? '确认发送消息' : describe(a), {
+      const summary = messageReview
+        ? '确认发送消息'
+        : this.task?.localControlAction && a.note
+          ? describe(a) + ' · ' + a.note
+          : describe(a)
+      this.update('review', summary, {
         id, review: a.review || reviewReason || '', countdownMs, ...(grouped && { taskReview: true, kind: a.name }),
         ...(messageReview && { messageReview }),
       })
@@ -995,7 +1008,7 @@ export class Session {
   }
 
   remember(task, result) {
-    if (task.external || (task.local && this.config.mode !== 'local')) return
+    if (task.skipMemory || task.external || (task.local && this.config.mode !== 'local')) return
     this.memory.push({
       goal: modelGoal(task.goal, task.revisions),
       actions: sharedHistory(task).slice(-5).map(describe),
@@ -1030,7 +1043,7 @@ export class Session {
           task.pending = []
           this.host.discardPlan?.(task)
           if (error.reason === 'focus') {
-            const acted = task.history.some(isInput)
+            const acted = !cfg.dryRun && task.history.some(isInput)
             settleLiveTask(
               task,
               acted
@@ -1067,7 +1080,7 @@ export class Session {
           } else if (++stale <= 2) continue
           else error = Error(staleMessages[error.reason] ?? staleMessages.body, { cause: error })
         }
-        settleLiveTask(task, liveErrorOutcome(task, error))
+        settleLiveTask(task, liveErrorOutcome(task, error, cfg.dryRun))
         this.interrupt()
         this.update('error', scrubAxText(error.message || '操作中断', task))
         this.task = null
@@ -1079,6 +1092,21 @@ export class Session {
   async runTask(task, cfg, previous, parent) {
     if (task.navigation) {
       task.activity.route = 'local'
+      if (cfg.dryRun) {
+        const summary = '预演：打开网址 ' + task.navigation.url + '（未执行真实输入）'
+        this.host.previewAnnotation?.({
+          name: 'mark',
+          x: 500,
+          y: 500,
+          shape: 'label',
+          color: 'blue',
+          label: '预演：打开网址',
+          preview: true,
+        })
+        this.update('done', summary, { dryRun: true, executed: false })
+        this.controller = this.task = null
+        return
+      }
       this.update('running', '正在打开网址', { kind: 'navigate' })
       parent.throwIfAborted()
       await untilAbort(this.host.openAddress(task.navigation, parent), parent)
@@ -1138,7 +1166,11 @@ export class Session {
         if (!task.local) signature = batchSignature(task, cfg)
         if (
           cfg.guide &&
-          task.pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
+          task.pending.some((item) => {
+            if (item.name === 'controlNumbers' || item.name === 'controlNumber') return false
+            if (item.name === 'locate' && cfg.localAx) return false
+            return !visibleOnly.has(item.name === 'locate' ? item.gesture : item.name)
+          })
         ) {
           throw Error('仅标注模式下不能操作界面，请改用“圈出”或“指出”')
         }
@@ -1146,13 +1178,101 @@ export class Session {
       const signal = task.turn?.signal ?? parent
       signal.throwIfAborted()
       let a = scrubAxAction(task.pending[0], task)
+      if (a.name === 'controlNumbers') {
+        task.skipMemory = true
+        if (!cfg.desktop || typeof this.host.controlNumbers !== 'function') {
+          throw Error('控件编号仅在桌面模式下可用，请先切换到桌面屏幕。')
+        }
+        const res = await untilAbort(this.host.controlNumbers(a.action, signal), signal)
+        signal.throwIfAborted()
+        if (!res?.ok) throw Error(res?.message || '无法使用控件编号')
+        task.pending.shift()
+        if (task.pending.length === 1 && task.pending[0].name === 'done' && res.message) {
+          task.pending[0] = { name: 'done', text: res.message }
+        }
+        continue
+      }
+      const previewControlTarget = (resolved, gesture) => {
+        const item = resolved.item
+        const label =
+          (cfg.dryRun ? '预演：' : '仅标注：') +
+          describe({ name: gesture }) +
+          (item?.number ? ' #' + item.number : '') +
+          (item?.name ? ' ' + item.name : '')
+        const markAction = {
+          name: 'mark',
+          shape: 'box',
+          x: resolved.action.x,
+          y: resolved.action.y,
+          width: item?.width ?? 68,
+          height: item?.height ?? 36,
+          color: 'blue',
+          label,
+          preview: true,
+        }
+        if (typeof this.host.previewAnnotation === 'function') {
+          this.host.previewAnnotation(markAction)
+        } else {
+          this.host.preview?.(markAction)
+        }
+        task.history.push(resolved.action)
+        task.pending.shift()
+        const prefix = cfg.dryRun ? '预演完成（未执行真实输入）：' : '仅标注模式（未执行真实输入）：已高亮目标 '
+        const targetText =
+          (item?.number ? '#' + item.number + ' ' : '') + (item?.name || describe(resolved.action))
+        const msg = prefix + targetText.trim()
+        if (task.pending.length === 1 && task.pending[0].name === 'done') {
+          task.pending[0] = { name: 'done', text: msg }
+        }
+      }
+      if (a.name === 'controlNumber') {
+        task.skipMemory = true
+        if (!cfg.desktop || typeof this.host.resolveControlNumber !== 'function') {
+          throw Error('控件编号仅在桌面模式下可用，请先切换到桌面屏幕。')
+        }
+        this.update('thinking', '#' + a.number)
+        signal.throwIfAborted()
+        const resolved = await untilAbort(this.host.resolveControlNumber(a, signal), signal)
+        signal.throwIfAborted()
+        if ((cfg.guide || cfg.dryRun) && a.gesture !== 'mark') {
+          previewControlTarget(resolved, a.gesture)
+          continue
+        }
+        task.axContext = resolved.axContext
+        task.localVerify = resolved.verify ?? null
+        task.localNearProtected = Boolean(resolved.nearProtected)
+        task.localControlAction = true
+        a = resolved.action
+      }
       if (a.name === 'locate') {
-        if (!cfg.desktop || !cfg.localOcr) throw Error('请在设置中启用本地文字定位')
-        this.update('thinking', a.label)
-        signal.throwIfAborted()
-        a = action(await this.host.locate(a, signal))
-        signal.throwIfAborted()
-        if (a.name !== task.pending[0].gesture) throw Error('文字定位结果无效')
+        if (cfg.desktop && cfg.localAx && typeof this.host.resolveControlName === 'function') {
+          task.skipMemory = true
+          this.update('thinking', a.label)
+          signal.throwIfAborted()
+          const resolved = await untilAbort(this.host.resolveControlName(a, signal), signal)
+          signal.throwIfAborted()
+          if (resolved?.status === 'disambiguate') {
+            this.update('done', resolved.message, { disambiguate: true, candidates: resolved.items })
+            this.controller = this.task = null
+            return
+          }
+          if ((cfg.guide || cfg.dryRun) && a.gesture !== 'mark') {
+            previewControlTarget(resolved, a.gesture)
+            continue
+          }
+          task.axContext = resolved.axContext
+          task.localVerify = resolved.verify ?? null
+          task.localNearProtected = Boolean(resolved.nearProtected)
+          task.localControlAction = true
+          a = resolved.action
+        } else {
+          if (!cfg.desktop || !cfg.localOcr) throw Error('请在设置中启用本地文字定位或本地控件读取')
+          this.update('thinking', a.label)
+          signal.throwIfAborted()
+          a = action(await this.host.locate(a, signal))
+          signal.throwIfAborted()
+          if (a.name !== task.pending[0].gesture) throw Error('文字定位结果无效')
+        }
       }
       if (a.name === 'movePanel' && !cfg.desktop) throw Error('只能在桌面模式下移动控制条')
       if (cfg.guide && !visibleOnly.has(a.name)) throw Error('仅标注模式下不能操作界面，请改用“圈出”或“指出”')
@@ -1176,28 +1296,50 @@ export class Session {
         this.remember(task, cleanDone)
         task.approvedFocus = undefined
         if (task.live) {
-          const requestedInputs = Array.isArray(task.live.actions) ? task.live.actions.filter(isInput) : []
-          const executedInputs = task.history.filter(isInput)
-          if (requestedInputs.length > 0 && executedInputs.length < requestedInputs.length) {
+          if (cfg.dryRun) {
             settleLiveTask(task, {
-              status: executedInputs.length > 0 ? 'partial' : 'failed',
-              reason: executedInputs.length > 0 ? 'partial_execution' : 'not_executed',
-              executed: executedInputs.length > 0,
-              verified: executedInputs.length > 0,
+              status: 'previewed',
+              reason: 'dry_run',
+              dryRun: true,
+              executed: false,
+              verified: false,
               executedActions: task.history.slice(),
-              unexecutedActions: requestedInputs.slice(executedInputs.length),
             })
           } else {
-            settleLiveTask(task, {
-              status: 'executed',
-              reason: 'ok',
-              executed: true,
-              verified: true,
-              executedActions: task.history.slice(),
-            })
+            const requestedInputs = Array.isArray(task.live.actions) ? task.live.actions.filter(isInput) : []
+            const executedInputs = task.history.filter(isInput)
+            if (requestedInputs.length > 0 && executedInputs.length < requestedInputs.length) {
+              settleLiveTask(task, {
+                status: executedInputs.length > 0 ? 'partial' : 'failed',
+                reason: executedInputs.length > 0 ? 'partial_execution' : 'not_executed',
+                executed: executedInputs.length > 0,
+                verified: executedInputs.length > 0,
+                executedActions: task.history.slice(),
+                unexecutedActions: requestedInputs.slice(executedInputs.length),
+              })
+            } else {
+              settleLiveTask(task, {
+                status: 'executed',
+                reason: 'ok',
+                executed: true,
+                verified: true,
+                executedActions: task.history.slice(),
+              })
+            }
           }
         }
-        this.update('done', cleanDone)
+        if (cfg.dryRun) {
+          const previewed = task.history.filter((step) => !visibleOnly.has(step.name)).map(describe)
+          const message =
+            cleanDone !== '已完成'
+              ? cleanDone
+              : previewed.length
+                ? '预演完成（未执行真实输入）：' + previewed.join(' → ')
+                : cleanDone
+          this.update('done', message, { dryRun: true, executed: false, previewed })
+        } else {
+          this.update('done', cleanDone)
+        }
         parent.throwIfAborted()
         this.controller = this.task = null
         return
@@ -1363,6 +1505,7 @@ export class Session {
         observedLabel: a[observedLabel],
         ocrTarget: a[ocrTarget],
         protectedHit,
+        nearProtected: Boolean(task.localNearProtected),
         verifiedTarget: task.verifiedTarget,
         sameApprovedFocus,
         groupReview,
@@ -1481,6 +1624,11 @@ export class Session {
           const current = await untilAbort(this.host.revalidatePlan(a, task, signal), signal)
           signal.throwIfAborted()
           if (!current) throw new StalePlan('revalidation')
+        } else if (axClick && task.local && typeof task.localVerify === 'function') {
+          assertFocus()
+          this.host.clearPreview?.()
+          await untilAbort(task.localVerify(a, signal), signal)
+          signal.throwIfAborted()
         } else if (recheckTarget) {
           if (axClick && (task.evidence == null || typeof this.host.recheck !== 'function')) {
             throw Error('缺少目标复检证据，已取消点击')
@@ -1510,7 +1658,7 @@ export class Session {
         task.previousBatch = signature
       }
       // Dequeue before dispatch so a partially delivered key or drag isn't replayed.
-      task.inputInFlight = isInput(a) ? a.name : null
+      task.inputInFlight = !cfg.dryRun && isInput(a) ? a.name : null
       if (task.live && task.inputInFlight) task.live.inputStarted = true
       task.pending.shift()
       let dispatchEpoch = task.voiceEpoch
@@ -1574,7 +1722,25 @@ export class Session {
         }
       }
       if (a.name === 'wait') await delay(a.ms, signal)
-      else {
+      else if (cfg.dryRun && typeof this.host.perform !== 'function' && !visibleOnly.has(a.name)) {
+        if (a.x != null && a.y != null) {
+          this.host.previewAnnotation?.({
+            name: 'mark',
+            shape: 'box',
+            x: a.x,
+            y: a.y,
+            width: 68,
+            height: 36,
+            color: 'blue',
+            label: '预演：' + describe(a),
+            preview: true,
+          })
+        }
+        if (axClick) {
+          task.axContext?.consume(a[axTarget].id)
+          task.axContext = null
+        }
+      } else {
         try {
           await this.host.perform(
             a,
@@ -1596,9 +1762,18 @@ export class Session {
             task.axContext?.consume(a[axTarget].id)
             task.axContext = null
           }
+          if (task.localControlAction) {
+            if (isInput(a)) this.host.onControlNumberActionComplete?.()
+            task.localVerify = null
+            task.localNearProtected = false
+            task.localControlAction = false
+          }
         }
       }
       signal.throwIfAborted()
+      if (a.name === 'scroll' && !cfg.dryRun) {
+        this.host.invalidateControlNumbers?.('scroll')
+      }
       if (!task.local && task.inputInFlight) {
         // Only a dispatched input advances the comparison baseline.
         task.priorEvidence = task.evidence

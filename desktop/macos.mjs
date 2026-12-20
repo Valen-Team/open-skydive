@@ -215,6 +215,8 @@ function macApi({ systemPreferences }) {
     },
     // Read physical key downs from HID, independently of the private event source above.
     counter: () => counter(1, 10),
+    // Read combined-session scroll wheel event count (kCGEventScrollWheel = 22).
+    wheelCounter: () => counter(0, 22),
     pressed: (code) => pressed(1, code),
     held: (btn) => held(1, btn),
     move(pos, type, btn) {
@@ -300,11 +302,13 @@ export function openMac(platform, _display, api = macApi(platform)) {
       const n = api.counter()
       const typing = n !== keysCounter && !esc
       keysCounter = n
+      const wheelSeq = typeof api.wheelCounter === 'function' ? api.wheelCounter() : undefined
       return {
         ...pos,
         esc,
         typing,
         buttons: Number(Boolean(api.held(0))) | (Number(Boolean(api.held(1))) << 2),
+        ...(wheelSeq !== undefined ? { wheelSeq } : {}),
       }
     },
     move(pos, dragging) {

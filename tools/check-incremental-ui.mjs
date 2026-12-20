@@ -158,6 +158,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
             ...routes,
             goalVerifier: { name: 'Valen', endpoint: 'https://verifier.invalid' },
             standby: location.search.includes('standby'),
+            controlNumbers: true,
+            controlNumbersHotkey: 'CommandOrControl+Shift+G',
             axTree: { supported: true, disabledByEnv: false, trusted: false },
             shortcutConflicts: location.search.includes('shortcut-conflict')
               ? { toggle: true, voice: false }
@@ -1498,6 +1500,53 @@ export async function checkIncrementalUI(browser, origin, lang) {
     ['start', 'cancel'],
   )
   await page.evaluate(() => localStorage.removeItem('voiceInputMode'))
+
+  // Control numbers (07b): localAx checkbox works in keyless local desktop mode,
+  // shortcut slot renders when capabilities.controlNumbers === true, and overlay renders/clears badges cleanly.
+  await emit('configured', { ...config, desktop: true, mode: 'local', localAx: false, axTree: false, guide: false })
+  await $('config').click()
+  assert(await $('localAxBox').isVisible())
+  assert.equal(await $('localAx').isChecked(), false)
+  if (!(await $('advanced').evaluate((node) => node.open))) {
+    await $('advanced').locator('summary').click()
+  }
+  assert(await $('shortcutRowControlNumbers').isVisible())
+  assert.match(await $('controlNumbersHotkey').innerText(), /G/)
+  await $('localAx').check()
+  await $('apply').click()
+  assert.equal(await page.evaluate(() => window.applied?.localAx), true)
+  assert.equal(await page.evaluate(() => window.applied?.axTree), false)
+  assert.match(await $('scope').innerText(), lang === 'en' ? /Local AX/ : /本地 AX/)
+
+  // Verify overlay control-number badges, disambiguation rings, and immediate clear in a real page.
+  const overlayPage = await browser.newPage({ viewport: { width: 1000, height: 800 } })
+  overlayPage.on('pageerror', (error) => errors.push(error.message))
+  await overlayPage.goto(origin + '/ui/overlay.html')
+  const overlayChecks = await overlayPage.evaluate(async () => {
+    const { applyOverlayAction } = await import('/ui/overlay.mjs')
+    const ink = document.getElementById('ink')
+    const vp = document.getElementById('vpointer')
+    const layer = document.getElementById('control-numbers')
+    applyOverlayAction(ink, vp, {
+      name: 'controlNumbers',
+      mode: 'disambiguate',
+      items: [
+        { number: 1, id: 'c1', x: 200, y: 200, width: 100, height: 40, badgeX: 150, badgeY: 180 },
+        { number: 2, id: 'c2', x: 640, y: 420, width: 100, height: 40, badgeX: 590, badgeY: 400 },
+      ],
+    }, { numbersLayer: layer })
+    const duringDisambig = {
+      badges: [...layer.querySelectorAll('.control-number-badge')].map((el) => el.textContent),
+      rings: layer.querySelectorAll('.control-number-ring').length,
+      mode: layer.dataset.mode,
+    }
+    applyOverlayAction(ink, vp, { name: 'clearControlNumbers' }, { numbersLayer: layer })
+    const afterClear = layer.children.length
+    return { duringDisambig, afterClear }
+  })
+  assert.deepEqual(overlayChecks.duringDisambig, { badges: ['1', '2'], rings: 2, mode: 'disambiguate' })
+  assert.equal(overlayChecks.afterClear, 0)
+  await overlayPage.close()
 
   assert.deepEqual(errors, [])
   await page.close()

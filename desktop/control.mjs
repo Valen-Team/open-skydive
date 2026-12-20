@@ -60,9 +60,12 @@ export function normalizeCapabilities(raw) {
   const windowActivation = Boolean(focusTracking && raw.windowActivation !== false)
   let mode = raw.mode ?? 'full'
   if (!emergencyStop && mode !== 'unavailable') mode = 'guide-only'
-  const pointerInject = mode === 'guide-only' || mode === 'unavailable' ? false : raw.pointerInject !== false
+  const pointerInject =
+    mode === 'guide-only' || mode === 'unavailable' || mode === 'dry-run' ? false : raw.pointerInject !== false
   const keyboardInject =
-    mode === 'guide-only' || mode === 'unavailable' || !focusTracking ? false : raw.keyboardInject !== false
+    mode === 'guide-only' || mode === 'unavailable' || mode === 'dry-run' || !focusTracking
+      ? false
+      : raw.keyboardInject !== false
   if (mode === 'full' && (!keyboardInject || !focusTracking)) mode = pointerInject ? 'pointer-only' : 'guide-only'
   return Object.freeze({
     ...DEFAULT_DRIVER_CAPABILITIES,
@@ -72,18 +75,95 @@ export function normalizeCapabilities(raw) {
     pointerButtons,
     keyState,
     emergencyStop,
-    takeoverDetection: Boolean(pointerSample && keyState && raw.takeoverDetection !== false),
-    pointerBorrowReturn,
+    takeoverDetection:
+      mode === 'dry-run' ? false : Boolean(pointerSample && keyState && raw.takeoverDetection !== false),
+    pointerBorrowReturn: mode === 'dry-run' ? false : pointerBorrowReturn,
     focusTracking,
-    windowActivation,
+    windowActivation: mode === 'dry-run' ? false : windowActivation,
     pointerInject,
     keyboardInject,
     warnings: Object.freeze(Array.isArray(raw.warnings) ? [...raw.warnings] : []),
   })
 }
 
+export function createDryRunDriver(platform, display) {
+  let closed = false
+  const refuse = () => {
+    throw Error('预演模式下禁止真实系统输入')
+  }
+  const center = display?.bounds
+    ? {
+        x: Math.round(display.bounds.x + display.bounds.width / 2),
+        y: Math.round(display.bounds.y + display.bounds.height / 2),
+      }
+    : { x: 0, y: 0 }
+  const canSample = typeof platform?.screen?.getCursorScreenPoint === 'function'
+  return {
+    display,
+    capabilities: {
+      backend: 'dry-run',
+      mode: 'dry-run',
+      captureSource: 'none',
+      pointerSample: canSample,
+      pointerButtons: false,
+      keyState: false,
+      emergencyStop: true,
+      takeoverDetection: false,
+      pointerBorrowReturn: false,
+      focusTracking: false,
+      windowActivation: false,
+      pointerInject: false,
+      keyboardInject: false,
+      warnings: [],
+    },
+    sample() {
+      if (closed) throw Error('预演会话已关闭')
+      const pos = canSample ? platform.screen.getCursorScreenPoint() : center
+      return {
+        x: Number.isFinite(pos?.x) ? pos.x : center.x,
+        y: Number.isFinite(pos?.y) ? pos.y : center.y,
+        esc: false,
+        typing: false,
+        buttons: 0,
+      }
+    },
+    foreground: () => null,
+    windowBounds: () => null,
+    focusName: () => '',
+    activate: refuse,
+    move: refuse,
+    button: refuse,
+    wheel: refuse,
+    key: refuse,
+    type: refuse,
+    close() {
+      closed = true
+    },
+  }
+}
+
 export function applyControlCapabilitiesToSettings(settings, capabilities) {
-  if (!settings || capabilities?.mode !== 'guide-only') return settings
+  if (!settings) return settings
+  if (capabilities?.mode === 'dry-run') {
+    return {
+      ...settings,
+      dryRun: true,
+      askPolicy: 'always',
+      fastDecision: false,
+      taskReview: false,
+      verifyGoal: false,
+      reviseGoal: false,
+      prelocate: false,
+      countdown: false,
+      moveTakeover: false,
+      fastClicks: false,
+      autoOrdinary: false,
+      turbo: false,
+      turboAutoSend: false,
+      continuous: false,
+    }
+  }
+  if (capabilities?.mode !== 'guide-only') return settings
   return {
     ...settings,
     guide: true,
@@ -107,6 +187,7 @@ export class Control {
     this.panel = panel
     this.events = callbacks
     this.os = os
+    this.dryRun = Boolean(callbacks?.dryRun)
     this.screen = platform.screen
     this.powerMonitor = platform.powerMonitor
     const resolved = resolveDisplay(platform.screen, callbacks.displayId ?? callbacks.region?.displayId ?? null)
@@ -125,10 +206,21 @@ export class Control {
     this.lastBorrowMetrics = null
     this.reviewTargets = new WeakMap()
     this.abortController = new AbortController()
-    const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
+    const open = adapter ?? (this.dryRun ? createDryRunDriver : { darwin: openMac, linux: openX11, win32: openWindows }[os])
     if (!open) throw Error('此系统暂不支持控制桌面')
     this.driver = open(platform, this.display)
-    this.capabilities = normalizeCapabilities(this.driver.capabilities)
+    this.capabilities = normalizeCapabilities(
+      this.dryRun && !this.driver.capabilities
+        ? {
+            mode: 'dry-run',
+            pointerInject: false,
+            keyboardInject: false,
+            windowActivation: false,
+            pointerBorrowReturn: false,
+            takeoverDetection: false,
+          }
+        : this.driver.capabilities,
+    )
     if (this.driver.display?.bounds) {
       this.display = this.driver.display
       this.area = viewport(this.display.bounds, callbacks.region)
@@ -195,6 +287,12 @@ export class Control {
       const id = this.driver.foreground()
       if (id) this.target = id
       this.events.focus?.(id)
+    }
+    if (
+      current?.wheel ||
+      (Number.isFinite(current?.wheelSeq) && current.wheelSeq !== prior?.wheelSeq)
+    ) {
+      this.events.scroll?.()
     }
     const now = performance.now()
     const moved = hasPointer ? pointDistance(current, prior) : 0
@@ -361,6 +459,23 @@ export class Control {
       if (['mark', 'arrow', 'draw', 'clear'].includes(a.name)) this.events.overlay(a)
       return
     }
+    if (this.dryRun || cfg?.dryRun) {
+      if (a.x != null && a.y != null) {
+        this.events.overlay?.({
+          name: 'mark',
+          shape: 'box',
+          x: a.x,
+          y: a.y,
+          width: a.width ?? 68,
+          height: a.height ?? 36,
+          color: 'blue',
+          label: a.label || undefined,
+          preview: true,
+        })
+        this.events.overlay?.({ name: 'pointer', state: 'aim', x: a.x, y: a.y, preview: true })
+      }
+      return
+    }
     if (cfg.guide) throw Error('仅标注模式不能控制鼠标和键盘')
     if (this.capabilities.mode === 'guide-only') {
       throw Error('当前 Wayland 会话无法保证紧急停止或输入接管，已降级为仅标注模式，禁止鼠标和键盘控制')
@@ -427,7 +542,10 @@ export class Control {
         check(targetPoint)
         if (a.name === 'move') return
         assertFocus?.()
-        if (a.name === 'scroll') return this.driver.wheel(a.dy ?? 0, a.dx)
+        if (a.name === 'scroll') {
+          this.events.scroll?.()
+          return this.driver.wheel(a.dy ?? 0, a.dx)
+        }
         if (end) check(end)
         this.lastPoint = targetPoint
         this.held = { button, count }
@@ -716,6 +834,7 @@ export class Control {
         this.assertDisplay()
         guard(this.sample)
         assertFocus?.()
+        this.events.scroll?.()
         return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
       }
       // drag
