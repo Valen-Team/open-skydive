@@ -91,7 +91,9 @@ let acting,
   speechWarmup = true,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
-  liveState = { state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false },
+  liveState = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false },
+  liveProviderChoice = '',
+  liveVoiceTouched = false,
   liveBusy = false,
   blockedAudioTurn = '',
   mcpBridgeState = null,
@@ -1098,7 +1100,7 @@ function event(op, data) {
       refreshUpdate(data)
       break
     case 'liveState':
-      liveState = data || { state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
+      liveState = data || { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
       if (!liveState.ready) {
         blockedAudioTurn = ''
         liveAudio.stop()
@@ -1126,7 +1128,8 @@ function event(op, data) {
       break
     case 'liveTranscript':
       if (liveState.ready && data?.text && phase !== 'review') {
-        const prefix = data.role === 'user' ? (en ? 'Live you · ' : '实时语音 · ') : (en ? 'Live · ' : 'Gemini Live · ')
+        const engineName = (data.provider || liveState.provider) === 'openai' ? 'OpenAI Realtime' : 'Gemini Live'
+        const prefix = data.role === 'user' ? (en ? 'Live you · ' : '实时语音 · ') : `${engineName} · `
         $('feedback').hidden = false
         $('feedback').dataset.phase = phase === 'idle' ? 'done' : phase
         $('status').textContent = prefix + data.text
@@ -1451,6 +1454,19 @@ function refreshMcpBridge(next = mcpBridgeState, errorMessage = '') {
   }
 }
 
+function selectedLiveProvider() {
+  if (
+    (liveState.ready || liveState.state === 'connecting') &&
+    (liveState.provider === 'openai' || liveState.provider === 'gemini')
+  ) {
+    return liveState.provider
+  }
+  if (liveProviderChoice === 'openai' || liveProviderChoice === 'gemini') return liveProviderChoice
+  if (caps.geminiLive?.configured) return 'gemini'
+  if (caps.openaiRealtime?.configured) return 'openai'
+  return 'gemini'
+}
+
 function refreshLive() {
   const box = $('liveBox')
   const pill = $('panelLive')
@@ -1459,20 +1475,64 @@ function refreshLive() {
     return
   }
   box.hidden = false
-  const info = caps.geminiLive || { configured: false, model: 'gemini-live-1', endpoint: 'https://generativelanguage.googleapis.com' }
+  const provider = selectedLiveProvider()
+  const isOpenAi = provider === 'openai'
+  const providerSelect = $('liveProvider')
+  if (providerSelect) {
+    providerSelect.value = provider
+    providerSelect.disabled = liveBusy
+  }
+  const info = isOpenAi
+    ? caps.openaiRealtime || {
+        configured: false,
+        model: 'gpt-realtime',
+        voice: 'alloy',
+        endpoint: 'https://api.openai.com',
+      }
+    : caps.geminiLive || {
+        configured: false,
+        model: 'gemini-live-1',
+        endpoint: 'https://generativelanguage.googleapis.com',
+      }
   const connected = liveState.ready === true
   const connecting = liveState.state === 'connecting'
   const sharing = connected && liveState.screenSharing === true
   const speaking = connected && liveState.speaking === true
+  const voiceRow = $('liveVoiceRow')
+  const voiceSelect = $('liveVoice')
+  if (voiceRow && voiceSelect) {
+    voiceRow.hidden = !isOpenAi
+    if (isOpenAi && !liveVoiceTouched && info.voice) {
+      if (![...voiceSelect.options].some((o) => o.value === info.voice)) {
+        const opt = document.createElement('option')
+        opt.value = info.voice
+        opt.textContent = info.voice
+        voiceSelect.appendChild(opt)
+      }
+      voiceSelect.value = info.voice
+    }
+    voiceSelect.disabled = liveBusy || connected || connecting
+  }
+  const keyStatus = $('liveKeyStatus')
+  if (keyStatus) {
+    keyStatus.dataset.ready = info.configured ? 'yes' : 'no'
+    keyStatus.textContent = isOpenAi
+      ? t(info.configured ? '官方 OpenAI 密钥已就绪' : '缺少官方 OpenAI 密钥')
+      : t(info.configured ? 'Gemini 密钥已就绪' : '缺少 Gemini 密钥')
+  }
   const displayId = cfg.displayId ?? cfg.region?.displayId
   const missing = displayId != null && !caps.displays?.some((d) => String(d.id) === String(displayId))
   const screen = missing ? (en ? 'Display unavailable' : '屏幕不可用') : displayShortName(caps.displays, displayId)
   const area = !cfg.desktop ? t('桌面选区') : cfg.region
     ? screen + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height
     : screen
-  $('liveDisclosure').textContent = en
-    ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
-    : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
+  $('liveDisclosure').textContent = isOpenAi
+    ? en
+      ? `Off by default. Starting OpenAI Realtime streams continuous 24 kHz microphone audio to OpenAI (${info.endpoint}, ${info.model}); real-time API charges may apply. Only an explicit official OpenAI API key is accepted (proxies, custom endpoints, ChatGPT sign-in, and third-party keys are excluded). Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Realtime is voice-only and never executes desktop input. Local mode never falls back to cloud Realtime.`
+      : `默认关闭。开启 OpenAI Realtime 后会向 OpenAI（${info.endpoint}，${info.model}）持续传输 24kHz 麦克风音频，可能产生实时 API 费用。仅使用明确配置的官方 OpenAI API 密钥（不包含代理、自定义端点、ChatGPT 登录或第三方密钥）。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。纯本地模式下绝不隐式外发画面或回退到云端实时语音。`
+    : en
+      ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
+      : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
   $('liveBadge').textContent = sharing
     ? t('已连接 · 画面共享')
     : connected
@@ -1485,7 +1545,7 @@ function refreshLive() {
     : connected
       ? t('实时语音已连接（仅语音）')
       : connecting
-        ? t('正在连接 Gemini Live…')
+        ? t(isOpenAi ? '正在连接 OpenAI Realtime…' : '正在连接 Gemini Live…')
         : t('未连接')
   const toggle = $('liveVoiceToggle')
   toggle.textContent = t(connected || connecting ? '关闭实时语音' : '开启实时语音')
@@ -1497,7 +1557,9 @@ function refreshLive() {
   screenToggle.disabled = liveBusy || !connected || (!sharing && !canShareScreen)
   const note = $('liveNote')
   if (!info.configured) {
-    note.textContent = t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
+    note.textContent = isOpenAi
+      ? t('请先在模型设置中配置官方 OpenAI API 密钥（不支持代理网关或 ChatGPT 订阅登录），再开启 OpenAI Realtime。')
+      : t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
   } else if (!connected) {
     note.textContent = t('开启实时语音后可语音对话；如需查看画面并执行受控桌面动作，请另行勾选画面共享。')
   } else if (!cfg.desktop) {
@@ -2264,6 +2326,27 @@ if (native) {
     $('updateBox').scrollIntoView({ block: 'center' })
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
+  $('liveProvider').onchange = async () => {
+    const nextProvider = $('liveProvider').value === 'openai' ? 'openai' : 'gemini'
+    liveProviderChoice = nextProvider
+    if (liveState.ready || liveState.state === 'connecting') {
+      liveBusy = true
+      refreshLive()
+      try {
+        liveAudio.stop()
+        endMic()
+        await call('liveStop')
+      } catch (e) {
+        report(e)
+      } finally {
+        liveBusy = false
+      }
+    }
+    refreshLive()
+  }
+  $('liveVoice').onchange = () => {
+    liveVoiceTouched = true
+  }
   $('liveVoiceToggle').onclick = async () => {
     if (liveBusy) return
     liveBusy = true
@@ -2274,7 +2357,12 @@ if (native) {
         endMic()
         await call('liveStop')
       } else {
-        const res = await call('liveStart', { consent: true })
+        const provider = selectedLiveProvider()
+        const res = await call('liveStart', {
+          provider,
+          consent: true,
+          ...(provider === 'openai' ? { voice: $('liveVoice').value || 'alloy' } : {}),
+        })
         if (res?.sampleRate) {
           await openMic(res.sampleRate, {
             deviceId: micDeviceId,
@@ -2316,15 +2404,17 @@ if (native) {
     }
   }
   $('liveInterrupt').onclick = () => {
+    const playedMs = liveAudio.playedMs()
     if (liveState.sessionId && liveState.turnId) blockedAudioTurn = `${liveState.sessionId}:${liveState.turnId}`
     liveAudio.stop()
-    call('liveInterrupt').catch(report)
+    call('liveInterrupt', { playedMs }).catch(report)
   }
   $('panelLive').onclick = () => {
     if (liveState.speaking) {
+      const playedMs = liveAudio.playedMs()
       if (liveState.sessionId && liveState.turnId) blockedAudioTurn = `${liveState.sessionId}:${liveState.turnId}`
       liveAudio.stop()
-      call('liveInterrupt').catch(report)
+      call('liveInterrupt', { playedMs }).catch(report)
       return
     }
     if (!settingsOpen) showSettings()

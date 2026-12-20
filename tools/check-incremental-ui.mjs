@@ -176,6 +176,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
               model: 'gemini-live-1',
               endpoint: 'https://generativelanguage.googleapis.com',
             },
+            ...(location.search.includes('no-openai-realtime')
+              ? {}
+              : {
+                  openaiRealtime: {
+                    configured: true,
+                    model: 'gpt-realtime',
+                    voice: 'alloy',
+                    endpoint: 'https://api.openai.com',
+                  },
+                }),
           }
         if (op === 'setTrayPreferences') {
           window.trayPrefs ??= []
@@ -248,10 +258,12 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'liveStart') {
           window.liveStarts ??= []
           window.liveStarts.push(data)
+          const provider = data?.provider === 'openai' ? 'openai' : 'gemini'
           const st = {
+            provider,
             state: 'ready',
             ready: true,
-            sessionId: 'live-ui-1',
+            sessionId: provider === 'openai' ? 'rt-ui-1' : 'live-ui-1',
             turnId: 't1',
             screenSharing: false,
             speaking: false,
@@ -263,10 +275,13 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'liveScreenShare') {
           window.liveShares ??= []
           window.liveShares.push(data)
+          const lastStart = window.liveStarts?.at(-1)
+          const provider = lastStart?.provider === 'openai' ? 'openai' : 'gemini'
           const st = {
+            provider,
             state: 'ready',
             ready: true,
-            sessionId: 'live-ui-1',
+            sessionId: provider === 'openai' ? 'rt-ui-1' : 'live-ui-1',
             turnId: 't1',
             screenSharing: Boolean(data?.enabled),
             speaking: false,
@@ -277,7 +292,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
         }
         if (op === 'liveStop') {
           window.liveStops = (window.liveStops || 0) + 1
-          const st = { state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
+          const st = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
           window.receive('liveState', st)
           return st
         }
@@ -1334,7 +1349,43 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await $('liveScreenToggle').isChecked(), false)
   assert.equal(await $('liveScreenToggle').isDisabled(), true)
   assert.equal(await $('panelLive').isHidden(), true)
+
+  // Switch live engine to OpenAI Realtime: shows 24 kHz OpenAI disclosure, voice picker, key readiness, and starts/stops cleanly.
+  await $('liveProvider').selectOption('openai')
+  assert(await $('liveVoiceRow').isVisible())
+  assert.equal(await $('liveKeyStatus').getAttribute('data-ready'), 'yes')
+  const openaiDisclosure = await $('liveDisclosure').textContent()
+  assert.match(openaiDisclosure, /OpenAI/i)
+  assert.match(openaiDisclosure, /24\s*kHz/i)
+  assert.match(openaiDisclosure, lang === 'en' ? /charges|fee/i : /费用/)
+  assert.match(openaiDisclosure, lang === 'en' ? /official OpenAI/i : /官方 OpenAI/)
+  await $('liveVoice').selectOption('marin')
+  await $('liveVoiceToggle').click()
+  await page.waitForFunction(() => (window.liveStarts?.length ?? 0) === 2)
+  assert.deepEqual(
+    await page.evaluate(() => window.liveStarts[1]),
+    { provider: 'openai', consent: true, voice: 'marin' },
+  )
+  assert.equal(await $('liveScreenToggle').isDisabled(), false)
+  assert.equal(await $('liveScreenToggle').isChecked(), false)
+  // Switching engine while active MUST immediately stop the running session to prevent dual capture.
+  const stopsBeforeSwitch = await page.evaluate(() => window.liveStops ?? 0)
+  await $('liveProvider').selectOption('gemini')
+  await page.waitForFunction((n) => (window.liveStops ?? 0) > n, stopsBeforeSwitch)
+  assert(await $('liveVoiceRow').isHidden())
+  assert.equal(await $('panelLive').isHidden(), true)
   assert.equal(await $('settings').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+
+  // Without an explicit official OpenAI API key, OpenAI Realtime toggle stays disabled with clear notice.
+  await page.goto(url + '&no-openai-realtime')
+  await page.waitForSelector('body[data-ready=yes]')
+  await openPractice(page)
+  await $('config').click()
+  await $('liveBox').locator('summary').click()
+  await $('liveProvider').selectOption('openai')
+  assert.equal(await $('liveKeyStatus').getAttribute('data-ready'), 'no')
+  assert.equal(await $('liveVoiceToggle').isDisabled(), true)
+  assert.match(await $('liveNote').innerText(), lang === 'en' ? /official OpenAI/i : /官方 OpenAI/)
 
   // Launch local model entry, tray preferences, shortcut conflict notice,
   // live control-bar policy & audio indicators, and reliable in-panel PTT.

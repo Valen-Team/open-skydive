@@ -1,4 +1,4 @@
-// Exclusive PCM16 playback queue for Gemini Live downlink audio (24 kHz default).
+// Exclusive PCM16 playback queue for Live / Realtime downlink audio (24 kHz default).
 export function decodePcm16Base64(base64) {
   if (typeof base64 !== 'string' || !base64) return new Float32Array(0)
   let bytes
@@ -25,13 +25,16 @@ export class LiveAudioPlayer {
     this.context = null
     this.sampleRate = 24000
     this.nextTime = 0
+    this.turnStartTime = null
+    this.itemId = ''
+    this.itemBufferedSamples = 0
     this.sessionId = ''
     this.turnId = ''
     this.sources = new Set()
     this.playing = false
   }
 
-  enqueue({ data, sampleRate = 24000, sessionId = '', turnId = '' } = {}) {
+  enqueue({ data, sampleRate = 24000, sessionId = '', turnId = '', itemId = '' } = {}) {
     const samples = decodePcm16Base64(data)
     if (!samples.length || typeof this.AudioContextCtor !== 'function') return false
     if (sessionId !== this.sessionId || turnId !== this.turnId) {
@@ -60,6 +63,15 @@ export class LiveAudioPlayer {
     source.connect(this.context.destination)
     const now = this.context.currentTime ?? 0
     const startAt = Math.max(now, this.nextTime)
+    if (itemId && itemId !== this.itemId) {
+      this.itemId = itemId
+      this.turnStartTime = startAt
+      this.itemBufferedSamples = 0
+    } else if (this.turnStartTime == null) {
+      if (itemId) this.itemId = itemId
+      this.turnStartTime = startAt
+    }
+    this.itemBufferedSamples += samples.length
     this.nextTime = startAt + samples.length / sampleRate
     this.sources.add(source)
     this.playing = true
@@ -77,6 +89,14 @@ export class LiveAudioPlayer {
     return true
   }
 
+  playedMs() {
+    if (!this.context || this.turnStartTime == null || this.itemBufferedSamples <= 0) return 0
+    const now = this.context.currentTime ?? 0
+    const maxMs = Math.floor((this.itemBufferedSamples * 1000) / this.sampleRate)
+    const elapsedMs = Math.floor(Math.max(0, now - this.turnStartTime) * 1000)
+    return Math.max(0, Math.min(maxMs, elapsedMs))
+  }
+
   stop() {
     for (const source of [...this.sources]) {
       this.sources.delete(source)
@@ -87,6 +107,9 @@ export class LiveAudioPlayer {
       } catch {}
     }
     this.nextTime = 0
+    this.turnStartTime = null
+    this.itemId = ''
+    this.itemBufferedSamples = 0
     this.playing = false
   }
 

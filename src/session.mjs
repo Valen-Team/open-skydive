@@ -710,7 +710,7 @@ export class Session {
             ? {
                 status: 'unknown',
                 reason: this.task.inputInFlight ? 'interrupted_in_flight' : 'interrupted_after_action',
-                executed: acted,
+                executed: Boolean(acted || this.task.inputInFlight),
                 verified: false,
                 uncertain: true,
                 executedActions: this.task.history.slice(),
@@ -912,7 +912,7 @@ export class Session {
       revisionTarget: revisions ? prev.revisionTarget : undefined,
       voice: Boolean(voice || live),
       flow: revisions || navigation || live ? undefined : flow,
-      ...(live && { live }),
+      ...(live && { live, liveSource: live.provider || 'gemini-live' }),
       history: [],
       pending: [],
       rounds: 0,
@@ -1121,7 +1121,7 @@ export class Session {
         task.activity.route = 'local'
         const quick = !task.live && task.rounds === 1 && !task.flow && !task.revisions ? quickPlan(task.goal, cfg, previous) : null
         task.local = !task.live && (cfg.mode === 'local' || !!quick)
-        if (!task.local) task.activity.route = task.live ? 'gemini-live' : cfg.mode
+        if (!task.local) task.activity.route = task.live ? (task.live.provider || 'gemini-live') : cfg.mode
         if (!task.local) task.turn = new PlanningTurn(parent, this.host.timing)
         const next =
           quick ??
@@ -1351,6 +1351,7 @@ export class Session {
         local: task.local,
         external: task.external,
         voice: task.voice,
+        live: Boolean(task.live),
         flow: !!task.flow,
         focus,
         focusName: activeFocusName,

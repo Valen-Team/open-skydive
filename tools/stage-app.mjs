@@ -49,6 +49,7 @@ const sources = {
     'main.mjs',
     'ocr-comparison.mjs',
     'ocr.mjs',
+    'openai-realtime.mjs',
     'overlay.cjs',
     'picker.cjs',
     'preload.cjs',

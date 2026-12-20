@@ -6,6 +6,13 @@ import { buildDeciders, configureExecution, developmentDecisions } from './decis
 import { DuplexPreview } from './duplex-preview.mjs'
 import { AudioCoordinator, speechEvidence, SpeechTurns } from './duplex.mjs'
 import { GeminiLiveSession, LIVE_INPUT_SAMPLE_RATE, submitLiveProposal } from './gemini-live.mjs'
+import {
+  OpenAiRealtimeSession,
+  normalizeOpenAiRealtimeModel,
+  normalizeOpenAiRealtimeVoice,
+  resolveOpenAiRealtimeApiKey,
+  submitRealtimeProposal,
+} from './openai-realtime.mjs'
 import { IncrementalPlan, speechRoute, VoiceOnset } from './incremental.mjs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join, dirname } from 'node:path'
@@ -135,6 +142,7 @@ let mic = false,
   liveMic = false,
   liveRun = 0,
   geminiLive = null,
+  openaiRealtime = null,
   liveFrameTimer = null,
   liveFrameController = null,
   testingMic = false,
@@ -1055,8 +1063,12 @@ function warmSpeech(speed = preferredWarmSpeed()) {
   })
 }
 
+function activeLive() {
+  return geminiLive || openaiRealtime
+}
+
 function speakState(state) {
-  if (geminiLive) return
+  if (activeLive()) return
   if (!['done', 'error', 'review'].includes(state.phase)) {
     stopSpeaking('session-' + state.phase)
     return
@@ -1280,7 +1292,7 @@ function stopLiveFrameLoop() {
 }
 
 async function captureLiveFrame(force = false) {
-  const live = geminiLive
+  const live = activeLive()
   if (!live?.ready || !live.screenSharing || !control || liveFrameController) return
   const turnId = live.turnId
   const controller = (liveFrameController = new AbortController())
@@ -1289,7 +1301,7 @@ async function captureLiveFrame(force = false) {
     const beforeFocus = focusToken()
     const frame = await image(controller.signal, true)
     const afterFocus = focusToken()
-    if (controller.signal.aborted || geminiLive !== live || !live.ready || !live.screenSharing) return
+    if (controller.signal.aborted || activeLive() !== live || !live.ready || !live.screenSharing) return
     if (beforeFocus !== afterFocus || turnId !== live.turnId) return
     const evidence = visualEvidence(electron.nativeImage, frame)
     live.sendFrame(frame, {
@@ -1301,7 +1313,7 @@ async function captureLiveFrame(force = false) {
       force,
     })
   } catch {
-    if (!controller.signal.aborted && geminiLive === live && live.screenSharing) {
+    if (!controller.signal.aborted && activeLive() === live && live.screenSharing) {
       live.notifyDisplayChanged()
       stopLiveFrameLoop()
     }
@@ -1322,15 +1334,16 @@ function startLiveFrameLoop() {
 async function planLiveProposal(task, signal) {
   signal.throwIfAborted()
   const live = task.live
+  const active = activeLive()
   if (task.rounds === 1) {
-    if (!geminiLive?.isCallCurrent(live)) {
+    if (!active?.isCallCurrent(live)) {
       throw Error('实时语音轮次已失效，已取消操作')
     }
     const hasInput = live.actions.some((a) => !visibleOnly.has(a.name))
     if (hasInput && task.config.mode === 'local') {
       throw Error('纯本地模式下禁止通过云端 Live 执行桌面输入')
     }
-    if (hasInput && (!control || !geminiLive.screenSharing)) {
+    if (hasInput && (!control || !active.screenSharing)) {
       throw Error('未开启画面共享，禁止执行桌面输入')
     }
     if (control) {
@@ -1397,17 +1410,20 @@ async function planLiveProposal(task, signal) {
 function stopLive(reason = 'closed') {
   liveRun++
   stopLiveFrameLoop()
-  const live = geminiLive
+  const live = activeLive()
   geminiLive = null
+  openaiRealtime = null
   const hadLiveMic = liveMic
   liveMic = false
   audio.releaseInput('gemini-live')
+  audio.releaseInput('openai-realtime')
   audio.stopOutput(reason)
   send('liveAudioStop', { reason })
   if (live) live.close(reason)
   if (session.task?.live) session.stop(undefined, reason)
   if (hadLiveMic) send('endMic')
   send('liveState', {
+    provider: null,
     state: 'disconnected',
     ready: false,
     screenSharing: false,
@@ -1417,6 +1433,90 @@ function stopLive(reason = 'closed') {
 }
 
 async function startLive(options = {}) {
+  const provider = options?.provider === 'openai' ? 'openai' : 'gemini'
+  if (provider === 'openai') {
+    if (options?.consent !== true) throw Error('请先确认 OpenAI Realtime 数据共享说明后再开启')
+    const apiKey = resolveOpenAiRealtimeApiKey(config)
+    if (!apiKey) throw Error('OpenAI Realtime 需要先配置官方 OpenAI API 密钥')
+    const model = options?.model
+      ? normalizeOpenAiRealtimeModel(options.model, apiKey)
+      : config.openaiRealtimeModel
+    if (!model) throw Error('OpenAI Realtime 模型名称无效')
+    const voice = options?.voice
+      ? normalizeOpenAiRealtimeVoice(options.voice)
+      : config.openaiRealtimeVoice
+    stopLive('restarting')
+    const run = liveRun
+    const allowed = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
+    if (run !== liveRun) return null
+    if (!allowed) throw Error('麦克风权限未开启')
+    audio.claimInput({
+      id: 'openai-realtime',
+      stop: (reason) => stopLive(reason),
+    })
+    const live = (openaiRealtime = new OpenAiRealtimeSession(
+      {
+        apiKey,
+        model,
+        voice,
+        inputSampleRate: LIVE_INPUT_SAMPLE_RATE,
+        tagFrame: (frame, id) => tagLiveFrame(electron.nativeImage, frame, id),
+      },
+      {
+        onState(status) {
+          if (openaiRealtime === live) send('liveState', { provider: 'openai', ...status })
+        },
+        onAudioChunk(chunk) {
+          if (openaiRealtime !== live) return
+          audio.claimOutput({
+            id: 'openai-realtime-audio',
+            stop: (reason) => send('liveAudioStop', { reason }),
+          })
+          send('liveAudioChunk', chunk)
+        },
+        onStopAudio(reason) {
+          if (audio.outputOwner?.id === 'openai-realtime-audio') audio.stopOutput(reason)
+          else send('liveAudioStop', { reason })
+        },
+        onTranscript(entry) {
+          if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', ...entry })
+        },
+        onText(entry) {
+          if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', role: 'model', ...entry })
+        },
+        onProposeActions(entry) {
+          if (openaiRealtime !== live || !live.isCallCurrent(entry)) {
+            return { status: 'cancelled', reason: 'stale_turn', executed: false }
+          }
+          return submitRealtimeProposal(session, entry)
+        },
+        onError(reason) {
+          if (openaiRealtime === live) send('error', reason)
+        },
+        onClose() {
+          if (openaiRealtime !== live) return
+          openaiRealtime = null
+          stopLiveFrameLoop()
+          const hadMic = liveMic
+          liveMic = false
+          audio.releaseInput('openai-realtime')
+          audio.stopOutput('disconnected')
+          send('liveAudioStop', { reason: 'disconnected' })
+          if (hadMic) send('endMic')
+        },
+      },
+    ))
+    try {
+      await live.connect()
+      if (openaiRealtime !== live) return null
+      liveMic = true
+      live.setMicActive(true)
+      return { sampleRate: LIVE_INPUT_SAMPLE_RATE, provider: 'openai', ...live.status() }
+    } catch (e) {
+      if (openaiRealtime === live) stopLive('connect_failed')
+      throw e
+    }
+  }
   if (options?.consent !== true) throw Error('请先确认 Gemini Live 数据共享说明后再开启')
   if (!config.geminiKey) throw Error('Gemini Live 需要先配置 Gemini API 密钥')
   if (!config.geminiLiveModel) throw Error('Gemini Live 模型名称无效')
@@ -1437,7 +1537,7 @@ async function startLive(options = {}) {
     },
     {
       onState(status) {
-        if (geminiLive === live) send('liveState', status)
+        if (geminiLive === live) send('liveState', { provider: 'gemini', ...status })
       },
       onAudioChunk(chunk) {
         if (geminiLive !== live) return
@@ -1452,10 +1552,10 @@ async function startLive(options = {}) {
         else send('liveAudioStop', { reason })
       },
       onTranscript(entry) {
-        if (geminiLive === live) send('liveTranscript', entry)
+        if (geminiLive === live) send('liveTranscript', { provider: 'gemini', ...entry })
       },
       onText(entry) {
-        if (geminiLive === live) send('liveTranscript', { role: 'model', ...entry })
+        if (geminiLive === live) send('liveTranscript', { provider: 'gemini', role: 'model', ...entry })
       },
       onProposeActions(entry) {
         if (geminiLive !== live || !live.isCallCurrent(entry)) {
@@ -1484,7 +1584,7 @@ async function startLive(options = {}) {
     if (geminiLive !== live) return null
     liveMic = true
     live.setMicActive(true)
-    return { sampleRate: LIVE_INPUT_SAMPLE_RATE, ...live.status() }
+    return { sampleRate: LIVE_INPUT_SAMPLE_RATE, provider: 'gemini', ...live.status() }
   } catch (e) {
     if (geminiLive === live) stopLive('connect_failed')
     throw e
@@ -1492,21 +1592,22 @@ async function startLive(options = {}) {
 }
 
 function setLiveScreenShare(options = {}) {
+  const live = activeLive()
   const enabled = options?.enabled === true
   if (!enabled) {
     stopLiveFrameLoop()
-    geminiLive?.setScreenSharing(false, 'user_stopped')
-    return geminiLive?.status() ?? { state: 'disconnected', ready: false, screenSharing: false }
+    live?.setScreenSharing(false, 'user_stopped')
+    return live?.status() ?? { provider: null, state: 'disconnected', ready: false, screenSharing: false }
   }
   if (options?.consent !== true) throw Error('请先确认共享选区画面说明后再开启')
-  if (!geminiLive?.ready) throw Error('请先开启 Gemini Live 实时语音连接')
+  if (!live?.ready) throw Error('请先开启实时语音连接')
   if (!control) throw Error('请先开启桌面控制或桌面标注，再开启画面共享')
   if (session.config.mode === 'local' && !session.config.guide) {
     throw Error('纯本地模式下禁止开启云端画面共享，请切换到视觉模式或开启仅标注模式')
   }
-  geminiLive.setScreenSharing(true)
+  live.setScreenSharing(true)
   startLiveFrameLoop()
-  return geminiLive.status()
+  return { provider: live === openaiRealtime ? 'openai' : 'gemini', ...live.status() }
 }
 
 function stopMic(reason = 'mic-stop') {
@@ -1576,7 +1677,7 @@ function suspendCaptureAndBridge(reason = 'tray-hide') {
 
 function exitDesktopForDisplay(message) {
   if (!control && !pendingPortal) return
-  geminiLive?.notifyDisplayChanged()
+  activeLive()?.notifyDisplayChanged()
   closeSession()
   send('error', message)
 }
@@ -1807,8 +1908,9 @@ async function configure(options, notify = true) {
             return
           if (!onPanel && (changedFocus || turns.acoustic || (turns.current && !turns.current.committed)))
             supersedeSpeech()
-          const liveActiveAction = Boolean((session.controller && session.task?.live) || geminiLive?.pendingCalls.size > 0)
-          if (!onPanel && liveActiveAction) geminiLive?.interrupt('takeover')
+          const live = activeLive()
+          const liveActiveAction = Boolean((session.controller && session.task?.live) || live?.pendingCalls.size > 0)
+          if (!onPanel && liveActiveAction) live?.interrupt('takeover')
           session.takeOver()
         },
         fault: (reason) => {
@@ -1999,8 +2101,10 @@ function register() {
     // A late test packet must never reach Live or the command recognizer.
     if (testId !== undefined) return voiceTest.push(testId, chunk)
     if (tts.isGatingMic()) return
-    if (liveMic && geminiLive?.ready && audio.inputOwner?.id === 'gemini-live') {
-      geminiLive.pushAudio(chunk)
+    const live = activeLive()
+    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'gemini-live'
+    if (liveMic && live?.ready && audio.inputOwner?.id === liveOwnerId) {
+      live.pushAudio(chunk)
       return
     }
     if (!mic || audio.inputOwner?.id !== 'local-mic') return
@@ -2210,7 +2314,7 @@ function register() {
         case 'submit':
           if (typeof data === 'string') {
             supersedeSpeech()
-            geminiLive?.interrupt('superseded')
+            activeLive()?.interrupt('superseded')
             session.submit(data)
           }
           break
@@ -2261,14 +2365,16 @@ function register() {
           return await startLive(data)
         case 'liveStop':
           stopLive('user_stopped')
-          return { state: 'disconnected', ready: false, screenSharing: false }
+          return { provider: null, state: 'disconnected', ready: false, screenSharing: false }
         case 'liveScreenShare':
           return setLiveScreenShare(data)
-        case 'liveInterrupt':
-          geminiLive?.interrupt('user_interrupt')
-          return geminiLive?.status() ?? { state: 'disconnected', ready: false, screenSharing: false }
+        case 'liveInterrupt': {
+          const live = activeLive()
+          live?.interrupt('user_interrupt', data && typeof data === 'object' ? { playedMs: data.playedMs } : undefined)
+          return live?.status() ?? { provider: null, state: 'disconnected', ready: false, screenSharing: false }
+        }
         case 'livePlaybackEnded':
-          geminiLive?.notifyPlaybackEnded(data)
+          activeLive()?.notifyPlaybackEnded(data)
           break
         case 'review':
           stopSpeaking('review')
@@ -2276,7 +2382,7 @@ function register() {
           break
         case 'pause':
           supersedeSpeech()
-          geminiLive?.interrupt('paused')
+          activeLive()?.interrupt('paused')
           session.takeOver()
           break
         case 'resume':

@@ -288,7 +288,33 @@
       </div>
       <p id="voiceNote" role="status" hidden></p>
       <details id="liveBox" hidden>
-        <summary>Gemini Live 实时语音<span id="liveBadge"></span></summary>
+        <summary>实时语音<span id="liveBadge"></span></summary>
+        <div class="setting">
+          <label for="liveProvider">实时语音引擎</label>
+          <select id="liveProvider">
+            <option value="gemini">Gemini Live</option>
+            <option value="openai">OpenAI Realtime</option>
+          </select>
+        </div>
+        <div class="setting" id="liveVoiceRow" hidden>
+          <label for="liveVoice">语音音色</label>
+          <select id="liveVoice">
+            <option value="alloy">alloy</option>
+            <option value="ash">ash</option>
+            <option value="ballad">ballad</option>
+            <option value="coral">coral</option>
+            <option value="echo">echo</option>
+            <option value="marin">marin</option>
+            <option value="sage">sage</option>
+            <option value="shimmer">shimmer</option>
+            <option value="verse">verse</option>
+            <option value="cedar">cedar</option>
+          </select>
+        </div>
+        <div class="setting" id="liveKeyRow">
+          <span id="liveKeyLabel">密钥状态</span>
+          <span id="liveKeyStatus" role="status"></span>
+        </div>
         <div id="liveDisclosure" class="disclosure"></div>
         <div class="setting">
           <span id="liveStatus" role="status">未连接</span>
@@ -408,7 +434,7 @@
           <option value="smart">智能</option>
           <option value="turbo">Turbo（自动发送）</option>
         </select>
-        <button id="panelLive" title="Gemini Live 实时语音状态" hidden></button>
+        <button id="panelLive" title="实时语音状态" hidden></button>
         <button id="erase" title="清除标注"><i data-icon="eraser"></i></button>
         <button id="leave" title="退出控制">退出 <kbd>Esc ×2</kbd></button>
       </div>

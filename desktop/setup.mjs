@@ -98,7 +98,18 @@ function connection(input) {
 export function draftConfig(input, base = {}) {
   const { provider, token, baseUrl, model, alternate, protocol } = connection(input)
   // Neither the project .env nor inherited variables may fill missing keys.
-  const local = { SKYDIVE_ASR_DIR: base.voicePath, SKYDIVE_OCR_LANG: base.ocrLang, VALEN_DISABLED: '1' }
+  const local = {
+    SKYDIVE_ASR_DIR: base.voicePath,
+    SKYDIVE_OCR_LANG: base.ocrLang,
+    SKYDIVE_PROVIDER: provider,
+    VALEN_DISABLED: '1',
+    ...(provider === 'openai' && base.openaiRealtimeModel
+      ? { OPENAI_REALTIME_MODEL: base.openaiRealtimeModel }
+      : {}),
+    ...(provider === 'openai' && base.openaiRealtimeVoice
+      ? { OPENAI_REALTIME_VOICE: base.openaiRealtimeVoice }
+      : {}),
+  }
   if (provider === 'codex')
     return loadConfig(devNull, {
       ...local,
