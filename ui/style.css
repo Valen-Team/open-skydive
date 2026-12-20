@@ -781,15 +781,68 @@ input[type='checkbox'] {
   font-size: 12px;
 }
 #pttNote,
+#globalPttNote,
 #trayNote,
-#hotkeyStatus {
+#hotkeyStatus,
+#shortcutError {
   font-size: 12px;
   padding-top: 6px;
   color: var(--muted);
   line-height: 1.6;
 }
-#hotkeyStatus[data-error='yes'] {
+#hotkeyStatus[data-error='yes'],
+#shortcutError {
   color: #b4362d;
+}
+#shortcutsSection {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #eef0f4;
+}
+.shortcutList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.shortcutRow {
+  gap: 8px;
+  padding: 2px 0;
+}
+.shortcutRow label {
+  min-width: 0;
+}
+.shortcutBtn {
+  min-width: 112px;
+  max-width: 170px;
+  padding: 5px 10px;
+  font-size: 12px;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shortcutBtn[data-recording='yes'] {
+  border-color: var(--blue);
+  color: var(--blue);
+  background: #eef5ff;
+}
+.shortcutBtn[data-conflict='yes'] {
+  border-color: #d65a52;
+  color: #b4362d;
+}
+.shortcutActions {
+  margin-top: 8px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#shortcutHint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+#resetShortcuts {
+  font-size: 12px;
+  padding: 5px 10px;
 }
 #providerForm {
   display: grid;
@@ -1024,7 +1077,8 @@ input[type='checkbox'] {
   background: #e6f4ef;
   color: #0e6b51;
 }
-.statusPill.audioPill[data-audio='ptt'] {
+.statusPill.audioPill[data-audio='ptt'],
+.statusPill.audioPill[data-audio='global-ptt'] {
   background: #e4efff;
   color: #1851c4;
 }

@@ -27,6 +27,15 @@ import {
 import { LiveAudioPlayer } from './live-audio.mjs'
 import { openMic, endMic, listMicrophones } from './media.mjs'
 import { createPttController } from './ptt.mjs'
+import {
+  SHORTCUT_SLOTS,
+  VISIBLE_SHORTCUT_SLOTS,
+  acceleratorFromKeyEvent,
+  defaultShortcuts,
+  formatAccelerator,
+  validateShortcut,
+  validateShortcutMap,
+} from '../src/shortcuts.mjs'
 
 const $ = (id) => document.getElementById(id)
 const field = $('prompt')
@@ -78,6 +87,10 @@ let acting,
   micDeviceId = native ? readSavedMicDeviceId() : '',
   voiceTriggerMode = native ? readSavedVoiceTriggerMode() : 'toggle',
   pttState = 'idle',
+  globalPttState = 'idle',
+  activeGlobalPttId = null,
+  recordingShortcutSlot = null,
+  shortcutErrorText = '',
   settingsReturnFocus = null,
   micListRun = 0,
   voiceReady = false,
@@ -180,13 +193,23 @@ function refresh() {
   $('submit').disabled = !field.value.trim()
   const isPtt = native && voiceTriggerMode === 'ptt'
   const pttActive = pttState !== 'idle'
-  const toggleActiveInPtt = isPtt && micOn && !pttActive
-  const listeningNow = micOn || pttActive
+  const globalPttActive = globalPttState !== 'idle'
+  const toggleActiveInPtt = isPtt && micOn && !pttActive && !globalPttActive
+  const listeningNow = micOn || pttActive || globalPttActive
   $('mic').dataset.voiceMode = isPtt ? 'ptt' : 'toggle'
-  $('mic').dataset.ptt = pttState
+  $('mic').dataset.ptt = globalPttActive ? globalPttState : pttState
   $('mic').setAttribute('aria-pressed', String(listeningNow))
   // The recognizer can take seconds to load. Audio queues meanwhile, so say so.
-  $('mic').setAttribute('aria-busy', String((micOn && !voiceReady) || pttState === 'arming' || pttState === 'committing'))
+  $('mic').setAttribute(
+    'aria-busy',
+    String(
+      (micOn && !voiceReady) ||
+        pttState === 'arming' ||
+        pttState === 'committing' ||
+        globalPttState === 'starting' ||
+        globalPttState === 'committing',
+    ),
+  )
   $('mic').title = isPtt
     ? toggleActiveInPtt
       ? t('断开语音')
@@ -214,6 +237,15 @@ function refresh() {
     if (ttsState.speaking) {
       audioText = t('播报中')
       audioKind = 'speaking'
+    } else if (globalPttState === 'holding') {
+      audioText = t('全局按住说话中…')
+      audioKind = 'global-ptt'
+    } else if (globalPttState === 'starting') {
+      audioText = t('准备全局语音…')
+      audioKind = 'preparing'
+    } else if (globalPttState === 'committing') {
+      audioText = t('处理语音…')
+      audioKind = 'global-ptt'
     } else if (pttState === 'holding') {
       audioText = t('按住说话中…')
       audioKind = 'ptt'
@@ -236,23 +268,27 @@ function refresh() {
     $('voiceStage').hidden = !!field.value
   } else if (field.value) $('voiceStage').hidden = true
   field.placeholder = retryHint || t(
-    pttState === 'holding'
-      ? '按住说话中…'
-      : pttState === 'committing'
+    globalPttState === 'holding'
+      ? '全局按住说话中…'
+      : globalPttState === 'committing'
         ? '处理语音…'
-        : micOn
-          ? voiceReady
-            ? '正在聆听…'
-            : '正在准备语音…'
-          : active
-            ? '输入新的指令以调整…'
-            : cfg.desktop && cfg.mode === 'local' && cfg.guide
-              ? '试试“圈出 500,500 中心”'
-              : native
-                ? '说出或输入你想做的事…'
-                : en
-                  ? 'Type a command…'
-                  : '输入你想做的事…',
+        : pttState === 'holding'
+          ? '按住说话中…'
+          : pttState === 'committing'
+            ? '处理语音…'
+            : micOn
+              ? voiceReady
+                ? '正在聆听…'
+                : '正在准备语音…'
+              : active
+                ? '输入新的指令以调整…'
+                : cfg.desktop && cfg.mode === 'local' && cfg.guide
+                  ? '试试“圈出 500,500 中心”'
+                  : native
+                    ? '说出或输入你想做的事…'
+                    : en
+                      ? 'Type a command…'
+                      : '输入你想做的事…',
   )
 }
 
@@ -546,6 +582,7 @@ function notice() {
       '按住麦克风按钮，或聚焦麦克风按钮后按住空格键说话，松开后提交；失焦、按 Esc 或断开麦克风会立即取消且不发送残缺语句。全局快捷键仍保持切换模式。',
     )
   }
+  refreshShortcuts()
   refreshSpeechPrefs()
   $('voiceNote').hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   $('ocrBox').hidden = !desktop || mode !== 'local'
@@ -787,6 +824,8 @@ function showSettings(desktop = cfg.desktop) {
 }
 function closeSettings(restoreFocus = false) {
   settingsOpen = false
+  setRecordingSlot(null)
+  shortcutErrorText = ''
   $('launch').inert = false
   resetProbe()
   $('modelHelp').open = false
@@ -857,7 +896,7 @@ function openSpeechSetup() {
 
 const pttController = createPttController({
   async onStart(pttId) {
-    if (settingsOpen || !$('launch').hidden || !native || studio.active) return false
+    if (settingsOpen || !$('launch').hidden || !native || studio.active || globalPttState !== 'idle') return false
     if (!caps.voice) {
       if (studio.active) studio.close()
       openSpeechSetup()
@@ -926,7 +965,7 @@ const pttController = createPttController({
 })
 
 async function listen() {
-  if (settingsOpen || !$('launch').hidden || $('mic').disabled) return
+  if (settingsOpen || !$('launch').hidden || $('mic').disabled || globalPttState !== 'idle') return
   if (!native) return report('浏览器练习页只接收文字。桌面版支持本地中英语音输入。')
   if (micOn) return call('mic', false)
   if (!caps.voice) {
@@ -1014,12 +1053,92 @@ function event(op, data) {
       cancelLab()
       break
     case 'endMic':
+      activeGlobalPttId = null
       launch?.stopCheck()
-      endListening({ keepRetryHint: pttState === 'committing' })
+      endListening({ keepRetryHint: pttState === 'committing' || globalPttState === 'committing' })
+      break
+    case 'globalPttStart': {
+      const pttId = data?.pttId
+      const sampleRate = data?.sampleRate
+      if (!native || !pttId || !sampleRate) break
+      if (settingsOpen || !$('launch').hidden || studio.active) {
+        void call('globalPttEvent', { action: 'cancel', pttId, reason: 'screen-unavailable' }).catch(() => {})
+        break
+      }
+      if (pttController.isActive()) void pttController.cancel('global-ptt')
+      activeGlobalPttId = pttId
+      voiceReady = false
+      retryHint = ''
+      openMic(sampleRate, {
+        deviceId: micDeviceId,
+        onFallback() {
+          micDeviceId = ''
+          saveMicDeviceId('')
+          $('micDevice').value = ''
+        },
+        onEnded() {
+          if (activeGlobalPttId === pttId) {
+            void call('globalPttEvent', { action: 'mic-lost', pttId, reason: 'mic-lost' }).catch(() => {})
+          }
+        },
+      })
+        .then((opened) => {
+          if (activeGlobalPttId !== pttId) {
+            if (opened) endMic()
+            return
+          }
+          if (!opened) {
+            void call('globalPttEvent', { action: 'mic-error', pttId, reason: 'mic-open-failed' }).catch(() => {})
+            return
+          }
+          micOn = true
+          refreshMicDevices()
+          refresh()
+        })
+        .catch((e) => {
+          endMic()
+          if (activeGlobalPttId === pttId) {
+            activeGlobalPttId = null
+            const reason = e?.name === 'NotAllowedError' ? 'mic-permission-denied' : 'mic-error'
+            void call('globalPttEvent', { action: 'mic-error', pttId, reason }).catch(() => {})
+            report(e?.name === 'NotAllowedError' ? '请允许使用麦克风并重试' : e?.message || '麦克风打开失败')
+          }
+        })
+      break
+    }
+    case 'globalPttState': {
+      globalPttState = data?.state || 'idle'
+      if (globalPttState === 'committing') {
+        activeGlobalPttId = null
+        endMic()
+      } else if (globalPttState === 'idle') {
+        activeGlobalPttId = null
+        endListening({ keepRetryHint: data?.reason === 'committed' })
+      }
+      refresh()
+      break
+    }
+    case 'globalPttBlocked': {
+      const blockedMessages = {
+        'voice-pack-missing': '未安装离线语音包，请先在设置中下载中英语音包（文字输入不受影响）',
+        'realtime-active': '实时语音通话进行中，已暂停全局按住说话以避免双重收音',
+        'wayland-no-key-state': 'Wayland 会话不支持全局松键检测，已自动降级为面板内按住说话或快捷键点按切换',
+        'screen-locked': '屏幕已锁定，已取消全局语音输入',
+        'key-state-error': '系统键态读取异常，已安全停止全局收音',
+        'capture-blocked': '应用已暂停，请先唤出窗口后再使用语音',
+      }
+      const message = blockedMessages[data?.reason]
+      if (message) report(message)
+      break
+    }
+    case 'shortcutsUpdated':
+      syncShortcutsPayload(data)
       break
     case 'powerSuspend':
       launch?.stopCheck()
       if (pttController.isActive()) void pttController.cancel('power-suspend')
+      globalPttState = 'idle'
+      activeGlobalPttId = null
       endListening()
       break
     case 'trayStatus':
@@ -1080,6 +1199,10 @@ function event(op, data) {
       break
     }
     case 'voiceToggle':
+      if (globalPttState === 'starting' || globalPttState === 'holding') {
+        void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'voice-hotkey' }).catch(() => {})
+        break
+      }
       if (pttController.isActive()) return pttController.cancel('voice-hotkey')
       if (data?.fromTray && !$('launch').hidden && !cfg.desktop && !settingsOpen) $('launchPractice').click()
       if (native && $('launch').hidden && !$('mic').disabled) {
@@ -1179,18 +1302,8 @@ if (native) {
   }
   updateState = caps.updater || null
   mcpBridgeState = caps.mcpBridge || null
-  const formatKey = (key) =>
-    caps.platform === 'darwin'
-      ? key.replaceAll('Alt+', '⌥ + ').replaceAll('Control+', '⌃ + ')
-      : key.replaceAll('+', ' + ')
-  const hints = []
-  if (caps.hotkey) hints.push(formatKey(caps.hotkey) + (en ? ' to toggle' : ' 唤出/收起'))
-  if (caps.voiceHotkey) {
-    hints.push(formatKey(caps.voiceHotkey) + (en ? ' to speak' : ' 一键语音'))
-    $('mic').title = t('开始说话') + ' (' + formatKey(caps.voiceHotkey) + ')'
-  }
-  hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
-  $('help').textContent = hints.join('   ·   ')
+  refreshHelpHints()
+  refreshShortcuts()
   new ResizeObserver(() => {
     if (cfg.desktop) {
       const h = axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
@@ -1207,6 +1320,12 @@ if (native) {
   $('target').disabled = true
 }
 document.addEventListener('keydown', (e) => {
+  if (recordingShortcutSlot) return
+  if (e.key === 'Escape' && globalPttState !== 'idle') {
+    e.preventDefault()
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'escape' }).catch(() => {})
+    return
+  }
   if (e.key === 'Escape' && pttController.isActive()) {
     e.preventDefault()
     void pttController.cancel('escape')
@@ -1543,6 +1662,8 @@ function refreshTray() {
   const conflictParts = []
   if (conflicts?.toggle) conflictParts.push(t('切换快捷键冲突'))
   if (conflicts?.voice) conflictParts.push(t('语音快捷键冲突'))
+  if (conflicts?.globalPtt) conflictParts.push(t('全局按住说话快捷键冲突'))
+  if (conflicts?.emergencyStop) conflictParts.push(t('紧急停止快捷键冲突'))
   if (conflictParts.length) {
     hotkeyStatus.hidden = false
     hotkeyStatus.dataset.error = 'yes'
@@ -1552,6 +1673,115 @@ function refreshTray() {
     hotkeyStatus.dataset.error = 'no'
     hotkeyStatus.textContent = ''
   }
+}
+
+function currentShortcutsState() {
+  const platform = caps.platform || 'darwin'
+  const fallback = defaultShortcuts(platform)
+  const raw = caps.shortcuts && typeof caps.shortcuts === 'object' ? caps.shortcuts : null
+  const wayland = Boolean(caps.linuxSession?.wayland || caps.globalPtt?.reason === 'wayland-no-key-state')
+  const globalPttSupported = caps.globalPtt ? caps.globalPtt.supported === true : !wayland
+  return {
+    platform,
+    globalPttEnabled: globalPttSupported && raw?.globalPttEnabled === true,
+    values: { ...fallback, ...(raw?.values || {}) },
+    defaults: { ...fallback, ...(raw?.defaults || {}) },
+    registered: { ...(raw?.registered || {}) },
+    conflicts: { ...(raw?.conflicts || {}) },
+    globalPttSupported,
+    globalPttDegraded: caps.globalPtt?.degraded === true || wayland,
+    globalPttReason: caps.globalPtt?.reason || (wayland ? 'wayland-no-key-state' : 'ready'),
+    controlNumbersSupported: caps.controlNumbers === true || raw?.controlNumbersSupported === true,
+    saveError: raw?.saveError || '',
+  }
+}
+
+function syncShortcutsPayload(payload) {
+  if (!payload || typeof payload !== 'object') return
+  const nextShortcuts = payload.status || payload.shortcuts
+  if (nextShortcuts) caps.shortcuts = nextShortcuts
+  if (payload.globalPtt) caps.globalPtt = payload.globalPtt
+  if (typeof payload.hotkey === 'string') caps.hotkey = payload.hotkey
+  if (typeof payload.voiceHotkey === 'string') caps.voiceHotkey = payload.voiceHotkey
+  if (payload.shortcutConflicts) caps.shortcutConflicts = payload.shortcutConflicts
+  refreshShortcuts()
+  refreshTray()
+  refreshHelpHints()
+  refresh()
+}
+
+function setRecordingSlot(slot) {
+  const next = slot || null
+  const wasActive = Boolean(recordingShortcutSlot)
+  const nowActive = Boolean(next)
+  recordingShortcutSlot = next
+  if (native && wasActive !== nowActive) {
+    void call('setShortcutRecording', nowActive).catch(() => {})
+  }
+}
+
+function refreshHelpHints() {
+  if (!native) return
+  const platform = caps.platform || 'darwin'
+  const formatKey = (key) => formatAccelerator(key, platform) || key.replaceAll('+', ' + ')
+  const st = currentShortcutsState()
+  const hints = []
+  if (caps.hotkey) hints.push(formatKey(caps.hotkey) + (en ? ' to toggle' : ' 唤出/收起'))
+  if (st.globalPttEnabled && st.registered.globalPtt) {
+    hints.push(formatKey(st.registered.globalPtt) + (en ? ' global PTT' : ' 全局按住说话'))
+  }
+  if (caps.voiceHotkey) {
+    hints.push(formatKey(caps.voiceHotkey) + (en ? ' to speak' : ' 一键语音'))
+  }
+  hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
+  $('help').textContent = hints.join('   ·   ')
+}
+
+function refreshShortcuts() {
+  const section = $('shortcutsSection')
+  if (!section) return
+  if (!native) {
+    section.hidden = true
+    return
+  }
+  section.hidden = false
+  const st = currentShortcutsState()
+  const toggle = $('globalPttEnabled')
+  toggle.checked = st.globalPttEnabled
+  toggle.disabled = !st.globalPttSupported
+  const note = $('globalPttNote')
+  if (st.globalPttSupported) {
+    note.textContent = t(
+      '按住全局快捷键即可在不切换当前窗口的情况下说话，松开后提交一次；按 Esc、锁屏、休眠或超过 60 秒会自动取消收音。',
+    )
+  } else if (st.globalPttReason === 'wayland-no-key-state') {
+    note.textContent = t(
+      'Wayland 会话不向后台应用提供可靠的全局松键状态，已自动降级：请使用面板内按住说话或快捷键点按切换收音，悬浮栏会实时显示收音状态。',
+    )
+  } else {
+    note.textContent = t('当前环境不支持全局松键检测，请使用面板内按住说话或快捷键点按切换收音。')
+  }
+  $('shortcutRowControlNumbers').hidden = !st.controlNumbersSupported
+
+  const slotButtons = [
+    ['globalPtt', $('recordGlobalPtt')],
+    ['voiceToggle', $('recordVoiceToggle')],
+    ['emergencyStop', $('recordEmergencyStop')],
+    ['controlNumbers', $('recordControlNumbers')],
+  ]
+  for (const [slot, btn] of slotButtons) {
+    if (!btn) continue
+    const recording = recordingShortcutSlot === slot
+    btn.dataset.recording = recording ? 'yes' : 'no'
+    btn.dataset.conflict = st.conflicts[slot] ? 'yes' : 'no'
+    btn.dataset.accelerator = st.values[slot] || ''
+    btn.textContent = recording ? t('请按下组合键…') : formatAccelerator(st.values[slot], st.platform) || '—'
+  }
+
+  const errEl = $('shortcutError')
+  const msg = shortcutErrorText || (st.saveError ? t(st.saveError) : '')
+  errEl.hidden = !msg
+  errEl.textContent = msg
 }
 
 function refreshUpdate(next = updateState) {
@@ -2344,6 +2574,90 @@ if (native) {
     refresh()
     launch?.refresh(caps, voiceState)
   }
+  $('globalPttEnabled').onchange = () => {
+    shortcutErrorText = ''
+    call('setShortcuts', { globalPttEnabled: $('globalPttEnabled').checked })
+      .then((res) => {
+        syncShortcutsPayload(res)
+        if (res && res.ok === false && res.errors) {
+          const first = Object.values(res.errors)[0]
+          if (first?.message) {
+            shortcutErrorText = t(first.message)
+            refreshShortcuts()
+          }
+        }
+      })
+      .catch(report)
+  }
+  for (const btn of document.querySelectorAll('.shortcutBtn')) {
+    btn.onclick = () => {
+      const slot = btn.dataset.shortcutSlot
+      shortcutErrorText = ''
+      setRecordingSlot(recordingShortcutSlot === slot ? null : slot)
+      refreshShortcuts()
+    }
+  }
+  $('resetShortcuts').onclick = () => {
+    setRecordingSlot(null)
+    shortcutErrorText = ''
+    call('resetShortcuts')
+      .then((res) => syncShortcutsPayload(res))
+      .catch(report)
+  }
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!recordingShortcutSlot || !settingsOpen) return
+      e.preventDefault()
+      e.stopPropagation()
+      const slot = recordingShortcutSlot
+      const st = currentShortcutsState()
+      const { modifierOnly, accelerator } = acceleratorFromKeyEvent(e, st.platform)
+      if (modifierOnly) return
+      const single = validateShortcut(accelerator, { platform: st.platform, slot })
+      if (!single.ok) {
+        setRecordingSlot(null)
+        shortcutErrorText = t(single.message)
+        refreshShortcuts()
+        return
+      }
+      const nextMap = { ...st.values, [slot]: single.normalized }
+      const activeSlots = st.controlNumbersSupported ? SHORTCUT_SLOTS : VISIBLE_SHORTCUT_SLOTS
+      const mapCheck = validateShortcutMap(nextMap, {
+        platform: st.platform,
+        activeSlots,
+        reservedExternal: caps.hotkey ? [caps.hotkey] : [],
+      })
+      if (!mapCheck.ok) {
+        setRecordingSlot(null)
+        shortcutErrorText = t(mapCheck.errors[slot]?.message || '与其他快捷操作快捷键冲突，请选择不同按键组合')
+        refreshShortcuts()
+        return
+      }
+      setRecordingSlot(null)
+      shortcutErrorText = ''
+      call('setShortcuts', { shortcuts: { [slot]: single.normalized } })
+        .then((res) => {
+          syncShortcutsPayload(res)
+          if (res && res.ok === false) {
+            const first = res.errors?.[slot] || Object.values(res.errors || {})[0]
+            shortcutErrorText = t(first?.message || res.error || '与其他快捷操作快捷键冲突，请选择不同按键组合')
+            refreshShortcuts()
+          }
+        })
+        .catch((err) => {
+          shortcutErrorText = t(err?.message || String(err))
+          refreshShortcuts()
+        })
+    },
+    true,
+  )
+  document.addEventListener('pointerdown', (e) => {
+    if (recordingShortcutSlot && !(e.target instanceof Element && e.target.closest('.shortcutBtn'))) {
+      setRecordingSlot(null)
+      refreshShortcuts()
+    }
+  })
   const updateTrayPref = (patch) => {
     call('setTrayPreferences', patch)
       .then((next) => {
@@ -2359,6 +2673,10 @@ if (native) {
   $('openAtLogin').onchange = () => updateTrayPref({ openAtLogin: $('openAtLogin').checked })
   $('listenOnReveal').onchange = () => updateTrayPref({ listenOnReveal: $('listenOnReveal').checked })
   window.addEventListener('blur', () => {
+    if (recordingShortcutSlot) {
+      setRecordingSlot(null)
+      refreshShortcuts()
+    }
     if (pttController.isActive()) void pttController.cancel('blur')
   })
   document.addEventListener('visibilitychange', () => {
@@ -2629,6 +2947,10 @@ $('stopTts').onclick = () => call('stopTts').catch(report)
 $('erase').onclick = () => call('erase')
 $('resume').onclick = () => call('resume')
 $('mic').onclick = () => {
+  if (globalPttState === 'starting' || globalPttState === 'holding') {
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+    return
+  }
   if (native && voiceTriggerMode === 'ptt') {
     if (micOn && !pttController.isActive()) call('mic', false)
     return
@@ -2637,6 +2959,11 @@ $('mic').onclick = () => {
 }
 $('mic').addEventListener('pointerdown', (e) => {
   if (!native || voiceTriggerMode !== 'ptt' || e.button !== 0 || $('mic').disabled) return
+  if (globalPttState === 'starting' || globalPttState === 'holding') {
+    e.preventDefault()
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+    return
+  }
   if (micOn && !pttController.isActive()) {
     e.preventDefault()
     call('mic', false)
@@ -2667,6 +2994,10 @@ $('mic').addEventListener('keydown', (e) => {
   if (!native || voiceTriggerMode !== 'ptt' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || $('mic').disabled) return
   if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault()
+    if (globalPttState === 'starting' || globalPttState === 'holding') {
+      void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+      return
+    }
     if (micOn && !pttController.isActive()) {
       call('mic', false)
       return

@@ -310,6 +310,33 @@
             <option value="ptt">面板内按住说话（PTT）</option>
           </select></div>
         <p id="pttNote" hidden></p>
+        <div id="shortcutsSection" hidden>
+          <label class="setting" id="globalPttEnabledRow" for="globalPttEnabled">启用全局按住说话（不抢焦点）<input type="checkbox" id="globalPttEnabled" autocomplete="off" aria-describedby="globalPttNote"></label>
+          <p id="globalPttNote" role="status"></p>
+          <div class="shortcutList">
+            <div class="setting shortcutRow" id="shortcutRowGlobalPtt">
+              <label for="recordGlobalPtt">全局按住说话</label>
+              <button id="recordGlobalPtt" type="button" class="outline shortcutBtn" data-shortcut-slot="globalPtt"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowVoiceToggle">
+              <label for="recordVoiceToggle">开始 / 停止语音</label>
+              <button id="recordVoiceToggle" type="button" class="outline shortcutBtn" data-shortcut-slot="voiceToggle"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowEmergencyStop">
+              <label for="recordEmergencyStop">紧急停止</label>
+              <button id="recordEmergencyStop" type="button" class="outline shortcutBtn" data-shortcut-slot="emergencyStop"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowControlNumbers" hidden>
+              <label for="recordControlNumbers">控件编号</label>
+              <button id="recordControlNumbers" type="button" class="outline shortcutBtn" data-shortcut-slot="controlNumbers"></button>
+            </div>
+          </div>
+          <p id="shortcutError" role="alert" hidden></p>
+          <div class="between shortcutActions">
+            <span id="shortcutHint">点击后按下组合键录制</span>
+            <button id="resetShortcuts" type="button" class="outline">恢复默认快捷键</button>
+          </div>
+        </div>
         <label class="setting" id="speechWarmupBox" for="speechWarmup" hidden>待命时预热本地语音<input type="checkbox" id="speechWarmup" checked autocomplete="off"></label>
         <div id="ttsSection" hidden>
           <label class="setting" for="ttsEnabled">本机离线语音播报<input type="checkbox" id="ttsEnabled" autocomplete="off" aria-describedby="ttsNote"></label>

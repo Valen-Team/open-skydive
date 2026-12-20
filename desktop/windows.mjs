@@ -61,6 +61,56 @@ export function virtualMousePoint(x, y, bounds) {
 
 // Bind only when opening desktop control on Windows. The practice canvas and
 // other operating systems never load user32 or look up any of these symbols.
+let winKeyStateApi
+function loadWinKeyStateApi() {
+  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
+    throw Error('仅支持在 Windows 上读取 user32 物理键态')
+  if (!winKeyStateApi) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const lib = koffi.load('user32.dll')
+    const getAsyncKeyState = lib.func('int16_t GetAsyncKeyState(int)')
+    winKeyStateApi = {
+      state: (code) => getAsyncKeyState(code),
+    }
+  }
+  return winKeyStateApi
+}
+
+export function createWindowsKeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const ensure = () => {
+    if (closed) throw Error('Windows key state reader closed')
+    if (!bound) bound = loadWinKeyStateApi()
+    return bound
+  }
+  const isKeyDown = (code) => Boolean(ensure().state(code) & 0x8000)
+  return {
+    isKeyDown,
+    checkChord(descriptor) {
+      if (!descriptor || typeof descriptor.vk !== 'number') {
+        throw Error('Invalid Windows shortcut descriptor')
+      }
+      if (isKeyDown(descriptor.escapeVk ?? 0x1b)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      if (!isKeyDown(descriptor.vk)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      for (const mod of mods) {
+        if (!Array.isArray(mod.vks) || !mod.vks.some((code) => isKeyDown(code))) {
+          return { held: false, escaped: false, locked: false }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      closed = true
+    },
+  }
+}
+
 function user32() {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
     throw Error('此系统暂不支持控制桌面')

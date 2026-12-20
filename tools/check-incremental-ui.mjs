@@ -38,7 +38,9 @@ export async function checkIncrementalUI(browser, origin, lang) {
           }
           return out
         }
+        let mockMicRun = 0
         export async function openMic(rate, options = {}) {
+          const run = ++mockMicRun
           if (options.onSamples) {
             if (window.denyMic) throw new DOMException('Denied', 'NotAllowedError')
             options.onSamples(window.silentMic ? [0, 0] : [0, -0.25])
@@ -50,9 +52,13 @@ export async function checkIncrementalUI(browser, origin, lang) {
           if (window.mockMicFallback && deviceId) {
             options.onFallback?.(deviceId, Object.assign(new Error('gone'), { name: 'OverconstrainedError' }))
           }
+          if (window.mockOpenMicGate) {
+            await window.mockOpenMicGate
+            if (run !== mockMicRun) return
+          }
           return true
         }
-        export function endMic() { window.micStops = (window.micStops || 0) + 1 }
+        export function endMic() { mockMicRun++; window.micStops = (window.micStops || 0) + 1 }
       `,
     }),
   )
@@ -159,9 +165,64 @@ export async function checkIncrementalUI(browser, origin, lang) {
             goalVerifier: { name: 'Valen', endpoint: 'https://verifier.invalid' },
             standby: location.search.includes('standby'),
             axTree: { supported: true, disabledByEnv: false, trusted: false },
+            platform: location.search.includes('wayland') ? 'linux' : 'darwin',
+            linuxSession: location.search.includes('wayland')
+              ? { wayland: true, emergencyStop: false, portalDisabled: false }
+              : null,
+            globalPtt: location.search.includes('wayland')
+              ? {
+                  supported: false,
+                  degraded: true,
+                  backend: 'wayland-degraded',
+                  reason: 'wayland-no-key-state',
+                  enabled: false,
+                  accelerator: 'CommandOrControl+Shift+Space',
+                  active: false,
+                  state: 'idle',
+                  fallbackModes: ['ptt', 'toggle'],
+                }
+              : {
+                  supported: true,
+                  degraded: false,
+                  backend: 'macos-hid',
+                  reason: 'ready',
+                  enabled: false,
+                  accelerator: 'CommandOrControl+Shift+Space',
+                  active: false,
+                  state: 'idle',
+                  fallbackModes: ['ptt', 'toggle'],
+                },
+            shortcuts: {
+              globalPttEnabled: false,
+              values: {
+                globalPtt: 'CommandOrControl+Shift+Space',
+                voiceToggle: 'Alt+Space',
+                emergencyStop: 'Alt+Shift+X',
+                controlNumbers: 'CommandOrControl+Shift+G',
+              },
+              defaults: {
+                globalPtt: 'CommandOrControl+Shift+Space',
+                voiceToggle: 'Alt+Space',
+                emergencyStop: 'Alt+Shift+X',
+                controlNumbers: 'CommandOrControl+Shift+G',
+              },
+              registered: {
+                globalPtt: '',
+                voiceToggle: 'Alt+Space',
+                emergencyStop: 'Alt+Shift+X',
+                controlNumbers: '',
+              },
+              conflicts: { globalPtt: false, voiceToggle: false, emergencyStop: false, controlNumbers: false },
+              visibleSlots: ['globalPtt', 'voiceToggle', 'emergencyStop'],
+              controlNumbersSupported: false,
+              globalPttSupported: !location.search.includes('wayland'),
+              globalPttDegraded: location.search.includes('wayland'),
+              globalPttReason: location.search.includes('wayland') ? 'wayland-no-key-state' : 'ready',
+            },
+            controlNumbers: false,
             shortcutConflicts: location.search.includes('shortcut-conflict')
-              ? { toggle: true, voice: false }
-              : { toggle: false, voice: false },
+              ? { toggle: true, voice: false, globalPtt: false, emergencyStop: false }
+              : { toggle: false, voice: false, globalPtt: false, emergencyStop: false },
             tray: {
               trayEnabled: false,
               openAtLogin: false,
@@ -197,6 +258,77 @@ export async function checkIncrementalUI(browser, origin, lang) {
           if (!current.trayEnabled) current.openAtLogin = false
           current.trayActive = current.trayEnabled
           return current
+        }
+        if (op === 'setShortcuts' || op === 'resetShortcuts') {
+          window.shortcutCalls ??= []
+          window.shortcutCalls.push({ op, data })
+          const wayland = location.search.includes('wayland')
+          const defaults = {
+            globalPtt: 'CommandOrControl+Shift+Space',
+            voiceToggle: 'Alt+Space',
+            emergencyStop: 'Alt+Shift+X',
+            controlNumbers: 'CommandOrControl+Shift+G',
+          }
+          const prev = (window.lastShortcutsState ??= {
+            globalPttEnabled: false,
+            values: { ...defaults },
+            defaults: { ...defaults },
+            registered: {
+              globalPtt: '',
+              voiceToggle: defaults.voiceToggle,
+              emergencyStop: defaults.emergencyStop,
+              controlNumbers: '',
+            },
+            conflicts: { globalPtt: false, voiceToggle: false, emergencyStop: false, controlNumbers: false },
+            visibleSlots: ['globalPtt', 'voiceToggle', 'emergencyStop'],
+            controlNumbersSupported: false,
+            globalPttSupported: !wayland,
+            globalPttDegraded: wayland,
+            globalPttReason: wayland ? 'wayland-no-key-state' : 'ready',
+          })
+          if (op === 'resetShortcuts') {
+            prev.globalPttEnabled = false
+            prev.values = { ...defaults }
+          } else {
+            if (typeof data?.globalPttEnabled === 'boolean') prev.globalPttEnabled = !wayland && data.globalPttEnabled
+            if (data?.shortcuts && typeof data.shortcuts === 'object') {
+              prev.values = { ...prev.values, ...data.shortcuts }
+            }
+          }
+          prev.registered = {
+            globalPtt: prev.globalPttEnabled ? prev.values.globalPtt : '',
+            voiceToggle: prev.values.voiceToggle,
+            emergencyStop: prev.values.emergencyStop,
+            controlNumbers: '',
+          }
+          return {
+            ok: true,
+            status: { ...prev, values: { ...prev.values }, registered: { ...prev.registered } },
+            globalPtt: {
+              supported: !wayland,
+              degraded: wayland,
+              backend: wayland ? 'wayland-degraded' : 'macos-hid',
+              reason: wayland ? 'wayland-no-key-state' : 'ready',
+              enabled: prev.globalPttEnabled,
+              accelerator: prev.values.globalPtt,
+              active: false,
+              state: 'idle',
+              fallbackModes: ['ptt', 'toggle'],
+            },
+            hotkey: 'Control+Space',
+            voiceHotkey: prev.registered.voiceToggle,
+            shortcutConflicts: { toggle: false, voice: false, globalPtt: false, emergencyStop: false },
+          }
+        }
+        if (op === 'setShortcutRecording') {
+          window.shortcutRecordingCalls ??= []
+          window.shortcutRecordingCalls.push(data)
+          return Boolean(data)
+        }
+        if (op === 'globalPttEvent') {
+          window.globalPttEvents ??= []
+          window.globalPttEvents.push(data)
+          return true
         }
         if (op === 'saveConnection') {
           window.saved = { provider: data.provider, persist: data.persist }
@@ -1498,6 +1630,173 @@ export async function checkIncrementalUI(browser, origin, lang) {
     ['start', 'cancel'],
   )
   await page.evaluate(() => localStorage.removeItem('voiceInputMode'))
+
+  // Custom shortcuts recording, forbidden-key & conflict interception, reset, Global PTT bar pill,
+  // missing voice pack non-blocking text input, and Wayland degradation notice (both en & zh).
+  await $('config').click()
+  if (!(await $('shortcutsSection').isVisible())) await $('advanced').locator('summary').click()
+  assert(await $('shortcutsSection').isVisible())
+  assert(await $('shortcutRowControlNumbers').isHidden())
+  assert.equal(await $('globalPttEnabled').isChecked(), false)
+  assert.equal(await $('settings').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+
+  // Enable Global PTT toggle.
+  await $('globalPttEnabled').check()
+  await page.waitForFunction(() => (window.shortcutCalls?.length || 0) >= 1)
+  assert.equal(await $('globalPttEnabled').isChecked(), true)
+
+  // Forbidden single keys, modified Escape, and system clipboard shortcuts are intercepted without calling setShortcuts.
+  const callsBeforeInvalid = await page.evaluate(() => window.shortcutCalls?.length || 0)
+  for (const bad of ['KeyA', 'Digit5', 'Enter', 'Backspace', 'Tab', 'Space', 'Escape', 'Alt+Escape']) {
+    await $('recordGlobalPtt').click()
+    assert.equal(await $('recordGlobalPtt').getAttribute('data-recording'), 'yes')
+    await page.keyboard.press(bad)
+    assert(await $('shortcutError').isVisible(), 'Expected error for invalid key ' + bad)
+    assert.equal(await $('recordGlobalPtt').getAttribute('data-recording'), 'no')
+  }
+  // Recording suspends OS shortcuts via setShortcutRecording(true), and window blur cancels recording & resumes.
+  await page.evaluate(() => {
+    window.shortcutRecordingCalls = []
+  })
+  await $('recordGlobalPtt').click()
+  assert.equal(await $('recordGlobalPtt').getAttribute('data-recording'), 'yes')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  assert.equal(await $('recordGlobalPtt').getAttribute('data-recording'), 'no')
+  assert.deepEqual(await page.evaluate(() => window.shortcutRecordingCalls), [true, false])
+  await $('recordGlobalPtt').click()
+  await page.keyboard.press('Control+KeyC')
+  assert(await $('shortcutError').isVisible(), 'Expected error for Control+C')
+  assert.match(await $('shortcutError').innerText(), lang === 'en' ? /reserved/i : /保留/)
+  assert.equal(await page.evaluate(() => window.shortcutCalls?.length || 0), callsBeforeInvalid)
+
+  // Internal conflict against voiceToggle (Alt+Space) is intercepted.
+  await $('recordGlobalPtt').click()
+  await page.keyboard.press('Alt+Space')
+  assert(await $('shortcutError').isVisible(), 'Expected internal conflict error')
+  assert.match(await $('shortcutError').innerText(), lang === 'en' ? /conflict/i : /冲突/)
+  assert.equal(await page.evaluate(() => window.shortcutCalls?.length || 0), callsBeforeInvalid)
+
+  // Valid custom shortcut saves cleanly and clears error.
+  await $('recordGlobalPtt').click()
+  await page.keyboard.press('Alt+Shift+KeyV')
+  await page.waitForFunction((n) => (window.shortcutCalls?.length || 0) > n, callsBeforeInvalid)
+  assert(await $('shortcutError').isHidden())
+  assert.equal(await $('recordGlobalPtt').getAttribute('data-accelerator'), 'Alt+Shift+V')
+
+  // Reset defaults restores recommended shortcuts and turns Global PTT off.
+  await $('resetShortcuts').click()
+  await page.waitForFunction(() => window.shortcutCalls?.at(-1)?.op === 'resetShortcuts')
+  assert.equal(await $('globalPttEnabled').isChecked(), false)
+  assert.equal(await $('recordGlobalPtt').getAttribute('data-accelerator'), 'CommandOrControl+Shift+Space')
+  await $('closeSettings').click()
+
+  // Floating bar live status for Global PTT + quick-tap release race + exclusivity + missing voice pack.
+  await page.evaluate(() => {
+    window.globalPttEvents = []
+    window.pttCalls = []
+  })
+  // Quick-tap race: commit/endMic arrives while openMic() is still awaiting -> zero spurious mic-open-failed.
+  await page.evaluate(() => {
+    window.mockOpenMicGate = new Promise((resolve) => {
+      window.__resolveMicGate = resolve
+    })
+  })
+  await emit('globalPttStart', { pttId: 'global-ptt-race', sampleRate: 16000 })
+  await emit('globalPttState', { state: 'committing', pttId: 'global-ptt-race' })
+  await emit('endMic')
+  await page.evaluate(async () => {
+    window.__resolveMicGate()
+    window.mockOpenMicGate = null
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+  await emit('globalPttState', { state: 'idle', reason: 'committed' })
+  assert.deepEqual(await page.evaluate(() => window.globalPttEvents), [])
+
+  // While Global PTT is holding, clicking #mic or receiving voiceToggle cancels Global PTT cleanly instead of competing.
+  await emit('globalPttState', { state: 'holding', pttId: 'global-ptt-1' })
+  assert(await $('panelAudioState').isVisible())
+  assert.equal(await $('panelAudioState').innerText(), lang === 'en' ? 'Global PTT…' : '全局按住说话中…')
+  await $('mic').click()
+  assert.equal(await page.evaluate(() => window.globalPttEvents.at(-1)?.reason), 'mic-button')
+  await emit('voiceToggle')
+  assert.equal(await page.evaluate(() => window.globalPttEvents.at(-1)?.reason), 'voice-hotkey')
+  await emit('globalPttState', { state: 'idle', reason: 'committed' })
+  assert(await $('panelAudioState').isHidden())
+
+  // Active in-panel PTT hold is cancelled cleanly when globalPttStart arrives so pointerup does not kill Global PTT.
+  await page.evaluate(() => {
+    window.pttCalls = []
+    window.globalPttEvents = []
+  })
+  await $('config').click()
+  if (!(await $('voiceTriggerMode').isVisible())) await $('advanced').locator('summary').click()
+  await $('voiceTriggerMode').selectOption('ptt')
+  await $('closeSettings').click()
+  await $('mic').dispatchEvent('pointerdown', { button: 0, buttons: 1, pointerId: 21 })
+  await page.waitForSelector('#mic[data-ptt="holding"]')
+  await emit('globalPttStart', { pttId: 'global-ptt-override', sampleRate: 16000 })
+  await emit('globalPttState', { state: 'holding', pttId: 'global-ptt-override' })
+  await $('mic').dispatchEvent('pointerup', { button: 0, buttons: 0, pointerId: 21 })
+  assert.deepEqual(
+    await page.evaluate(() => window.pttCalls.map((c) => (c.ptt ? 'start' : c.action))),
+    ['start', 'cancel'],
+  )
+  assert.deepEqual(await page.evaluate(() => window.globalPttEvents), [])
+  await emit('globalPttState', { state: 'idle', reason: 'committed' })
+  await page.evaluate(() => localStorage.removeItem('voiceInputMode'))
+
+  // Global PTT arriving while inside Moon Beat Studio cancels immediately with screen-unavailable.
+  await page.evaluate(() => {
+    window.globalPttEvents = []
+  })
+  await emit('configured', { ...config, desktop: false, mode: 'local' })
+  await $('openStudio').click()
+  await emit('globalPttStart', { pttId: 'global-ptt-studio', sampleRate: 16000 })
+  assert.equal(await page.evaluate(() => window.globalPttEvents.at(-1)?.reason), 'screen-unavailable')
+  await $('studioPrompt').press('Escape')
+  await $('moonStudio').waitFor({ state: 'hidden' })
+
+  // Global PTT arriving while on Launch screen cancels immediately with screen-unavailable.
+  await page.evaluate(() => {
+    window.globalPttEvents = []
+  })
+  await $('home').click()
+  await emit('globalPttStart', { pttId: 'global-ptt-launch', sampleRate: 16000 })
+  assert.equal(await page.evaluate(() => window.globalPttEvents.at(-1)?.reason), 'screen-unavailable')
+  await openPractice(page)
+
+  await emit('globalPttBlocked', { reason: 'voice-pack-missing' })
+  assert(await $('feedback').isVisible())
+  assert.match(await $('status').innerText(), lang === 'en' ? /speech pack/i : /语音包/)
+  assert.equal(await $('prompt').isDisabled(), false)
+  await $('prompt').fill('use sunset')
+  assert.equal(await $('prompt').inputValue(), 'use sunset')
+  await $('prompt').fill('')
+
+  // Wayland session disables Global PTT honestly, displays degradation notice, and still shows toggle status.
+  await page.goto(url + '&wayland')
+  await openPractice(page)
+  await $('config').click()
+  assert(await $('shortcutsSection').isVisible())
+  assert.equal(await $('globalPttEnabled').isDisabled(), true)
+  assert.equal(await $('globalPttEnabled').isChecked(), false)
+  assert.match(await $('globalPttNote').innerText(), lang === 'en' ? /Wayland.*in-panel/i : /Wayland.*面板内按住说话/)
+  await $('closeSettings').click()
+  await emit('configured', {
+    ...config,
+    desktop: true,
+    mode: 'vision',
+    modelSlot: 'primary',
+    askPolicy: 'smart',
+    guide: false,
+    region: { width: 640, height: 480 },
+  })
+  await emit('voiceToggle')
+  await page.waitForSelector('#mic[aria-pressed="true"]')
+  assert(await $('panelAudioState').isVisible())
+  await $('mic').click()
+  await page.waitForSelector('#mic[aria-pressed="false"]')
 
   assert.deepEqual(errors, [])
   await page.close()

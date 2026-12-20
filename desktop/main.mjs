@@ -58,6 +58,7 @@ import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeO
 import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { createGlobalPttController, createShortcutManager, detectGlobalPttCapability } from './global-ptt.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -103,10 +104,14 @@ let win,
   axCollector,
   bridge,
   trayController,
+  globalPttController,
+  shortcutManager,
+  recordingShortcuts = false,
+  toggleShortcutHandler = null,
   geometry,
   shortcut = '',
   voiceShortcut = '',
-  shortcutConflicts = { toggle: false, voice: false }
+  shortcutConflicts = { toggle: false, voice: false, globalPtt: false, emergencyStop: false }
 const primaryInstance = claimSingleInstance(app, () =>
   trayController ? trayController.handleSecondInstance() : revealWindow(win),
 )
@@ -1514,6 +1519,7 @@ function stopMic(reason = 'mic-stop') {
   testingMic = false
   stopSpeaking(reason)
   audio.releaseInput('local-mic')
+  if (globalPttController?.isActive()) void globalPttController.cancel(reason)
   ptt.cancel(reason)
   targets.clear()
   stream.stop()
@@ -1541,6 +1547,7 @@ function supersedeSpeech() {
 function dispose({ keepSpeech = false } = {}) {
   pendingPortal?.abort()
   pendingPortal = null
+  void globalPttController?.cancel('dispose')
   stopLive('dispose')
   audio.stopAll('dispose')
   stopMic('dispose')
@@ -1841,19 +1848,27 @@ async function configure(options, notify = true) {
 async function startMic(options = false) {
   const inStudio = typeof options === 'object' && options !== null ? options.inStudio === true : options === true
   const isPtt = typeof options === 'object' && options !== null && options.ptt === true
+  const isGlobalPtt = isPtt && options.global === true
   const pttId = isPtt ? options.pttId : null
   if (inStudio && (session.config.mode !== 'local' || control || session.config.guide || session.controller))
     throw Error('请先回到本地练习画布')
+  if (isGlobalPtt && (liveMic || (audio.inputOwner && audio.inputOwner.id !== 'local-mic'))) {
+    throw Error('实时语音通话进行中，已暂停全局按住说话以避免双重收音')
+  }
   stopSpeaking('mic-start')
   liveRun++
   if (mic || ptt.isActive()) stopMic('mic-restart')
   const run = ++voiceRun
   if (isPtt) ptt.begin(pttId)
   if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
+    if (isPtt && ptt.currentId() === pttId) ptt.cancel('mic-permission-denied')
     throw Error('麦克风权限未开启')
   }
   if (run !== voiceRun) return
-  if (!modelFiles(config.voicePath)) throw Error('运行 npm run voice:install 安装中英语音包')
+  if (!modelFiles(config.voicePath)) {
+    if (isPtt && ptt.currentId() === pttId) ptt.cancel('voice-pack-missing')
+    throw Error('运行 npm run voice:install 安装中英语音包')
+  }
   audio.claimInput({
     id: 'local-mic',
     stop: (reason) => stopMic(reason),
@@ -1959,7 +1974,11 @@ function capabilities() {
     voiceHotkey: voiceShortcut,
     shortcutConflicts,
     tray: trayController ? trayController.status() : null,
-    globalPtt: { supported: false, reason: 'in-panel-only' },
+    globalPtt: globalPttController
+      ? globalPttController.capability()
+      : detectGlobalPttCapability({ platform: process.platform, env: process.env }),
+    shortcuts: shortcutManager ? shortcutManager.status() : null,
+    controlNumbers: false,
     platform: process.platform,
     linuxSession:
       process.platform === 'linux'
@@ -2257,6 +2276,52 @@ function register() {
           return trayController ? trayController.hideToTray('renderer-hide') : false
         case 'trayStatus':
           return trayController ? trayController.status() : null
+        case 'getShortcuts':
+          return {
+            shortcuts: shortcutManager ? shortcutManager.status() : null,
+            globalPtt: globalPttController
+              ? globalPttController.capability()
+              : detectGlobalPttCapability({ platform: process.platform, env: process.env }),
+            hotkey: shortcut,
+            voiceHotkey: voiceShortcut,
+            shortcutConflicts,
+            controlNumbers: false,
+          }
+        case 'setShortcuts': {
+          if (!shortcutManager) return { ok: false, error: '快捷键管理未就绪' }
+          setShortcutRecording(false)
+          const result = shortcutManager.update(data)
+          return {
+            ...result,
+            globalPtt: globalPttController ? globalPttController.capability() : null,
+            hotkey: shortcut,
+            voiceHotkey: voiceShortcut,
+            shortcutConflicts,
+          }
+        }
+        case 'resetShortcuts': {
+          if (!shortcutManager) return { ok: false, error: '快捷键管理未就绪' }
+          setShortcutRecording(false)
+          const result = shortcutManager.reset()
+          return {
+            ...result,
+            globalPtt: globalPttController ? globalPttController.capability() : null,
+            hotkey: shortcut,
+            voiceHotkey: voiceShortcut,
+            shortcutConflicts,
+          }
+        }
+        case 'setShortcutRecording':
+          return setShortcutRecording(data === true)
+        case 'globalPttEvent': {
+          if (!globalPttController || !data || typeof data !== 'object') return false
+          if (data.action === 'mic-lost' || data.action === 'mic-error' || data.action === 'cancel') {
+            if (!data.pttId || globalPttController.activeId() === data.pttId) {
+              return await globalPttController.cancel(data.reason || data.action)
+            }
+          }
+          return false
+        }
         case 'liveStart':
           return await startLive(data)
         case 'liveStop':
@@ -2372,7 +2437,13 @@ else app.whenReady().then(async () => {
       isMicOn: () => mic,
       isDesktopActive: () => !!control,
       isSelecting: () => !!selecting,
-      hasGlobalShortcut: () => Boolean(shortcut || voiceShortcut),
+      hasGlobalShortcut: () =>
+        Boolean(
+          shortcut ||
+            voiceShortcut ||
+            shortcutManager?.status()?.registered?.globalPtt ||
+            shortcutManager?.status()?.registered?.emergencyStop,
+        ),
       canRevealListen: () => Boolean(modelFiles(config.voicePath) && !selecting),
       onStopAll: (reason) => suspendCaptureAndBridge(reason),
       onResumeDesktopGate: () => bridge?.resumeDesktop?.(),
@@ -2381,41 +2452,147 @@ else app.whenReady().then(async () => {
         if (wantOn === false) stopMic('tray-stop-voice')
         else send('voiceToggle', { fromTray: true })
       },
-      onEmergencyStop: () => {
-        pendingPortal?.abort()
-        stopLive('tray-emergency-stop')
-        stopMic('tray-emergency-stop')
-        session.stop()
-        mark({ name: 'clear' })
-      },
+      onEmergencyStop: () => triggerEmergencyStop('tray-emergency-stop'),
       onStatusChange: (status) => send('trayStatus', status),
       onQuit: () => app.quit(),
     },
   })
-  const registered = registerShortcuts(globalShortcut, process.platform, {
-    toggle: () => {
-      if (!win || win.isDestroyed() || selecting) return
-      if (win.isVisible() && !trayController.isHidden()) {
-        if (trayController.status().trayEnabled) {
-          trayController.hideToTray('shortcut-toggle')
-        } else {
-          closeSession()
-          if (win.isVisible()) win.hide()
-        }
-      } else {
-        trayController.reveal()
+  function triggerEmergencyStop(reason = 'emergency-stop') {
+    pendingPortal?.abort()
+    void globalPttController?.cancel(reason)
+    stopLive(reason)
+    stopMic(reason)
+    session.stop()
+    mark({ name: 'clear' })
+  }
+  function setShortcutRecording(active) {
+    const want = active === true
+    if (recordingShortcuts === want) return recordingShortcuts
+    recordingShortcuts = want
+    if (want) {
+      void globalPttController?.cancel('recording-shortcuts')
+      if (shortcut) {
+        try {
+          globalShortcut.unregister(shortcut)
+        } catch {}
       }
-    },
-    voice: () => {
-      if (!win || win.isDestroyed() || selecting) return
-      stopSpeaking('voice-hotkey')
-      trayController.reveal({ allowListen: false })
-      if (!trayController.captureBlocked()) send('voiceToggle')
-    },
+      shortcutManager?.setSuspended(true)
+    } else {
+      if (shortcut && toggleShortcutHandler) {
+        try {
+          globalShortcut.register(shortcut, toggleShortcutHandler)
+        } catch {}
+      }
+      shortcutManager?.setSuspended(false)
+    }
+    return recordingShortcuts
+  }
+  toggleShortcutHandler = () => {
+    if (!win || win.isDestroyed() || selecting || recordingShortcuts) return
+    if (win.isVisible() && !trayController.isHidden()) {
+      if (trayController.status().trayEnabled) {
+        trayController.hideToTray('shortcut-toggle')
+      } else {
+        closeSession()
+        if (win.isVisible()) win.hide()
+      }
+    } else {
+      trayController.reveal()
+    }
+  }
+  const registered = registerShortcuts(globalShortcut, process.platform, {
+    toggle: toggleShortcutHandler,
   })
   shortcut = registered.toggle
-  voiceShortcut = registered.voice
-  shortcutConflicts = registered.conflicts
+  globalPttController = createGlobalPttController({
+    platform: process.platform,
+    env: process.env,
+    isScreenLocked: () =>
+      electron.powerMonitor.getSystemIdleState(1) === 'locked' ||
+      (process.platform === 'darwin' && macScreenLocked()),
+    isCaptureBlocked: () => Boolean(trayController?.captureBlocked() || selecting || recordingShortcuts),
+    hasVoicePack: () => Boolean(modelFiles(config.voicePath)),
+    isRealtimeActive: () => Boolean(liveMic || (audio.inputOwner && audio.inputOwner.id !== 'local-mic')),
+    onStart: async (pttId) => {
+      if (!win || win.isDestroyed() || selecting || recordingShortcuts || standby || (!control && !practiceReady)) {
+        return false
+      }
+      const sampleRate = await startMic({ ptt: true, pttId, global: true })
+      if (!sampleRate) return false
+      // Never focus or activate the Open Skydive window during Global PTT.
+      send('globalPttStart', { pttId, sampleRate })
+      return true
+    },
+    onCommit: async (pttId) => await commitPttMic(pttId),
+    onCancel: async (reason, pttId) => {
+      if (ptt.currentId() === pttId || (mic && ptt.isActive())) {
+        stopMic(reason)
+      }
+    },
+    onBlocked: (reason, detail) => {
+      send('globalPttBlocked', { reason, detail })
+    },
+    onStateChange: (next) => {
+      send('globalPttState', next)
+      trayController?.refreshMenu()
+    },
+  })
+  const syncShortcutState = (st) => {
+    voiceShortcut = st.registered.voiceToggle
+    shortcutConflicts = {
+      toggle: registered.conflicts.toggle,
+      voice: st.conflicts.voiceToggle,
+      globalPtt: st.conflicts.globalPtt,
+      emergencyStop: st.conflicts.emergencyStop,
+    }
+    globalPttController.setAccelerator(st.values.globalPtt)
+    globalPttController.setEnabled(st.globalPttEnabled)
+    send('shortcutsUpdated', {
+      shortcuts: st,
+      globalPtt: globalPttController.capability(),
+      hotkey: shortcut,
+      voiceHotkey: voiceShortcut,
+      shortcutConflicts,
+    })
+  }
+  shortcutManager = createShortcutManager({
+    globalShortcut,
+    platform: process.platform,
+    env: process.env,
+    directory: app.getPath('userData'),
+    reservedExternal: () => (shortcut ? [shortcut] : []),
+    controlNumbersEnabled: () => false,
+    handlers: {
+      globalPtt: () => {
+        if (recordingShortcuts) return
+        void globalPttController.trigger()
+      },
+      voiceToggle: () => {
+        if (!win || win.isDestroyed() || selecting || recordingShortcuts) return
+        if (globalPttController?.isActive()) {
+          void globalPttController.cancel('voice-hotkey')
+          return
+        }
+        if (liveMic || (audio.inputOwner && audio.inputOwner.id !== 'local-mic')) {
+          send('globalPttBlocked', { reason: 'realtime-active', source: 'voiceToggle' })
+          return
+        }
+        if (!modelFiles(config.voicePath)) {
+          send('globalPttBlocked', { reason: 'voice-pack-missing', source: 'voiceToggle' })
+          return
+        }
+        stopSpeaking('voice-hotkey')
+        trayController.reveal({ allowListen: false })
+        if (!trayController.captureBlocked()) send('voiceToggle')
+      },
+      emergencyStop: () => {
+        if (recordingShortcuts) return
+        triggerEmergencyStop('shortcut-emergency-stop')
+      },
+    },
+    onChange: (st) => syncShortcutState(st),
+  })
+  syncShortcutState(shortcutManager.status())
   win.webContents.on('before-input-event', (_event, input) => {
     if (input.type === 'keyDown' && (input.meta || input.control) && input.key.toLowerCase() === 'q') {
       trayController.quit()
@@ -2430,7 +2607,11 @@ else app.whenReady().then(async () => {
     selecting?.destroy()
     dispose()
   })
+  win.on('blur', () => {
+    if (recordingShortcuts) setShortcutRecording(false)
+  })
   win.on('hide', () => {
+    if (recordingShortcuts) setShortcutRecording(false)
     voiceTest.stop(undefined, { cancelled: true })
     stopSpeaking('window-hide')
     if (!mic) speech.close()
@@ -2458,9 +2639,11 @@ else app.whenReady().then(async () => {
   }
   electron.powerMonitor.on('suspend', () => {
     trayController.handlePowerSuspend()
+    void globalPttController?.handleSystemEvent('power-suspend')
   })
   electron.powerMonitor.on('lock-screen', () => {
     trayController.handlePowerSuspend('lock')
+    void globalPttController?.handleSystemEvent('screen-locked')
   })
   electron.powerMonitor.on('resume', () => {
     trayController.handlePowerResume()
@@ -2532,6 +2715,8 @@ app.on('before-quit', () => {
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
   trayController?.destroy()
+  void globalPttController?.dispose()
+  shortcutManager?.unregisterAll()
   dispose()
   tts.dispose()
   updater?.dispose()

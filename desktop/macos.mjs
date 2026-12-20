@@ -69,6 +69,78 @@ export function macScreenLocked() {
   return readLock()
 }
 
+// Lightweight read-only HID key-state query for Global PTT release detection.
+// Loads CoreGraphics symbols lazily on macOS only; never posts events or hooks keys.
+const HID_SYSTEM_STATE = 1
+let macHidApi
+function loadMacHidApi() {
+  if (process.platform !== 'darwin') throw Error('仅支持在 macOS 上读取 CoreGraphics 物理键态')
+  if (!macHidApi) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+    const keyState = cg.func('bool CGEventSourceKeyState(int, uint16_t)')
+    const flagsState = cg.func('uint64_t CGEventSourceFlagsState(int)')
+    macHidApi = {
+      isKeyDown: (keyCode) => Boolean(keyState(HID_SYSTEM_STATE, keyCode)),
+      getFlags: () => BigInt(flagsState(HID_SYSTEM_STATE)),
+      screenLocked: macScreenLocked,
+    }
+  }
+  return macHidApi
+}
+
+export function createMacKeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const ensure = () => {
+    if (closed) throw Error('Mac key state reader closed')
+    if (!bound) bound = loadMacHidApi()
+    return bound
+  }
+  const isKeyDown = (keyCode) => Boolean(ensure().isKeyDown(keyCode))
+  const getFlags = () => {
+    const source = ensure()
+    return typeof source.getFlags === 'function' ? BigInt(source.getFlags()) : null
+  }
+  const isScreenLocked = () => {
+    const source = ensure()
+    return typeof source.screenLocked === 'function' ? Boolean(source.screenLocked()) : false
+  }
+  return {
+    isKeyDown,
+    getFlags,
+    isScreenLocked,
+    checkChord(descriptor, { skipLockCheck = false } = {}) {
+      if (!descriptor || typeof descriptor.keyCode !== 'number') {
+        throw Error('Invalid macOS shortcut descriptor')
+      }
+      if (!skipLockCheck && isScreenLocked()) return { held: false, escaped: false, locked: true }
+      if (isKeyDown(descriptor.escapeKeyCode ?? codes.escape)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      if (!isKeyDown(descriptor.keyCode)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      if (mods.length) {
+        const flags = getFlags()
+        for (const mod of mods) {
+          const heldByFlag = flags !== null && typeof mod.flagMask === 'number' && (flags & BigInt(mod.flagMask)) !== 0n
+          const heldByCode =
+            flags === null && Array.isArray(mod.keyCodes) && mod.keyCodes.some((code) => isKeyDown(code))
+          if (!heldByFlag && !heldByCode) {
+            return { held: false, escaped: false, locked: false }
+          }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      closed = true
+    },
+  }
+}
+
 // Use private synthetic events at the session tap. The HID activity poll sees
 // only input presence, pointer position and Esc. No persistent global key hook.
 function macApi({ systemPreferences }) {

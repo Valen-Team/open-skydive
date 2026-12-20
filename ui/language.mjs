@@ -601,6 +601,50 @@ const translations = {
   '全局快捷键存在冲突，请使用面板或托盘操作。': 'Global shortcut conflict detected. Use the panel or tray menu.',
   '切换快捷键冲突': 'Toggle shortcut conflict',
   '语音快捷键冲突': 'Voice shortcut conflict',
+  '全局按住说话快捷键冲突': 'Global PTT shortcut conflict',
+  '紧急停止快捷键冲突': 'Emergency stop shortcut conflict',
+  '启用全局按住说话（不抢焦点）': 'Enable global push-to-talk (no focus steal)',
+  '全局按住说话': 'Global push-to-talk',
+  '开始 / 停止语音': 'Start / stop voice',
+  '紧急停止': 'Emergency stop',
+  '控件编号': 'Control numbers',
+  '点击后按下组合键录制': 'Click a shortcut, then press keys to record',
+  '恢复默认快捷键': 'Reset defaults',
+  '请按下组合键…': 'Press shortcut…',
+  '全局按住说话中…': 'Global PTT…',
+  '准备全局语音…': 'Starting global PTT…',
+  '按住全局快捷键即可在不切换当前窗口的情况下说话，松开后提交一次；按 Esc、锁屏、休眠或超过 60 秒会自动取消收音。':
+    'Hold the global shortcut to speak without stealing focus from your current app, then release to submit once. Esc, screen lock, sleep, or 60s timeout cancels automatically.',
+  'Wayland 会话不向后台应用提供可靠的全局松键状态，已自动降级：请使用面板内按住说话或快捷键点按切换收音，悬浮栏会实时显示收音状态。':
+    'Wayland does not expose reliable global key-release state to background apps. Automatically degraded: use in-panel push-to-talk or shortcut toggle listening, with live status in the floating bar.',
+  '当前环境不支持全局松键检测，请使用面板内按住说话或快捷键点按切换收音。':
+    'Global key-release detection is unavailable here. Use in-panel push-to-talk or shortcut toggle listening.',
+  '请按下有效的快捷键组合': 'Press a valid shortcut combination.',
+  '不支持的快捷键格式': 'Unsupported shortcut format.',
+  '不能仅使用修饰键，请再按一个主键': 'Modifiers alone cannot be a shortcut. Add a primary key.',
+  '禁止将单个按键设为全局快捷键，请至少搭配 Alt、Ctrl 或 Cmd':
+    'Single keys cannot be global shortcuts. Include Alt, Ctrl, or Cmd.',
+  '仅使用 Shift 组合会干扰正常打字，请搭配 Alt、Ctrl 或 Cmd':
+    'Shift-only shortcuts interfere with typing. Include Alt, Ctrl, or Cmd.',
+  '该组合为系统或剪贴板保留快捷键，不能设为全局快捷键':
+    'System and clipboard shortcuts are reserved and cannot be used.',
+  '当前平台无法检测该按键的物理松开状态，请换用其他按键组合':
+    'Physical key release cannot be detected for this key on this platform. Choose another combination.',
+  '与其他快捷操作快捷键冲突，请选择不同按键组合':
+    'Conflicts with another Open Skydive shortcut. Choose a different combination.',
+  '与面板唤出快捷键冲突，请选择其他按键组合':
+    'Conflicts with the show/hide panel shortcut. Choose another combination.',
+  '快捷键设置未能保存到磁盘，重启后可能恢复默认值':
+    'Shortcut settings could not be saved to disk and may reset on restart.',
+  '未安装离线语音包，请先在设置中下载中英语音包（文字输入不受影响）':
+    'Offline speech pack is not installed. Download it in Settings (text input still works normally).',
+  '实时语音通话进行中，已暂停全局按住说话以避免双重收音':
+    'Realtime voice call is active. Global push-to-talk is paused to avoid double capture.',
+  'Wayland 会话不支持全局松键检测，已自动降级为面板内按住说话或快捷键点按切换':
+    'Wayland does not support global key-release detection. Use in-panel push-to-talk or shortcut toggle instead.',
+  '屏幕已锁定，已取消全局语音输入': 'Screen is locked. Global voice input cancelled.',
+  '系统键态读取异常，已安全停止全局收音': 'Key-state check failed. Global recording stopped safely.',
+  '应用已暂停，请先唤出窗口后再使用语音': 'App is paused in tray. Show the window before using voice.',
   '托盘常驻已开启': 'Tray residency on',
   '离线语音已就绪': 'Offline speech ready',
   '未安装离线语音': 'Speech pack not installed',
