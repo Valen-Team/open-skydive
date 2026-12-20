@@ -280,6 +280,7 @@ try {
   await p.waitForFunction(() => document.querySelector('#model').innerText === 'example-vision')
   await $('config').click()
   await $('modelHelp').locator('summary').click()
+  assert.match(await $('clearConnection').innerText(), /清除临时连接|Clear temporary connection/i)
   await $('clearConnection').click()
   await p.waitForFunction(() => document.querySelector('#mode').value === 'local')
   const afterClear = await boot()

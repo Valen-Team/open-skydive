@@ -168,6 +168,10 @@
           <div id="launchCodexPrepBox" class="codexCard" hidden>
             <p id="launchCodexAssetMeta" class="launchNote"></p>
             <p id="launchCodexProgress" class="launchNote" role="status" hidden></p>
+            <div id="launchCodexMirrorOption" class="launchNote" hidden>
+              <button id="launchCodexMirrorRetry" type="button" class="setupLink">尝试第三方镜像</button>
+              <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+            </div>
             <div class="row codexBtnRow">
               <button id="launchCodexPrepare" type="button" class="outline">准备官方登录组件</button>
               <button id="launchCodexImport" type="button" class="outline">离线导入组件包</button>
@@ -196,7 +200,7 @@
             <label id="launchCodexRememberRow" class="launchCheck"><input type="checkbox" id="launchCodexPersist" autocomplete="off">使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）</label>
             <button id="launchCodexApply" type="button" class="outline">确认使用 ChatGPT 账号</button>
           </div>
-          <p id="launchCodexNote" class="launchNote">仅在用户点击后从官方发布页准备并校验签名组件，绝不修改系统全局路径或已有 ~/.codex 配置。</p>
+          <p id="launchCodexNote" class="launchNote">下载或导入组件时会校验 SHA-256。登录状态由本机 Codex 保存，其他应用也可能使用。“仅本次”只适用于 Open Skydive 的连接设置。</p>
         </div>
         <div id="launchCredentials">
           <div class="launchProviders" role="group" aria-label="API 服务商">
@@ -422,6 +426,10 @@
             <div id="codexPrepBox" class="codexCard" hidden>
               <p id="codexAssetMeta"></p>
               <p id="codexProgress" role="status" hidden></p>
+              <div id="codexMirrorOption" class="disclosure" hidden>
+                <button id="codexMirrorRetry" type="button" class="setupLink">尝试第三方镜像</button>
+                <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+              </div>
               <div class="row codexBtnRow">
                 <button id="codexPrepare" type="button" class="outline">准备官方登录组件</button>
                 <button id="codexImport" type="button" class="outline">离线导入组件包</button>
@@ -439,7 +447,7 @@
               <button id="codexLogin" type="button" class="outline" hidden>登录 ChatGPT 账号</button>
               <button id="codexRefresh" type="button" class="outline">刷新状态</button>
             </div>
-            <p id="codexNote">本机 Codex CLI 会读取现有配置和登录状态，仅在点击后按需准备并校验官方组件，绝不修改系统全局路径或 ~/.codex 配置。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。</p>
+            <p id="codexNote">本机 Codex CLI 会读取现有配置并保存 ChatGPT 登录状态，即使不记住连接也会保留登录。执行任务时会向 OpenAI 发送指令、近期操作和所选屏幕的截图。</p>
           </div>
           <div class="wide" id="providerKeyHelp" hidden>
             <p id="providerKeyHint"></p>

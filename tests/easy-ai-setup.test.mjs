@@ -181,7 +181,31 @@ test('resolveCodexCandidates and detectCodexCli follow SKYDIVE_CODEX_PATH -> pri
   assert.deepEqual(detectedEnv, { binary: envBin, version: '0.180.0', source: 'env' })
 })
 
-test('prepareCodexBinary streams chunked HTTPS download with mirror fallback, progress, 0700 atomic install, and never touches ~/.codex', { skip: process.platform === 'win32' }, async (t) => {
+test('Codex downloads never contact mirrors without a separate opt-in', async (t) => {
+  const userDataDir = mkdtempSync(join(tmpdir(), 'skydive-codex-sources-'))
+  t.after(() => rmSync(userDataDir, { recursive: true, force: true }))
+  const custom = 'https://private.invalid/component'
+  for (const [env, offerMirrors] of [
+    [{}, true],
+    [{ SKYDIVE_GITHUB_MIRRORS: 'auto' }, true],
+    [{ SKYDIVE_GITHUB_MIRRORS: 'off' }, false],
+    [{ SKYDIVE_CODEX_DOWNLOAD_URL: custom }, false],
+  ]) {
+    const ctrl = createCodexBootstrapController({ userDataDir, env })
+    const requests = []
+    const fetchImpl = async (url) => {
+      requests.push(url)
+      return new Response(null, { status: 503 })
+    }
+    const result = await ctrl.prepare({ fetchImpl })
+    assert.equal(result.code, 'downloadFailed')
+    assert.equal(result.offerMirrors, offerMirrors)
+    if (!offerMirrors) assert.equal((await ctrl.prepare({ fetchImpl, useMirrors: true })).ok, false)
+    assert.deepEqual(requests, [env.SKYDIVE_CODEX_DOWNLOAD_URL || ctrl.assetInfo().url])
+  }
+})
+
+test('explicit mirror retry streams and verifies the component, installs atomically with 0700 and preserves ~/.codex', { skip: process.platform === 'win32' }, async (t) => {
   const userData = mkdtempSync(join(tmpdir(), 'skydive-codex-dl-'))
   const fakeHome = mkdtempSync(join(tmpdir(), 'skydive-codex-home-'))
   t.after(() => {
@@ -211,7 +235,6 @@ test('prepareCodexBinary streams chunked HTTPS download with mirror fallback, pr
   const progressEvents = []
   const fetchImpl = async (url) => {
     requests.push(url)
-    // Primary fails -> fallback mirror serves chunked stream
     if (requests.length === 1) return new Response(null, { status: 503 })
     const mid = Math.max(1, Math.floor(bytes.byteLength / 2))
     const stream = new ReadableStream({
@@ -227,13 +250,16 @@ test('prepareCodexBinary streams chunked HTTPS download with mirror fallback, pr
     })
   }
 
-  const res = await prepareCodexBinary({
+  const options = {
     userDataDir: userData,
     assetOverride: asset,
-    env: { ...process.env, HOME: fakeHome, SKYDIVE_GITHUB_MIRRORS: 'https://mirror.example.invalid/' },
+    env: { ...process.env, HOME: fakeHome, SKYDIVE_CODEX_DOWNLOAD_URL: '', SKYDIVE_GITHUB_MIRRORS: 'https://mirror.example.invalid/' },
     fetchImpl,
     onProgress: (p) => progressEvents.push(p),
-  })
+  }
+  await assert.rejects(prepareCodexBinary(options), { code: 'downloadFailed', offerMirrors: true })
+  assert.equal(requests.length, 1)
+  const res = await prepareCodexBinary({ ...options, useMirrors: true })
 
   assert.equal(res.ok, true)
   assert.equal(res.version, '0.179.0')
@@ -381,6 +407,7 @@ test('cancelling mid-download aborts stream immediately, cleans temp dir, and pr
   const outcome = await ctrl.prepare({ assetOverride: good.asset, fetchImpl })
   assert.equal(outcome.ok, false)
   assert.equal(outcome.code, 'cancelled')
+  assert.equal(outcome.offerMirrors, false)
   assert.equal(abortedObserved, true)
   assert.equal(readFileSync(privateCodexPath(userData), 'utf8'), originalContent)
   assert.deepEqual(readdirSync(join(userData, 'bin')), ['codex'])
@@ -606,17 +633,10 @@ test('keyless local mode never launches Codex CLI and empty local discovery retu
   assert.equal(modelMenu(emptyConfig).codex, undefined)
   assert.throws(() => selectModel(emptyConfig, 'codex'), /未配置/)
 
-  // Verify codexDownloadSources defaults to HTTPS only and skips insecure mirrors
-  const sources = codexDownloadSources('https://github.com/openai/codex/releases/download/rust-v0.179.0/codex.tar.gz', {
-    SKYDIVE_GITHUB_MIRRORS: 'http://bad.invalid/,https://good-mirror.invalid/',
-  })
-  assert.deepEqual(
-    sources.map((s) => s.url),
-    [
-      'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex.tar.gz',
-      'https://good-mirror.invalid/https://github.com/openai/codex/releases/download/rust-v0.179.0/codex.tar.gz',
-    ],
-  )
+  const url = 'https://github.com/openai/codex/releases/download/rust-v0.179.0/codex.tar.gz'
+  const env = { SKYDIVE_GITHUB_MIRRORS: 'http://bad.invalid/,https://good-mirror.invalid/' }
+  assert.deepEqual(codexDownloadSources(url, env).map((s) => s.url), [url])
+  assert.deepEqual(codexDownloadSources(url, env, true).map((s) => s.url), ['https://good-mirror.invalid/' + url])
 
   // Empty local discovery never auto-downloads or starts services
   const discovery = await discoverLocalModels({

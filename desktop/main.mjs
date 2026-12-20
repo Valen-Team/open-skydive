@@ -2180,11 +2180,12 @@ function register() {
           if (control || selecting) throw Error('请先退出桌面控制')
           if (!codexBootstrap) return { ok: false, code: 'unsupportedPlatform' }
           const res = await codexBootstrap.prepare({
+            useMirrors: data === 'mirrors',
             onProgress: (progress) => send('codexProgress', progress),
           })
           return res.ok
             ? { ok: true, version: res.version, source: res.source, tag: res.tag }
-            : { ok: false, code: res.code || 'downloadFailed' }
+            : { ok: false, code: res.code || 'downloadFailed', offerMirrors: res.offerMirrors === true }
         }
         case 'codexImportArchive': {
           if (control || selecting) throw Error('请先退出桌面控制')

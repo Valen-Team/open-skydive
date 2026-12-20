@@ -97,6 +97,10 @@ export function formatCodexProgress(progress, isEn = en) {
   return ''
 }
 
+export function confirmCodexLogin() {
+  return window.confirm(t('登录会更新本机 Codex 的共享账号，可能影响终端和其他应用。即使选择“仅本次”或取消切换，登录状态仍会保留。继续登录吗？'))
+}
+
 export function codexPrepareErrorMessage(code) {
   if (code === 'cancelled') return t('已取消准备登录组件。原有配置保持不变。')
   if (code === 'checksumMismatch') return t('组件包 SHA-256 校验失败，已丢弃，未改动已有配置。')
@@ -268,6 +272,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     codexPrepareFailed = false,
     codexLoggingIn = false,
     codexLoginConfirmed = false,
+    codexLoginNotice = null,
     selectedDisplayId = null,
     launchRegion = null
 
@@ -302,6 +307,10 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   }
 
   function cancelPendingCodexOps() {
+    codexStatusVersion++
+    codexChecking = false
+    codexLoginConfirmed = false
+    codexLoginNotice = null
     if (codexPreparing) call('codexCancelPrepare').catch(() => {})
     if (codexLoggingIn) call('codexCancelLogin').catch(() => {})
   }
@@ -823,11 +832,21 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       return
     }
 
-    if (!info.loggedIn) {
-      status.dataset.error = 'no'
+    const plan = info.planType ? ` (${info.planType})` : ''
+    status.dataset.error = codexLoginNotice?.error ? 'yes' : 'no'
+    if (codexLoginNotice) {
+      status.textContent = codexLoginNotice.message
+    } else if (!info.loggedIn) {
       status.textContent =
         (en ? `Official component ${info.cliVersion} ready (isolated). ` : `官方登录组件 ${info.cliVersion} 已就绪（只读隔离已验证）。`) +
         probeMessage('codexUnauthenticated', 'codex')
+    } else {
+      status.textContent = en
+        ? `Official component ${info.cliVersion} ready${plan}.`
+        : `官方登录组件 ${info.cliVersion} 已就绪${plan}。`
+    }
+
+    if (!info.loggedIn) {
       reuseBox.hidden = true
       testBox.hidden = true
       applyBox.hidden = true
@@ -838,12 +857,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     }
 
     // Logged in: require explicit confirmation if existing login was detected before unlocking test & apply.
-    const plan = info.planType ? ` (${info.planType})` : ''
     if (!codexLoginConfirmed) {
-      status.dataset.error = 'no'
-      status.textContent = en
-        ? `Official component ${info.cliVersion} ready${plan}.`
-        : `官方登录组件 ${info.cliVersion} 已就绪${plan}。`
       $('launchCodexReuseText').textContent =
         t('检测到本机已有 ChatGPT 登录状态，是否沿用？') + (plan ? ` ${plan}` : '')
       reuseBox.hidden = false
@@ -868,6 +882,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
 
   async function refreshLaunchCodexStatus({ preserveConfirmed = false } = {}) {
     const version = ++codexStatusVersion
+    codexLoginNotice = null
+    $('launchCodexMirrorOption').hidden = true
     codexChecking = true
     if (!preserveConfirmed) codexLoginConfirmed = false
     update()
@@ -889,10 +905,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     }
   }
 
-  async function runCodexPrepare(isImport) {
+  async function runCodexPrepare(source) {
     if (codexPreparing || busy) return
+    const isImport = source === 'offline'
     codexPreparing = true
     codexPrepareFailed = false
+    $('launchCodexMirrorOption').hidden = true
     $('launchError').hidden = true
     const progressEl = $('launchCodexProgress')
     progressEl.dataset.error = 'no'
@@ -900,7 +918,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     progressEl.hidden = false
     update()
     try {
-      const res = await call(isImport ? 'codexImportArchive' : 'codexPrepare')
+      const res = await (isImport ? call('codexImportArchive') : call('codexPrepare', source))
       if (res?.ok) {
         progressEl.dataset.error = 'no'
         progressEl.textContent = t('官方登录组件已就绪。')
@@ -908,6 +926,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
         await refreshLaunchCodexStatus()
       } else {
         codexPrepareFailed = res?.code !== 'cancelled'
+        $('launchCodexMirrorOption').hidden = !res?.offerMirrors
         progressEl.dataset.error = res?.code === 'cancelled' ? 'no' : 'yes'
         progressEl.textContent = codexPrepareErrorMessage(res?.code)
       }
@@ -926,8 +945,10 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       await call('codexCancelLogin').catch(() => {})
       return
     }
-    if (busy || codexPreparing) return
+    if (busy || codexPreparing || !confirmCodexLogin()) return
+    const version = codexStatusVersion
     codexLoggingIn = true
+    codexLoginNotice = null
     codexLoginConfirmed = false
     $('launchError').hidden = true
     $('launchCodexTestResult').hidden = true
@@ -935,23 +956,17 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     update()
     try {
       const outcome = await call('codexLogin')
-      codexLoggingIn = false
+      if (version !== codexStatusVersion) return
       if (outcome?.ok) {
         codexLoginConfirmed = true
         await refreshLaunchCodexStatus({ preserveConfirmed: true })
-        $('launchCodexStatus').dataset.error = 'no'
-        $('launchCodexStatus').textContent = t('ChatGPT 账号已登录。请按需测试兼容性，确认后再切换或保存连接。')
       } else if (outcome?.code === 'cancelled') {
-        $('launchCodexStatus').dataset.error = 'no'
-        $('launchCodexStatus').textContent = t('已取消 Codex 登录。')
+        codexLoginNotice = { message: t('已取消 Codex 登录。') }
       } else {
-        $('launchCodexStatus').dataset.error = 'yes'
-        $('launchCodexStatus').textContent = probeMessage(outcome?.code || 'codexUnauthenticated', 'codex')
+        codexLoginNotice = { error: true, message: probeMessage(outcome?.code || 'codexUnauthenticated', 'codex') }
       }
     } catch (e) {
-      codexLoggingIn = false
-      $('launchCodexStatus').dataset.error = 'yes'
-      $('launchCodexStatus').textContent = connectionMessage(e.message)
+      if (version === codexStatusVersion) codexLoginNotice = { error: true, message: connectionMessage(e.message) }
     } finally {
       codexLoggingIn = false
       update()
@@ -1739,12 +1754,14 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   $('launchCustomMore').onclick = () => openSettings(null, 'proxy')
 
   // Codex / ChatGPT account controls
-  $('launchCodexPrepare').onclick = () => runCodexPrepare(false)
-  $('launchCodexImport').onclick = () => runCodexPrepare(true)
+  $('launchCodexPrepare').onclick = () => runCodexPrepare('direct')
+  $('launchCodexMirrorRetry').onclick = () => runCodexPrepare('mirrors')
+  $('launchCodexImport').onclick = () => runCodexPrepare('offline')
   $('launchCodexCancelPrepare').onclick = () => call('codexCancelPrepare').catch(() => {})
   $('launchCodexRefresh').onclick = () => refreshLaunchCodexStatus()
   $('launchCodexLogin').onclick = () => runCodexLogin()
   $('launchCodexReuseConfirm').onclick = () => {
+    codexLoginNotice = null
     codexLoginConfirmed = true
     update()
     $('launchCodexStatus').dataset.error = 'no'
@@ -1779,6 +1796,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     cancelPendingCodexOps()
     clearSecrets()
     resetTest()
+    update()
     $('launchCodex').focus()
   }
   $('launchFallbackTrial').onclick = openTrial

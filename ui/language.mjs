@@ -155,10 +155,12 @@ const translations = {
     'Remember local connection in encrypted system storage (unchecked: session only, preserves saved connection)',
   '使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）':
     'Remember this connection in encrypted system storage (unchecked: session only, preserves saved connection)',
-  '仅在用户点击后从官方发布页准备并校验签名组件，绝不修改系统全局路径或已有 ~/.codex 配置。':
-    'Prepares and SHA-256 verifies the official component only when you click. Never modifies system PATH or your existing ~/.codex config.',
-  '本机 Codex CLI 会读取现有配置和登录状态，仅在点击后按需准备并校验官方组件，绝不修改系统全局路径或 ~/.codex 配置。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。':
-    'The local Codex CLI reads its sign-in state. The official component is prepared and SHA-256 verified only on explicit click, never modifying system PATH or ~/.codex. Only ChatGPT sign-in with OpenAI is supported. Tasks send instructions, recent actions and screenshots of the selected display to OpenAI.',
+  '下载或导入组件时会校验 SHA-256。登录状态由本机 Codex 保存，其他应用也可能使用。“仅本次”只适用于 Open Skydive 的连接设置。':
+    'Downloads and imports are verified with SHA-256. Codex saves your sign-in on this device and other apps may use it. “This session only” applies only to the Open Skydive connection.',
+  '本机 Codex CLI 会读取现有配置并保存 ChatGPT 登录状态，即使不记住连接也会保留登录。执行任务时会向 OpenAI 发送指令、近期操作和所选屏幕的截图。':
+    'The local Codex CLI reads its configuration and saves your ChatGPT sign-in even if you leave Remember unchecked. Tasks send instructions, recent actions and screenshots of the selected display to OpenAI.',
+  '登录会更新本机 Codex 的共享账号，可能影响终端和其他应用。即使选择“仅本次”或取消切换，登录状态仍会保留。继续登录吗？':
+    'Signing in updates the shared Codex account on this device and may affect your terminal and other apps. You stay signed in even if you select “This session only” or cancel the connection switch. Continue signing in?',
   '检测到本机已有 ChatGPT 登录状态，是否沿用？':
     'Existing ChatGPT sign-in detected on this machine. Reuse it?',
   '已确认沿用本机 ChatGPT 登录状态。可先测试兼容性，或确认切换到此连接。':
@@ -517,6 +519,9 @@ const translations = {
   输入新密钥: 'Enter a new key',
   使用系统加密存储: 'Remember with system encryption',
   清除连接: 'Clear connection',
+  清除临时连接: 'Clear temporary connection',
+  删除已保存连接: 'Delete saved connection',
+  '确定要从本机删除已保存的连接吗？': 'Delete the saved connection from this device?',
   应用连接: 'Use connection',
   测试连接: 'Test connection',
   设置语音: 'Set up speech',

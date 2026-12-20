@@ -234,7 +234,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
             }
           }
           if (op === 'codexPrepare') {
-            window.codexPrepares = (window.codexPrepares || 0) + 1
+            window.codexSources ??= []
+            window.codexSources.push(data)
             window.receive('codexProgress', { phase: 'downloading', received: 60000000, total: 119935290, percent: 50, source: 'GitHub' })
             if (window.mockCodexPrepareOutcome) return window.mockCodexPrepareOutcome
             return { ok: true, version: '0.179.0', source: 'GitHub', tag: 'rust-v0.179.0' }
@@ -556,6 +557,24 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.deepEqual(await page.evaluate(() => window.openedSettings), ['microphone', 'accessibility'])
   await screenshot('connect')
   await desktopOptions()
+  await $('launchKey').fill('dummy-local-fixture')
+  assert(await $('launchTest').isEnabled())
+  assert(await $('launchStart').isEnabled())
+  await $('launchReselectIntent').click()
+  assert.equal(await $('launchKey').inputValue(), '')
+  assert(await $('launchTest').isDisabled())
+  assert(await $('launchStart').isDisabled())
+  await $('launchCustom').click()
+  await $('launchCustomBaseUrl').fill('https://example.invalid/v1')
+  await $('launchCustomModel').fill('example-model')
+  await $('launchCustomKey').fill('dummy-local-fixture')
+  assert(await $('launchCustomApply').isEnabled())
+  await $('launchReselectIntent').click()
+  assert.equal(await $('launchCustomKey').inputValue(), '')
+  assert(await $('launchCustomApply').isDisabled())
+  assert(await $('launchCustomTest').isDisabled())
+  assert(await $('launchStart').isDisabled())
+  await $('launchApiKey').click()
   await $('launchDeepSeek').click()
   await $('launchKey').fill('dummy-local-fixture')
   await $('launchPersist').check()
@@ -1519,7 +1538,17 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.match(await $('launchCodexAssetMeta').innerText(), /github\.com\/openai\/codex\/releases/)
   assert.match(await $('launchCodexAssetMeta').innerText(), /rust-v0\.179\.0/)
   assert.match(await $('launchCodexAssetMeta').innerText(), /codex-aarch64-apple-darwin\.tar\.gz/)
+  assert(await $('launchCodexMirrorOption').isHidden())
   await page.evaluate(() => {
+    window.mockCodexPrepareOutcome = { ok: false, code: 'downloadFailed', offerMirrors: true }
+  })
+  await $('launchCodexPrepare').click()
+  await $('launchCodexMirrorOption').waitFor()
+  assert.match(await $('launchCodexMirrorOption').innerText(), lang === 'en' ? /IP address/ : /IP 地址/)
+  await $('launchCodexPrepare').click()
+  assert.deepEqual(await page.evaluate(() => window.codexSources), ['direct', 'direct'])
+  await page.evaluate(() => {
+    delete window.mockCodexPrepareOutcome
     window.mockCodexStatus = {
       ok: true,
       code: 'ready',
@@ -1533,15 +1562,42 @@ export async function checkIncrementalUI(browser, origin, lang) {
       defaultModel: 'gpt-6.3-astra',
     }
   })
-  await $('launchCodexPrepare').click()
+  await $('launchCodexMirrorRetry').click()
   await $('launchCodexReuseBox').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.codexSources), ['direct', 'direct', 'mirrors'])
+  assert(await $('launchCodexMirrorOption').isHidden())
   assert.match(
     await $('launchCodexReuseText').innerText(),
     lang === 'en' ? /Existing ChatGPT sign-in detected/i : /检测到本机已有 ChatGPT 登录状态/,
   )
   assert(await $('launchCodexTestBox').isHidden())
   assert(await $('launchCodexApplyBox').isHidden())
+  async function respondToLogin(button, accept) {
+    const [message] = await Promise.all([
+      page.waitForEvent('dialog').then(async (dialog) => {
+        await (accept ? dialog.accept() : dialog.dismiss())
+        return dialog.message()
+      }),
+      $(button).click(),
+    ])
+    assert.match(message, lang === 'en' ? /shared Codex account.*This session only/ : /共享账号.*仅本次/)
+  }
+  const loginCount = () => page.evaluate(() => window.calls.filter((op) => op === 'codexLogin').length)
+  await respondToLogin('launchCodexRelogin', false)
+  assert.equal(await loginCount(), 0)
+  await page.evaluate(() => { window.mockCodexLoginOutcome = { ok: false, code: 'timeout' } })
+  await respondToLogin('launchCodexRelogin', true)
+  assert.equal(await loginCount(), 1)
+  assert.match(await $('launchCodexStatus').innerText(), lang === 'en' ? /timed out/ : /超时/)
+  assert.equal(await $('launchCodexStatus').getAttribute('data-error'), 'yes')
+  assert(await $('launchCodexApplyBox').isHidden())
+  await page.evaluate(() => { window.mockCodexLoginOutcome = { ok: false, code: 'cancelled' } })
+  await respondToLogin('launchCodexRelogin', true)
+  assert.match(await $('launchCodexStatus').innerText(), lang === 'en' ? /cancelled/ : /已取消/)
+  assert.equal(await $('launchCodexStatus').getAttribute('data-error'), 'no')
   await $('launchCodexReuseConfirm').click()
+  assert.equal(await loginCount(), 2)
+  assert.doesNotMatch(await $('launchCodexStatus').innerText(), /cancelled|已取消/)
   assert(await $('launchCodexTestBox').isVisible())
   assert(await $('launchCodexApplyBox').isVisible())
   assert.match(
@@ -1562,6 +1618,29 @@ export async function checkIncrementalUI(browser, origin, lang) {
     await $('launchLocalManual').click()
   }
   assert.equal(await $('provider').inputValue(), 'ollama')
+  await page.evaluate(() => {
+    window.readyCodexStatus = window.mockCodexStatus
+    delete window.mockCodexStatus
+    window.mockCodexPrepareOutcome = { ok: false, code: 'downloadFailed', offerMirrors: true }
+  })
+  await $('provider').selectOption('codex')
+  await $('codexPrepare').click()
+  await $('codexMirrorOption').waitFor()
+  assert.match(await $('codexMirrorOption').innerText(), lang === 'en' ? /IP address/ : /IP 地址/)
+  await page.evaluate(() => {
+    window.mockCodexStatus = window.readyCodexStatus
+    delete window.mockCodexPrepareOutcome
+  })
+  await $('codexMirrorRetry').click()
+  await $('codexReuseBox').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.codexSources.slice(-2)), ['direct', 'mirrors'])
+  await respondToLogin('codexRelogin', false)
+  assert.equal(await loginCount(), 2)
+  await respondToLogin('codexRelogin', true)
+  assert.match(await $('codexStatusText').innerText(), lang === 'en' ? /cancelled/ : /已取消/)
+  assert(await $('codexReuseConfirm').isVisible())
+  assert(await $('saveConnection').isDisabled())
+  await $('provider').selectOption('ollama')
   assert(await $('residentBox').isVisible())
   await $('residentBox').locator('summary').click()
   assert.equal(await $('trayEnabled').isChecked(), false)

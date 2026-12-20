@@ -14,6 +14,7 @@ import {
   axDisclosure,
   axSlotSupported,
   codexPrepareErrorMessage,
+  confirmCodexLogin,
   createLaunch,
   displayShortName,
   dualDisclosure,
@@ -1444,13 +1445,14 @@ function refreshModels() {
   $('persist').checked = false
   $('persist').disabled = !canPersist
   $('clearConnection').hidden = source === 'default' && !unreadable
+  $('clearConnection').textContent = source === 'session' ? t('清除临时连接') : t('删除已保存连接')
   $('modelSetup').textContent = canPersist
     ? en
-      ? 'Unless remembered, the key lasts until you quit. Applying replaces any saved connection.'
-      : '默认仅本次运行有效。应用新连接会替换原有保存记录。'
+      ? 'Only remembering a connection replaces the saved one. Clearing a temporary connection restores the previous settings.'
+      : '仅勾选记住连接时才会替换已保存的连接。清除临时连接会恢复之前的设置。'
     : en
-      ? 'No secure storage available. Keys last until you quit. Applying replaces any saved connection.'
-      : '系统加密存储不可用，密钥仅本次有效。应用新连接会替换原有保存记录。'
+      ? 'Secure storage is unavailable. Temporary connections last until you quit and preserve any saved connection.'
+      : '系统加密存储不可用，临时连接仅本次有效，保留已保存的连接。'
   if (caps.platform === 'darwin')
     $('modelSetup').textContent += en
       ? ' Saving or unlocking may ask for Keychain access.'
@@ -1949,6 +1951,7 @@ if (native) {
   async function refreshCodexStatus({ preserveConfirmed = false } = {}) {
     if ($('provider').value !== 'codex') return
     const version = ++codexStatusVersion
+    $('codexMirrorOption').hidden = true
     const statusText = $('codexStatusText')
     settingsCodexReady = false
     if (!preserveConfirmed) settingsCodexConfirmed = false
@@ -2014,10 +2017,12 @@ if (native) {
     }
   }
   $('codexRefresh').onclick = () => refreshCodexStatus()
-  async function runSettingsCodexPrepare(isImport) {
+  async function runSettingsCodexPrepare(source) {
     if (codexPreparing || codexLoggingIn) return
+    const isImport = source === 'offline'
     codexPreparing = true
     codexPrepareFailed = false
+    $('codexMirrorOption').hidden = true
     const progressEl = $('codexProgress')
     progressEl.dataset.error = 'no'
     progressEl.textContent = isImport ? t('正在验证 SHA-256 校验值…') : t('正在准备官方登录组件…')
@@ -2028,7 +2033,7 @@ if (native) {
     $('codexRefresh').disabled = true
     syncSettingsKeyLock()
     try {
-      const res = await call(isImport ? 'codexImportArchive' : 'codexPrepare')
+      const res = await (isImport ? call('codexImportArchive') : call('codexPrepare', source))
       if ($('provider').value !== 'codex') return
       if (res?.ok) {
         progressEl.dataset.error = 'no'
@@ -2037,6 +2042,7 @@ if (native) {
         await refreshCodexStatus()
       } else {
         codexPrepareFailed = res?.code !== 'cancelled'
+        $('codexMirrorOption').hidden = !res?.offerMirrors
         progressEl.dataset.error = res?.code === 'cancelled' ? 'no' : 'yes'
         progressEl.textContent = codexPrepareErrorMessage(res?.code)
       }
@@ -2056,8 +2062,9 @@ if (native) {
       syncSettingsKeyLock()
     }
   }
-  $('codexPrepare').onclick = () => runSettingsCodexPrepare(false)
-  $('codexImport').onclick = () => runSettingsCodexPrepare(true)
+  $('codexPrepare').onclick = () => runSettingsCodexPrepare('direct')
+  $('codexMirrorRetry').onclick = () => runSettingsCodexPrepare('mirrors')
+  $('codexImport').onclick = () => runSettingsCodexPrepare('offline')
   $('codexCancelPrepare').onclick = () => call('codexCancelPrepare').catch(() => {})
   $('codexReuseConfirm').onclick = () => {
     settingsCodexConfirmed = true
@@ -2071,7 +2078,8 @@ if (native) {
       await call('codexCancelLogin').catch(() => {})
       return
     }
-    if (codexPreparing) return
+    if (codexPreparing || !confirmCodexLogin()) return
+    const version = codexStatusVersion
     codexLoggingIn = true
     settingsCodexConfirmed = false
     const statusText = $('codexStatusText')
@@ -2084,7 +2092,7 @@ if (native) {
     syncSettingsKeyLock()
     try {
       const outcome = await call('codexLogin')
-      if ($('provider').value !== 'codex') return
+      if (version !== codexStatusVersion || $('provider').value !== 'codex') return
       if (outcome?.ok) {
         settingsCodexConfirmed = true
         await refreshCodexStatus({ preserveConfirmed: true })
@@ -2098,13 +2106,17 @@ if (native) {
         $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } catch (e) {
-      if ($('provider').value === 'codex') {
+      if (version === codexStatusVersion && $('provider').value === 'codex') {
         statusText.dataset.error = 'yes'
         statusText.textContent = connectionMessage(e.message)
         $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } finally {
       codexLoggingIn = false
+      if (version === codexStatusVersion && settingsCodexReady) {
+        $('codexReuseBox').hidden = false
+        $('codexLogin').hidden = true
+      }
       $('codexRefresh').disabled = false
       syncSettingsKeyLock()
     }
@@ -2169,6 +2181,7 @@ if (native) {
     $('connectionError').hidden = true
   }
   $('provider').onchange = () => {
+    codexStatusVersion++
     const provider = $('provider').value
     const openai = provider === 'openai'
     const codex = provider === 'codex'
@@ -2266,6 +2279,8 @@ if (native) {
   }
   $('modelHelp').ontoggle = () => {
     if (!$('modelHelp').open) {
+      codexStatusVersion++
+      $('codexRefresh').disabled = false
       if (codexLoggingIn) call('codexCancelLogin').catch(() => {})
       if (codexPreparing) call('codexCancelPrepare').catch(() => {})
       settingsCodexReady = false
@@ -2356,7 +2371,10 @@ if (native) {
   $('testConnection').onclick = () => {
     if ($('providerForm').reportValidity()) updateConnection('testConnection')
   }
-  $('clearConnection').onclick = () => updateConnection('clearConnection')
+  $('clearConnection').onclick = () => {
+    if (caps.connection.source !== 'session' && !window.confirm(t('确定要从本机删除已保存的连接吗？'))) return
+    updateConnection('clearConnection')
+  }
   $('unlockConnection').onclick = () => updateConnection('unlockConnection')
   $('doctorBox').hidden = false
   async function loadDoctor() {

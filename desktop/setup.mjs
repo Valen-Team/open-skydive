@@ -237,10 +237,13 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
 
   function clear() {
-    forgetFile()
+    const sessionOnly = source === 'session'
+    if (!sessionOnly) forgetFile()
     config = base
     source = 'default'
     unreadable = false
+    // Ending a temporary override follows the same unlock policy as startup.
+    if (sessionOnly) restore(false)
     return status()
   }
 

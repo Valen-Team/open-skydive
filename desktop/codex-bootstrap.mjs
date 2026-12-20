@@ -161,11 +161,14 @@ export function secureHttpsUrl(value, base) {
   return url
 }
 
-export function codexDownloadSources(assetUrl, env = process.env) {
+export function codexDownloadSources(assetUrl, env = process.env, useMirrors = false) {
   const custom = typeof env?.SKYDIVE_CODEX_DOWNLOAD_URL === 'string' ? env.SKYDIVE_CODEX_DOWNLOAD_URL.trim() : ''
   const direct = secureHttpsUrl(custom || assetUrl).href
-  const sources = [{ id: custom ? 'custom' : 'direct', label: custom ? new URL(direct).host : 'GitHub', url: direct }]
-  if (custom) return sources
+  if (!useMirrors)
+    return [{ id: custom ? 'custom' : 'direct', label: custom ? new URL(direct).host : 'GitHub', url: direct }]
+  // Never forward a private download URL to a third party.
+  if (custom) return []
+  const sources = []
   const configured = String(env?.SKYDIVE_GITHUB_MIRRORS ?? '').trim()
   const prefixes =
     configured === 'off' || configured === '0' || configured === 'none'
@@ -567,6 +570,7 @@ export async function prepareCodexBinary({
   exists = existsSync,
   assetOverride = null,
   sourcesOverride = null,
+  useMirrors = false,
   signal,
   onProgress,
   idleTimeoutMs = IDLE_TIMEOUT_MS,
@@ -587,7 +591,8 @@ export async function prepareCodexBinary({
           const href = secureHttpsUrl(typeof item === 'string' ? item : item.url).href
           return typeof item === 'string' ? { id: 'custom', label: new URL(href).host, url: href } : { ...item, url: href }
         })
-      : codexDownloadSources(asset.url, env)
+      : codexDownloadSources(asset.url, env, useMirrors)
+    if (!sources.length) throw bootstrapError('downloadFailed', '没有可用的下载源')
     let lastError = null
     let downloadedFrom = null
     for (const source of sources) {
@@ -613,7 +618,11 @@ export async function prepareCodexBinary({
         lastError = err
       }
     }
-    if (lastError) throw lastError
+    if (lastError) {
+      if (!useMirrors && !sourcesOverride && ['downloadFailed', 'timeout', 'checksumMismatch'].includes(lastError.code))
+        lastError.offerMirrors = codexDownloadSources(asset.url, env, true).length > 0
+      throw lastError
+    }
     const installed = await extractAndInstall({
       archivePath: archiveFile,
       archiveType: asset.archiveType,
@@ -719,7 +728,7 @@ export function createCodexBootstrapController({ userDataDir, platform = process
     try {
       return await fn(controller.signal)
     } catch (err) {
-      return { ok: false, code: err?.code || 'downloadFailed', detail: err?.message || '' }
+      return { ok: false, code: err?.code || 'downloadFailed', detail: err?.message || '', offerMirrors: err?.offerMirrors === true }
     } finally {
       if (active === controller) active = null
     }
