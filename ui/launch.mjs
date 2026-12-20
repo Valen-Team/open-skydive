@@ -313,7 +313,7 @@ export function axDisclosure(caps, { modelName, endpoint, area, dual = false } =
 
 // Keep setup separate from the active desktop. Editing the draft, unlocking
 // a key and installing speech must never open a mic or start screen sharing.
-export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings }) {
+export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings, refreshSettings }) {
   let caps,
     brain,
     intent = 'apikey',
@@ -504,8 +504,11 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     if (micCheck?.test || micCheck?.timer) stopCheck()
   })
 
+  let permissionRequest = 0
   async function permissions() {
-    if (!caps?.platform || $('launchDesktop').hidden || compact) return
+    const request = ++permissionRequest
+    const onDesktop = !$('launchDesktop').hidden && !compact
+    if (!caps?.platform || (!onDesktop && ($('settings').hidden || caps.platform !== 'darwin'))) return
     const box = $('launchPermissions')
     if (caps.platform !== 'darwin') {
       box.textContent =
@@ -520,15 +523,43 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
           : t('请让 Open Skydive 与目标应用使用相同的权限级别。')
       return
     }
+    const current = caps
     const access = await call('permissions')
+    if (request !== permissionRequest || current !== caps || !access) return
+    if (caps.axTree?.supported && caps.axTree.trusted !== access.accessibility) {
+      caps.axTree.trusted = access.accessibility
+      if (onDesktop) update()
+      if (!$('settings').hidden) refreshSettings()
+    }
+    const error = $('launchError')
+    if (access.accessibility && error.textContent === t('请在“隐私与安全性 → 辅助功能”中授权当前应用，然后重试'))
+      error.hidden = true
+    if (!onDesktop) return
     box.replaceChildren()
     for (const [name, label] of [['accessibility', '辅助功能'], ['screen', '屏幕录制']]) {
-      const item = document.createElement(access?.[name] ? 'span' : 'button')
-      item.textContent = access?.[name] ? '✓ ' + t(label) : t(label) + ' ↗'
-      if (!access?.[name]) item.onclick = () => call('openSettings', name)
+      const item = document.createElement(access[name] ? 'span' : 'button')
+      item.textContent = access[name] ? '✓ ' + t(label) : t(label) + ' ↗'
+      if (!access[name]) item.onclick = () => call('openSettings', name)
       box.append(item)
     }
-    if (!access?.screen || !access?.accessibility) box.prepend(t('请在系统设置中授权，按提示重启应用。'))
+    if (!access.screen || !access.accessibility) {
+      box.prepend(t('请在系统设置中授权，按提示重启应用。'))
+      const recheck = document.createElement('button')
+      recheck.textContent = t('重新检查')
+      recheck.onclick = permissions
+      box.append(recheck)
+    }
+    if (!access.accessibility && access.canRevealApp) {
+      box.append(pick(
+        'Already enabled? Quit Open Skydive, remove the old Accessibility entry, add this copy and reopen it.',
+        '若辅助功能已开启，请退出 Open Skydive，移除旧授权项，重新添加当前应用后再打开。',
+        'Si ya está activado, cierra Open Skydive, elimina la entrada anterior de Accesibilidad, añade esta copia y vuelve a abrirla.',
+      ))
+      const reveal = document.createElement('button')
+      reveal.textContent = pick('Show this copy in Finder', '在访达中显示当前应用', 'Mostrar esta copia en Finder')
+      reveal.onclick = () => call('revealMacApp')
+      box.append(reveal)
+    }
   }
   window.addEventListener('focus', permissions)
 
@@ -1727,6 +1758,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       if (command) await call('submit', command)
     } catch (e) {
       if (compact) step('desktop')
+      else if (caps.platform === 'darwin') permissions()
       $('launchError').textContent = connectionMessage(e.message)
       $('launchError').hidden = false
     } finally {
@@ -1996,6 +2028,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
 
   return {
     show,
+    permissions,
     openKeylessTrial: openTrial,
     isTrialActive: () => trial.isActive(),
     stopTrial: trial.stop,

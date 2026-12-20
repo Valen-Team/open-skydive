@@ -150,7 +150,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
           window.phraseId = data.stop ? null : data.id
           return true
         }
-        if (op === 'permissions') return { accessibility: false, screen: true }
+        if (op === 'permissions') return window.macPermissions ?? { accessibility: false, screen: true, canRevealApp: true }
         if (op === 'doctor') {
           doctorLoads++
           if (doctorLoads > 1) {
@@ -785,7 +785,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await $('micLevel').evaluate((meter) => meter.value), 0)
   assert.equal(await $('launchOpenAI').getAttribute('aria-pressed'), 'true')
   assert(await $('launchKey').isVisible())
-  await $('launchPermissions').locator('button').click()
+  await $('launchPermissions').getByRole('button', { name: /Accessibility|辅助功能/ }).click()
   assert.deepEqual(await page.evaluate(() => window.openedSettings), ['microphone', 'accessibility'])
   await screenshot('connect')
   await desktopOptions()
@@ -1378,6 +1378,42 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.match(await $('launchDisclosure').innerText(), /DeepSeek/)
   assert.match(await $('launchDisclosure').innerText(), lang === 'en' ? /control names/ : /名称、父级上下文/)
   assert.match(await $('launchDisclosure').innerText(), lang === 'en' ? /Accessibility permission/ : /辅助功能权限/)
+  // Returning from macOS Settings updates both the badge and the existing AX consent text.
+  await page.evaluate(() => { window.mockTrialPermDeny = true })
+  await $('launchStart').click()
+  await $('launchError').waitFor()
+  assert.match(await $('launchError').innerText(), /Accessibility|辅助功能/)
+  await $('launchPermissions').getByRole('button', { name: /Finder|访达/ }).click()
+  assert.equal(await page.evaluate(() => window.calls.at(-1)), 'revealMacApp')
+  const attempts = () => page.evaluate(() => window.calls.filter(op => op === 'configure').length)
+  const deniedAttempts = await attempts()
+  await page.evaluate(() => {
+    // An older denial must not replace a newer grant.
+    window.macPermissions = new Promise(resolve => { window.finishOldCheck = resolve })
+    window.dispatchEvent(new Event('focus'))
+    window.macPermissions = { accessibility: true, screen: false }
+    window.dispatchEvent(new Event('focus'))
+  })
+  await page.evaluate(() => window.finishOldCheck({ accessibility: false, screen: true }))
+  assert.match(await $('launchPermissions').innerText(), /✓ (Accessibility|辅助功能)/)
+  assert.match(await $('launchPermissions').innerText(), /(Screen Recording|屏幕录制) ↗/)
+  assert(await $('launchError').isHidden(), 'The old Accessibility denial must disappear once granted')
+  assert.doesNotMatch(await $('launchDisclosure').innerText(), /Accessibility permission|辅助功能权限/)
+  assert(await $('launchAx').isChecked())
+  assert.equal(await attempts(), deniedAttempts)
+  const recheck = $('launchPermissions').getByRole('button', { name: /Re-check|重新检查/ })
+  await page.evaluate(() => {
+    window.macPermissions = { accessibility: false, screen: true }
+  })
+  await recheck.click()
+  assert.match(await $('launchDisclosure').innerText(), /Accessibility permission|辅助功能权限/)
+  await page.evaluate(() => {
+    window.mockTrialPermDeny = false
+    window.macPermissions = { accessibility: true, screen: true }
+  })
+  await recheck.click()
+  assert.equal(await $('launchPermissions').locator('button').count(), 0)
+  assert.equal(await attempts(), deniedAttempts)
   await $('launchStart').click()
   await page.waitForSelector('body.desktop.ax-stable')
   const launchAxApplied = await page.evaluate(() => window.applied)
@@ -1439,8 +1475,15 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await dockHeight(), reserved)
 
   // Settings scope/model/region changes revoke AX opt-in so consent is never inherited; streaming AX keeps incremental/continuous while disabling prelocate.
+  await page.evaluate(() => { window.macPermissions = { accessibility: false, screen: true } })
   await $('config').click()
   assert(await $('localAx').isVisible())
+  assert.match(await $('localAxNote').innerText(), /Accessibility permission|辅助功能权限/)
+  await page.evaluate(() => {
+    window.macPermissions = { accessibility: true, screen: true }
+    window.dispatchEvent(new Event('focus'))
+  })
+  assert.doesNotMatch(await $('localAxNote').innerText(), /Accessibility permission|辅助功能权限/)
   assert.equal(await $('localAx').isChecked(), false)
   assert(await $('axTree').isVisible())
   assert.equal(await $('axTree').isChecked(), true)

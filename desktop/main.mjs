@@ -71,7 +71,7 @@ import {
 } from './speech.mjs'
 import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
-import { createUpdater } from './updater.mjs'
+import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { macScreenLocked } from './macos.mjs'
@@ -2264,6 +2264,7 @@ function setShortcutRecording(active) {
 }
 
 function register() {
+  const macBundle = process.platform === 'darwin' && app.isPackaged ? resolveMacBundlePath(process.execPath) : null
   let probing = false
   let verifiedLocal = null
   // Bind a successful image test to this exact connection without retaining the key.
@@ -2376,6 +2377,7 @@ function register() {
           if (process.platform === 'darwin') return {
             accessibility: systemPreferences.isTrustedAccessibilityClient(false),
             screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
+            canRevealApp: Boolean(macBundle),
           }
           break
         case 'doctor':
@@ -2393,6 +2395,10 @@ function register() {
           if (outcome?.action === 'openExternal' && outcome.url) await shell.openExternal(outcome.url)
           return updater.status()
         }
+        case 'revealMacApp':
+          // Reveal the running bundle, never a path supplied by the renderer.
+          if (macBundle) shell.showItemInFolder(macBundle)
+          break
         case 'openSettings':
           if (process.platform === 'win32' && data === 'microphone')
             await shell.openExternal('ms-settings:privacy-microphone')

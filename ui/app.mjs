@@ -857,6 +857,7 @@ function showSettings(desktop = cfg.desktop) {
   $('localAx').checked = cfg.localAx === true && desktop === cfg.desktop
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
   notice()
+  if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
 }
 function closeSettings(restoreFocus = false) {
@@ -1951,6 +1952,7 @@ function refreshUpdate(next = updateState) {
 if (native) {
   launch = createLaunch({
     call,
+    refreshSettings: notice,
     micDevice: () => micDeviceId,
     getCfg: () => cfg,
     closeSettings,
