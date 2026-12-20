@@ -1,10 +1,19 @@
 import { en, t, connectionMessage, probeMessage } from './language.mjs'
+import { createDesktopTrial } from './desktop-trial.mjs'
+import { defaults } from '../src/session.mjs'
 import { phraseMatch, testPhrase } from '../src/voice-test.mjs'
 import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { migrateAskPolicy } from '../src/safety-floor.mjs'
 import { paint } from './art.mjs'
 import { openMic, endMic } from './media.mjs'
+
+let activeTrialOpener = null
+
+export function openKeylessTrial(options) {
+  if (typeof activeTrialOpener === 'function') return activeTrialOpener(options)
+  return false
+}
 
 const $ = (id) => document.getElementById(id)
 const providerButtons = {
@@ -173,7 +182,7 @@ export function axDisclosure(caps, { modelName, endpoint, area, dual = false } =
 
 // Keep setup separate from the active desktop. Editing the draft, unlocking
 // a key and installing speech must never open a mic or start screen sharing.
-export function createLaunch({ call, connected, settings, practice, micDevice }) {
+export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings }) {
   let caps,
     brain,
     provider,
@@ -186,6 +195,20 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     localScanVersion = 0,
     selectedDisplayId = null,
     launchRegion = null
+
+  const trial = createDesktopTrial({
+    call,
+    getCaps: () => caps,
+    getCfg: () => getCfg?.() ?? {},
+    syncDisplays: syncDisplayOptions,
+    displayName: displayShortName,
+    onConnectModel: () => show(true, 'desktop'),
+    onOpenPractice: () => {
+      show(false)
+      practice(false)
+    },
+    onEndTrial: () => show(true, 'welcome'),
+  })
 
   let checkId = 0
   const phrase = en ? testPhrase.en : testPhrase.zh
@@ -319,18 +342,20 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
   }
   window.addEventListener('focus', permissions)
 
-  function step(name) {
+  function step(name, trialOptions) {
     stopCheck()
+    if (trial.isActive() && name !== 'trial') trial.leaveView()
     $('phraseResult').textContent = caps.voice ? phraseHint : missingPack
     if (compact && name !== 'compact') call('expand')
     compact = name === 'compact'
     document.body.classList.toggle('standby', compact)
     $('welcome').hidden = name !== 'welcome'
+    $('launchTrial').hidden = name !== 'trial'
     $('launchAudio').hidden = name !== 'voice'
     $('launchDesktop').hidden = !compact && name !== 'desktop'
     $('launchBack').hidden = name === 'welcome'
     $('launchBack').title = t('返回首页')
-    $('launchPractice').hidden = name === 'voice'
+    $('launchPractice').hidden = name === 'voice' || name === 'trial'
     $('launchKey').value = $('quickCommand').value = ''
     confirmedKeyProvider = null
     $('launchError').hidden = true
@@ -341,12 +366,20 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       $('launchLandscape').dataset.drawn = 'yes'
     }
     $('launch').scrollTop = document.querySelector('.launchPane').scrollTop = 0
+    if (name === 'trial') trial.enter(trialOptions)
     if (name) {
       update()
       permissions()
     }
   }
-  $('launchBack').onclick = () => show(true)
+  $('launchBack').onclick = () => {
+    if (trial.isActive()) {
+      void trial.end({ exitDesktop: true, notify: true })
+      return
+    }
+    show(true)
+  }
+  $('welcomeTrial').onclick = () => step('trial')
   $('welcomeVoice').onclick = () => step('voice')
   $('welcomeDesktop').onclick = $('voiceDesktop').onclick = () => step('desktop')
 
@@ -873,7 +906,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     $('launchTestResult').textContent = ''
   }
 
-  function show(visible, page = 'welcome') {
+  function show(visible, page = 'welcome', trialOptions) {
     document.body.classList.toggle('starting', visible)
     $('launchSettings').hidden = $('launch').hidden = !visible
     $('home').hidden = visible
@@ -889,7 +922,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     $('launchError').hidden = true
     resetTest()
     if (visible) setBrain(preferredBrain())
-    step(visible && page)
+    step(visible && page, trialOptions)
   }
 
   async function begin(unlock) {
@@ -1082,8 +1115,23 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       $('launchReady').hidden ? null : caps.defaultVisionSlot,
       $('launchCredentials').hidden ? ($('launchLocalPanel').hidden ? null : 'ollama') : provider,
     )
+  function openTrial() {
+    closeSettings?.()
+    const needsTeardown = Boolean(getCfg?.()?.desktop && !trial.isActive())
+    const teardown = needsTeardown ? call('configure', { ...defaults }).catch(() => {}) : null
+    show(true, 'trial', needsTeardown ? { forceSetup: true, waitFor: teardown } : undefined)
+    return true
+  }
+  activeTrialOpener = openTrial
+  globalThis.openKeylessTrial = openKeylessTrial
+
   return {
     show,
+    openKeylessTrial: openTrial,
+    isTrialActive: () => trial.isActive(),
+    onTrialState: (state) => trial.onState(state),
+    onTrialConfigured: (nextCfg) => trial.onConfigured(nextCfg),
+    endTrial: (opts) => trial.end(opts),
     stopCheck,
     phraseTranscript,
     refresh(next, voiceState) {
@@ -1096,6 +1144,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       }
       caps = next
       update(voiceState)
+      if (trial.isActive()) trial.update()
     },
   }
 }

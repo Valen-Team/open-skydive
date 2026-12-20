@@ -1498,20 +1498,24 @@ body:not(.desktop) #status {
   font-size: 16px;
   line-height: 1.55;
 }
-#launchDemo, #voiceTry {
+#welcomeTrial, #voiceTry {
   width: 100%;
   min-height: 50px;
   border-radius: 13px;
   font-size: 16px;
   box-shadow: 0 4px 10px #205de826;
 }
-#launchPracticeHint, .launchNote {
+#launchTrialHint, #launchPracticeHint, .launchNote {
   color: #526784;
   font-size: 13px;
 }
-#launchPracticeHint {
-  margin: 12px auto 28px;
+#launchTrialHint {
+  margin: 10px auto 20px;
   text-align: center;
+}
+#launchDemo i:first-child {
+  background: #edf3ff;
+  color: var(--blue);
 }
 .launchPath {
   display: flex;
@@ -1981,6 +1985,194 @@ body:not(.desktop) #status {
 .standby #launchDisclosure {
   margin-top: 3px;
   line-height: 1.4;
+}
+.trialHead {
+  gap: 10px;
+  align-items: center;
+}
+#trialModeBadge[data-mode='dry-run'] {
+  background: #e8f1ff;
+  color: #1652cc;
+}
+#trialModeBadge[data-mode='real'] {
+  background: #fff3e0;
+  color: #b45309;
+}
+#trialModeBadge[data-mode='real-done'] {
+  background: #def6ee;
+  color: #057559;
+}
+#trialModeBadge[data-mode='warn'] {
+  background: #fdecec;
+  color: #ad2b20;
+}
+#trialScope {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.trialStep {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trialStep strong {
+  font-size: 14px;
+  font-weight: 620;
+}
+#trialStartPreview {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 11px;
+  font-size: 15px;
+}
+.trialExamples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.trialExamples button {
+  font-size: 12.5px;
+  padding: 5px 10px;
+}
+.trialForm {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.trialForm input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.trialForm input:focus {
+  outline: 2px solid #205de833;
+  border-color: var(--blue);
+}
+.trialStatus {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f3f7fd;
+  color: #1c3d6e;
+  overflow-wrap: anywhere;
+}
+.trialStatus[data-tone='ok'] {
+  background: #e8f8f2;
+  color: #05694e;
+}
+.trialStatus[data-error='yes'] {
+  background: #fdf0ef;
+  color: #ad2b20;
+}
+.trialActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+#trialExecute {
+  min-height: 40px;
+  padding-inline: 16px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.trialAlert,
+.trialHelp {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #f8fafd;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trialAlert {
+  border-color: #f3c6c2;
+  background: #fff6f5;
+}
+.trialAlert strong {
+  color: #ad2b20;
+  font-size: 13.5px;
+}
+.trialHelp strong {
+  color: #1c3d6e;
+  font-size: 13.5px;
+}
+.trialAlert p,
+.trialHelp p {
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.trialFooter {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+.desktop.trial-floating main {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-radius: 18px;
+  border: 1px solid #0e141f1a;
+  box-shadow: 0 4px 16px #14214230;
+  overflow: hidden;
+}
+.desktop.trial-floating header.studio {
+  display: flex;
+  height: 38px;
+  padding-inline: 14px;
+  gap: 10px;
+  -webkit-app-region: drag;
+}
+.desktop.trial-floating .brand {
+  font-size: 13.5px;
+}
+.desktop.trial-floating .brand i {
+  width: 18px;
+}
+.desktop.trial-floating #launch {
+  display: block;
+  overflow-y: auto;
+  padding: 0;
+}
+.desktop.trial-floating .launchPane {
+  padding: 4px 14px 12px;
+}
+.desktop.trial-floating .launchContent {
+  width: 100%;
+}
+.desktop.trial-floating #launchArt,
+.desktop.trial-floating #launchPractice,
+.desktop.trial-floating #launchTrial h1,
+.desktop.trial-floating #trialLead,
+.desktop.trial-floating #trialWindowTip,
+.desktop.trial-floating #trialDisclosure,
+.desktop.trial-floating #trialStep2Hint,
+.desktop.trial-floating #launchSettings,
+.desktop.trial-floating #language,
+.desktop.trial-floating #minimize,
+.desktop.trial-floating #maximize {
+  display: none;
+}
+.desktop.trial-floating #launchBack {
+  float: right;
+  margin: 0 0 0 10px;
+}
+.desktop.trial-floating .trialStep {
+  margin-top: 8px;
+  padding-top: 8px;
 }
 @media (max-width: 880px) {
   #launch { grid-template-columns: 39% minmax(0, 1fr); }

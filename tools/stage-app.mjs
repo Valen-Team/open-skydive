@@ -97,6 +97,7 @@ const sources = {
   ui: [
     'activity.mjs',
     'app.mjs',
+    'desktop-trial.mjs',
     'launch.mjs',
     'art.mjs',
     'audio-worklet.js',

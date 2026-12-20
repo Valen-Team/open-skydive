@@ -17,6 +17,7 @@ import {
   displayShortName,
   dualDisclosure,
   LAUNCH_MODELS,
+  openKeylessTrial,
   preferredAskPolicy,
   preferredBrain,
   preferredMoveTakeover,
@@ -338,6 +339,7 @@ function render(state) {
     hideTimer = setTimeout(() => {
       if (!$('activity').open) $('feedback').hidden = true
     }, 5000)
+  launch?.onTrialState?.(state)
   refresh()
 }
 
@@ -502,6 +504,7 @@ function configure(settings) {
     '  ·  ' +
     $('model').textContent +
     (cfg.axTree ? '  ·  AX' : '') +
+    (cfg.dryRun ? (en ? '  ·  Dry-run' : '  ·  预演') : '') +
     (cfg.guide ? (en ? '  ·  Guide only' : '  ·  仅标注') : '')
   $('scope').title = $('scope').textContent
   $('prompt').value = ''
@@ -510,7 +513,9 @@ function configure(settings) {
   render({ phase: 'idle' })
   refreshLive()
   if (cfg.desktop && cfg.axTree) reserveAxDock()
-  if (cfg.desktop || leaving) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
+  launch?.onTrialConfigured?.(cfg)
+  const inTrial = Boolean(launch?.isTrialActive?.())
+  if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
   if ($('launch').hidden) field.focus({ preventScroll: true })
 }
 
@@ -769,6 +774,7 @@ function showSettings(desktop = cfg.desktop) {
   $('localOcr').checked = !!cfg.localOcr
   $('quick').checked = cfg.quick !== false
   $('modelHelp').hidden = !native || cfg.desktop
+  if ($('reopenLaunchBox')) $('reopenLaunchBox').hidden = !native
   $('settings').scrollTop = 0
   const sameDesktop = desktop === cfg.desktop
   const currentPolicy =
@@ -1192,13 +1198,13 @@ if (native) {
   hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
   $('help').textContent = hints.join('   ·   ')
   new ResizeObserver(() => {
-    if (cfg.desktop) {
+    if (cfg.desktop && $('launch').hidden) {
       const h = axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
       call('layout', h)
     }
   }).observe($('dock'))
   new ResizeObserver(() => {
-    if (document.body.classList.contains('standby'))
+    if (document.body.classList.contains('standby') || document.body.classList.contains('trial-floating'))
       call('layout', document.querySelector('.launchPane').offsetHeight + document.querySelector('header').offsetHeight + 2)
   }).observe(document.querySelector('.launchContent'))
 } else {
@@ -1210,6 +1216,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && pttController.isActive()) {
     e.preventDefault()
     void pttController.cancel('escape')
+    return
+  }
+  if (
+    e.key === 'Escape' &&
+    !settingsOpen &&
+    !$('launch').hidden &&
+    launch?.isTrialActive?.() &&
+    cfg.desktop
+  ) {
+    e.preventDefault()
+    call('stop').catch(report)
     return
   }
   if (
@@ -1607,6 +1624,8 @@ if (native) {
   launch = createLaunch({
     call,
     micDevice: () => micDeviceId,
+    getCfg: () => cfg,
+    closeSettings,
     connected(next) {
       caps = next
       refreshModels()
@@ -1645,10 +1664,23 @@ if (native) {
   $('home').onclick = async () => {
     if (settingsOpen) closeSettings()
     if (native && ttsState.speaking) call('stopTts').catch(() => {})
-    if (cfg.mode !== 'local' || cfg.guide) await call('configure', { ...defaults })
+    if (cfg.mode !== 'local' || cfg.guide || cfg.dryRun) await call('configure', { ...defaults })
     launch.show(true)
   }
+  if ($('reopenLaunch')) {
+    $('reopenLaunch').onclick = async () => {
+      closeSettings()
+      if (native && ttsState.speaking) call('stopTts').catch(() => {})
+      if (launch?.isTrialActive?.()) {
+        await launch.endTrial({ exitDesktop: true, notify: false })
+      } else if (cfg.desktop || cfg.mode !== 'local' || cfg.guide || cfg.dryRun) {
+        await call('configure', { ...defaults }).catch(report)
+      }
+      launch.show(true, 'welcome')
+    }
+  }
 }
+export { openKeylessTrial }
 refreshModels()
 if (native) {
   launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')

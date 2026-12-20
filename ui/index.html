@@ -38,10 +38,80 @@
       <section id="welcome">
         <h1 id="launchTitle">欢迎使用<br>Open Skydive</h1>
         <p class="lead">说一句话，或输入一条指令，让电脑跟上你的想法。</p>
-        <button id="launchDemo" class="solid" aria-describedby="launchPracticeHint"><i data-icon="play"></i>一键体验</button>
-        <p id="launchPracticeHint">试着换配色、改标题、圈出收藏。无需密钥或桌面权限。</p>
+        <button id="welcomeTrial" class="solid" aria-describedby="launchTrialHint"><i data-icon="display"></i>无需账号，试用真实桌面</button>
+        <p id="launchTrialHint">60 秒内先在真实屏幕预演，再执行一次可逆滚动。无需密钥或联网。</p>
+        <button id="launchDemo" class="launchPath" aria-describedby="launchPracticeHint"><i data-icon="play"></i><span><b>一键体验</b><small id="launchPracticeHint">试着换配色、改标题、圈出收藏。无需密钥或桌面权限。</small></span><i data-icon="next"></i></button>
         <button id="welcomeVoice" class="launchPath"><i data-icon="mic"></i><span><b>设置语音</b><small>下载离线语音包，测试麦克风</small></span><i data-icon="next"></i></button>
         <button id="welcomeDesktop" class="launchPath"><i data-icon="display"></i><span><b>连接真实桌面</b><small>选择视觉模型，设置桌面权限</small></span><i data-icon="next"></i></button>
+      </section>
+      <section id="launchTrial" hidden>
+        <div class="trialHead between">
+          <h1>免 Key 真实桌面试用</h1>
+          <span id="trialModeBadge" class="statusPill" data-mode="setup">预演准备</span>
+        </div>
+        <p id="trialLead" class="lead">无需账号、密钥或联网。先在真实屏幕覆盖层预演，再执行一次可逆滚动。</p>
+        <div id="trialScope">
+          <div class="setting" id="trialDisplayRow" hidden>
+            <label for="trialDisplay">共享屏幕</label>
+            <select id="trialDisplay"></select>
+          </div>
+          <div class="setting" id="trialRegionRow" hidden>
+            <span id="trialRegionLabel">整个主屏</span>
+            <div class="row">
+              <button id="trialFullScreen" type="button" hidden>清除</button>
+              <button id="trialCrop" type="button" class="outline">框选工作区</button>
+            </div>
+          </div>
+          <p id="trialWindowTip" class="launchNote">请准备一个可滚动的普通窗口（如网页、文档或笔记）放在当前共享区域内。</p>
+        </div>
+        <div id="trialStep1" class="trialStep">
+          <strong>第 1 步 · 透明覆盖层预演（零系统输入）</strong>
+          <p id="trialDisclosure" class="launchNote">预演只在真实屏幕覆盖层显示蓝色瞄准光标、轨迹箭头与拟执行摘要，不会触发真实鼠标、键盘、剪贴板、外部链接或任何网络请求，无需辅助功能权限。</p>
+          <button id="trialStartPreview" type="button" class="solid"><i data-icon="play"></i>先预演：向下滚动一点</button>
+        </div>
+        <div id="trialLiveControls" hidden>
+          <div id="trialExamples" class="trialExamples" role="group" aria-label="试用快捷指令">
+            <button type="button" class="outline" data-trial-cmd="scroll-down">向下滚动一点</button>
+            <button type="button" class="outline" data-trial-cmd="scroll-up">向上滚动一点</button>
+            <button type="button" class="outline" data-trial-cmd="mark">在屏幕标注提示</button>
+            <button type="button" class="outline" data-trial-cmd="clear">清除标注</button>
+          </div>
+          <form id="trialCommandForm" class="trialForm" autocomplete="off">
+            <input id="trialCommand" type="text" maxlength="500" spellcheck="false" autocomplete="off" aria-label="输入本地指令" placeholder="输入本地指令（如：向下滚动一点 / scroll down a little）">
+            <button id="trialSend" type="submit" class="outline">运行</button>
+            <button id="trialStop" type="button" class="outline">停止</button>
+          </form>
+        </div>
+        <p id="trialStatus" class="launchNote trialStatus" role="status" hidden></p>
+        <div id="trialStep2" class="trialStep">
+          <strong>第 2 步 · 实际执行一次可逆滚动</strong>
+          <p id="trialStep2Hint" class="launchNote">确认预演位置后点击实际执行。系统仅在此时按需检查控制权限并复核目标窗口位置。</p>
+          <div class="trialActions">
+            <button id="trialExecute" type="button" class="solid"><i data-icon="display"></i>实际执行</button>
+            <button id="trialUndoScroll" type="button" class="outline" hidden>向上滚动（恢复原位）</button>
+            <button id="trialReselect" type="button" class="outline" hidden>重新选择区域</button>
+          </div>
+        </div>
+        <div id="trialPermissionHelp" class="trialAlert" role="alert" hidden>
+          <strong id="trialPermTitle">需要系统桌面控制权限</strong>
+          <p id="trialPermSteps"></p>
+          <div class="trialActions">
+            <button id="trialOpenAccessibility" type="button" class="outline" hidden>打开辅助功能设置</button>
+            <button id="trialOpenScreen" type="button" class="outline" hidden>打开屏幕录制设置</button>
+            <button id="trialRecheckPerm" type="button" class="outline">重新检测并重试</button>
+            <button id="trialContinueDryRun" type="button" class="outline">继续预演模式</button>
+            <button id="trialToPractice" type="button" class="outline">回到离线练习画布</button>
+          </div>
+        </div>
+        <div id="trialUnsupportedHelp" class="trialHelp" hidden>
+          <strong>当前为离线免 Key 本地指令模式</strong>
+          <p id="trialUnsupportedText"></p>
+          <div id="trialSupportedExamples" class="trialExamples"></div>
+        </div>
+        <div id="trialFooter" class="trialFooter between">
+          <button id="trialConnectModel" type="button" class="setupLink">连接视觉模型</button>
+          <button id="trialEnd" type="button" class="outline" hidden>结束试用</button>
+        </div>
       </section>
       <section id="launchAudio" hidden>
         <h1>设置语音</h1>
@@ -376,6 +446,10 @@
       </div>
       <label class="setting" id="autoUpdateBox" for="autoUpdate" hidden>自动检查更新<input type="checkbox" id="autoUpdate"></label>
       <p id="updateNote" role="status" hidden></p>
+      <div class="setting" id="reopenLaunchBox" hidden>
+        <span id="reopenLaunchLabel">欢迎引导</span>
+        <button id="reopenLaunch" type="button" class="outline">重新打开欢迎引导</button>
+      </div>
       <div class="disclosure" id="notice" aria-live="polite"></div>
       <div class="between">
         <button id="forget"><i data-icon="reset"></i>重置记忆</button>

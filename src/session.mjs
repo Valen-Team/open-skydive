@@ -62,6 +62,7 @@ export const defaults = Object.freeze({
   speed: 'normal',
   instructions: '',
   guide: false,
+  dryRun: false,
   askPolicy: null,
   fastClicks: false,
   taskReview: false,
@@ -418,10 +419,10 @@ const staleMessages = {
   body: '界面持续变化，请等画面稳定后重试',
 }
 
-function liveErrorOutcome(task, error) {
+function liveErrorOutcome(task, error, dryRun = false) {
   const msg = error?.message || '操作中断'
   const executedActions = task.history.slice()
-  const acted = task.history.some(isInput)
+  const acted = !dryRun && task.history.some(isInput)
   // Once at least one real input was already dispatched to the OS, any
   // subsequent verification failure, focus switch or error MUST report
   // status="unknown" with executed=true so the model never retries blindly.
@@ -703,7 +704,7 @@ export class Session {
   interrupt(reason = 'cancelled') {
     if (this.task) {
       if (this.task.live) {
-        const acted = this.task.history.some(isInput)
+        const acted = !this.config.dryRun && this.task.history.some(isInput)
         settleLiveTask(
           this.task,
           this.task.inputInFlight || acted
@@ -903,8 +904,16 @@ export class Session {
     this.scroll = null
     // Direct URL commands are accepted only here, from a complete user request.
     // Model actions and MCP actions cannot dispatch browser launches.
-    const navigation = !live && this.host.openAddress && this.config.desktop && !this.config.guide &&
-      this.config.quick !== false && !revisions && !flow?.started ? browserAddress(goal) : null
+    const navigation =
+      !live &&
+      (this.host.openAddress || this.config.dryRun) &&
+      this.config.desktop &&
+      !this.config.guide &&
+      this.config.quick !== false &&
+      !revisions &&
+      !flow?.started
+        ? browserAddress(goal)
+        : null
     this.task = {
       activity: (voice && !revisions && !navigation && voiceActivity) || new Activity(),
       goal,
@@ -1067,7 +1076,7 @@ export class Session {
           } else if (++stale <= 2) continue
           else error = Error(staleMessages[error.reason] ?? staleMessages.body, { cause: error })
         }
-        settleLiveTask(task, liveErrorOutcome(task, error))
+        settleLiveTask(task, liveErrorOutcome(task, error, cfg.dryRun))
         this.interrupt()
         this.update('error', scrubAxText(error.message || '操作中断', task))
         this.task = null
@@ -1079,6 +1088,21 @@ export class Session {
   async runTask(task, cfg, previous, parent) {
     if (task.navigation) {
       task.activity.route = 'local'
+      if (cfg.dryRun) {
+        const summary = '预演：打开网址 ' + task.navigation.url + '（未执行真实输入）'
+        this.host.previewAnnotation?.({
+          name: 'mark',
+          x: 500,
+          y: 500,
+          shape: 'label',
+          color: 'blue',
+          label: '预演：打开网址',
+          preview: true,
+        })
+        this.update('done', summary, { dryRun: true, executed: false })
+        this.controller = this.task = null
+        return
+      }
       this.update('running', '正在打开网址', { kind: 'navigate' })
       parent.throwIfAborted()
       await untilAbort(this.host.openAddress(task.navigation, parent), parent)
@@ -1163,7 +1187,7 @@ export class Session {
         task.axContext?.invalidate()
         task.axContext = null
         task.turn?.abort()
-        if (task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll') {
+        if (!cfg.dryRun && task.local && !task.external && task.history.length === 1 && task.history[0].name === 'scroll') {
           const first = task.history[0]
           const horizontal = Boolean(first.dx && !first.dy)
           this.scroll = {
@@ -1176,28 +1200,47 @@ export class Session {
         this.remember(task, cleanDone)
         task.approvedFocus = undefined
         if (task.live) {
-          const requestedInputs = Array.isArray(task.live.actions) ? task.live.actions.filter(isInput) : []
-          const executedInputs = task.history.filter(isInput)
-          if (requestedInputs.length > 0 && executedInputs.length < requestedInputs.length) {
+          if (cfg.dryRun) {
             settleLiveTask(task, {
-              status: executedInputs.length > 0 ? 'partial' : 'failed',
-              reason: executedInputs.length > 0 ? 'partial_execution' : 'not_executed',
-              executed: executedInputs.length > 0,
-              verified: executedInputs.length > 0,
+              status: 'previewed',
+              reason: 'dry_run',
+              dryRun: true,
+              executed: false,
+              verified: false,
               executedActions: task.history.slice(),
-              unexecutedActions: requestedInputs.slice(executedInputs.length),
             })
           } else {
-            settleLiveTask(task, {
-              status: 'executed',
-              reason: 'ok',
-              executed: true,
-              verified: true,
-              executedActions: task.history.slice(),
-            })
+            const requestedInputs = Array.isArray(task.live.actions) ? task.live.actions.filter(isInput) : []
+            const executedInputs = task.history.filter(isInput)
+            if (requestedInputs.length > 0 && executedInputs.length < requestedInputs.length) {
+              settleLiveTask(task, {
+                status: executedInputs.length > 0 ? 'partial' : 'failed',
+                reason: executedInputs.length > 0 ? 'partial_execution' : 'not_executed',
+                executed: executedInputs.length > 0,
+                verified: executedInputs.length > 0,
+                executedActions: task.history.slice(),
+                unexecutedActions: requestedInputs.slice(executedInputs.length),
+              })
+            } else {
+              settleLiveTask(task, {
+                status: 'executed',
+                reason: 'ok',
+                executed: true,
+                verified: true,
+                executedActions: task.history.slice(),
+              })
+            }
           }
         }
-        this.update('done', cleanDone)
+        if (cfg.dryRun) {
+          const previewed = task.history.filter((step) => !visibleOnly.has(step.name)).map(describe)
+          const message = previewed.length
+            ? '预演完成（未执行真实输入）：' + previewed.join(' → ')
+            : cleanDone
+          this.update('done', message, { dryRun: true, executed: false, previewed })
+        } else {
+          this.update('done', cleanDone)
+        }
         parent.throwIfAborted()
         this.controller = this.task = null
         return
@@ -1510,7 +1553,7 @@ export class Session {
         task.previousBatch = signature
       }
       // Dequeue before dispatch so a partially delivered key or drag isn't replayed.
-      task.inputInFlight = isInput(a) ? a.name : null
+      task.inputInFlight = !cfg.dryRun && isInput(a) ? a.name : null
       if (task.live && task.inputInFlight) task.live.inputStarted = true
       task.pending.shift()
       let dispatchEpoch = task.voiceEpoch

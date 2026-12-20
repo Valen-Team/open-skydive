@@ -65,17 +65,18 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     throw Error('所选模型未配置，请检查设置')
   const native = vision && !provider.textOnly
   if (options.brain != null && !['single', 'dual'].includes(options.brain)) throw Error('未知的执行模式')
-  const dual = native && options.brain === 'dual'
-  const fastDecision = dual && fastDecider && modelSlot !== 'valen' && !options.guide
+  const dryRun = Boolean(options.dryRun)
+  const dual = native && !dryRun && options.brain === 'dual'
+  const fastDecision = dual && fastDecider && modelSlot !== 'valen' && !options.guide && !dryRun
   const desktop = options.desktop === true
   const region = desktop ? (options.region ?? null) : null
   const displayId = desktop ? (options.displayId ?? region?.displayId ?? null) : null
   if (desktop && displayId != null && region?.displayId != null && String(displayId) !== String(region.displayId)) {
     throw Error('所选工作区不属于当前显示器，请重新框选')
   }
-  const axEligible = supportsAxTree(runtime) && desktop && native && !dual && AX_VISION_SLOTS.has(modelSlot)
+  const axEligible = supportsAxTree(runtime) && desktop && native && !dual && !dryRun && AX_VISION_SLOTS.has(modelSlot)
   const axTree = axEligible && options.axTree === true
-  const canSmart = desktop && vision && !options.guide
+  const canSmart = desktop && vision && !options.guide && !dryRun
   const canTurbo = canSmart && !dual
   const explicitPolicy = options.askPolicy != null
   const legacyApproval = !explicitPolicy && (options.taskReview === true || options.fastClicks === true)
@@ -89,8 +90,9 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     desktop,
     displayId,
     region,
-    moveTakeover: desktop && options.moveTakeover === true,
+    moveTakeover: desktop && !dryRun && options.moveTakeover === true,
     guide: !!options.guide,
+    dryRun,
     quick: options.quick !== false,
     speed: ['slow', 'normal', 'fast'].includes(options.speed) ? options.speed : native ? 'fast' : 'normal',
     instructions: String(options.instructions ?? '')
@@ -99,19 +101,20 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     localOcr: desktop && (vision ? provider.textOnly : options.localOcr === true),
     axTree,
     askPolicy,
-    verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide),
-    reviseGoal: !!(vision && !options.guide && (provider.textOnly || fastDecision)),
-    fastClicks: legacyApproval && desktop && (!dual || fastDecision) && options.fastClicks === true,
-    taskReview: legacyApproval && desktop && vision && !options.guide && options.taskReview === true,
+    verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide && !dryRun),
+    reviseGoal: !!(vision && !options.guide && !dryRun && (provider.textOnly || fastDecision)),
+    fastClicks: !dryRun && legacyApproval && desktop && (!dual || fastDecision) && options.fastClicks === true,
+    taskReview: !dryRun && legacyApproval && desktop && vision && !options.guide && options.taskReview === true,
     autoOrdinary: canSmart && !dual && askPolicy === 'smart',
     turbo: canTurbo && askPolicy === 'turbo',
     // Legacy turbo opted into faster editing, not unattended delivery.
     turboAutoSend: canTurbo && options.askPolicy === 'turbo',
-    countdown: legacyApproval && !dual && options.countdown !== false,
+    countdown: !dryRun && legacyApproval && !dual && options.countdown !== false,
   }
-  settings.incremental = vision && !settings.verifyGoal && (options.incremental ?? native) === true
-  settings.continuous = native && options.continuous !== false && supportsFlow(settings)
+  settings.incremental = vision && !dryRun && !settings.verifyGoal && (options.incremental ?? native) === true
+  settings.continuous = native && !dryRun && options.continuous !== false && supportsFlow(settings)
   settings.prelocate =
+    !dryRun &&
     !axTree &&
     modelSlot === 'deepseek' &&
     settings.continuous &&

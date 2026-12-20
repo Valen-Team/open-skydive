@@ -609,6 +609,7 @@ const host = {
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
   async openAddress({ url, edge }, signal) {
+    if (session.config.dryRun) throw Error('预演模式下禁止打开外部链接或应用')
     signal.throwIfAborted()
     try {
       if (!edge || process.platform === 'win32') {
@@ -1094,10 +1095,20 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
   },
 })
 
+let overlayReady = false
+let pendingOverlayMarks = []
+
 function mark(a) {
   if (!a || typeof a !== 'object') return
   overlayCaptureGuard.noteMark(a)
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('mark', a)
+  if (!overlay || overlay.isDestroyed()) return
+  if (overlayReady) {
+    overlay.webContents.send('mark', a)
+  } else {
+    if (a.name === 'clear') pendingOverlayMarks = [a]
+    else if (a.name === 'clearPreview') pendingOverlayMarks = pendingOverlayMarks.filter((item) => !item.preview && item.name !== 'pointer')
+    else pendingOverlayMarks.push(a)
+  }
 }
 
 // Only opt-in OCR can use a speculative frame. Neither the partial text
@@ -1555,6 +1566,8 @@ function dispose({ keepSpeech = false } = {}) {
   control = null
   if (overlay && !overlay.isDestroyed()) overlay.destroy()
   overlay = null
+  overlayReady = false
+  pendingOverlayMarks = []
   overlayCaptureGuard.reset()
 }
 
@@ -1712,12 +1725,19 @@ function makePanel() {
   overlay.setIgnoreMouseEvents(true, { forward: true })
   overlay.setAlwaysOnTop(true, 'pop-up-menu')
   overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  overlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
-    if (overlay && !overlay.isDestroyed()) {
-      overlay.setBounds(control.area)
-      overlay.showInactive()
+  const currentOverlay = overlay
+  overlayReady = false
+  pendingOverlayMarks = []
+  currentOverlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
+    if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
+      currentOverlay.setBounds(control.area)
+      currentOverlay.showInactive()
+      overlayReady = true
+      const queued = pendingOverlayMarks
+      pendingOverlayMarks = []
+      for (const item of queued) currentOverlay.webContents.send('mark', item)
     }
-  })
+  }).catch(() => {})
 }
 
 function makeStudio() {
@@ -1764,7 +1784,7 @@ async function configure(options, notify = true) {
   try {
     if (settings.desktop) {
       checkDesktopStart()
-      if (process.platform === 'linux' && isWaylandSession()) {
+      if (process.platform === 'linux' && isWaylandSession() && !settings.dryRun) {
         pendingPortal = pending = new AbortController()
         portal = await openWaylandPortal(electron, targetDisplay, {
           signal: pending.signal,
@@ -1777,6 +1797,7 @@ async function configure(options, notify = true) {
         if (!sameDisplayMetrics(targetDisplay, portal.display)) throw Error('显示器已变化，请重新选择屏幕')
       }
       control = new Control(electron, win, {
+        dryRun: settings.dryRun,
         displayId: targetDisplay.id,
         region,
         timing,
@@ -2023,7 +2044,7 @@ function register() {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
+        ['configure', 'submit', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -2214,6 +2235,95 @@ function register() {
             session.submit(data)
           }
           break
+        case 'trialRunScroll': {
+          if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
+            throw Error('请先开启真实桌面控制后再实际执行')
+          }
+          const direction = data?.direction === 'up' ? 'up' : 'down'
+          const rawDist = Number(data?.distance ?? 200)
+          const dist = Number.isFinite(rawDist) ? Math.max(40, Math.min(600, Math.round(rawDist))) : 200
+          const dy = direction === 'up' ? -dist : dist
+          const target = control.verifyTargetInArea()
+          const activeControl = control
+          const canCapture =
+            process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('screen') === 'granted'
+          let beforeDigest = null
+          if (canCapture) {
+            try {
+              const beforeFrame = await snapshot(
+                electron,
+                activeControl,
+                win,
+                session.config.region,
+                AbortSignal.timeout(2500),
+                false,
+                { overlay: overlayCaptureGuard },
+              )
+              beforeDigest = digest(beforeFrame)
+            } catch {
+              beforeDigest = null
+            }
+          }
+          if (control !== activeControl || activeControl.closed) {
+            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
+          }
+          supersedeSpeech()
+          geminiLive?.interrupt('superseded')
+          const label = direction === 'up' ? '向上滚动一点' : '向下滚动一点'
+          await session.submitActions([{ name: 'scroll', dy, x: target.point.x, y: target.point.y }], label)
+          if (control !== activeControl || activeControl.closed) {
+            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
+          }
+          if (session.state.phase !== 'done') {
+            return {
+              ok: false,
+              executed: false,
+              dryRun: false,
+              reason: session.state.phase,
+              message: session.state.text || '操作未完成',
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 160))
+          if (control !== activeControl || activeControl.closed || session.state.phase !== 'done') {
+            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
+          }
+          activeControl.verifyTargetInArea()
+          let observedChange = null
+          if (beforeDigest != null) {
+            try {
+              const afterFrame = await snapshot(
+                electron,
+                activeControl,
+                win,
+                session.config.region,
+                AbortSignal.timeout(2500),
+                false,
+                { overlay: overlayCaptureGuard },
+              )
+              observedChange = digest(afterFrame) !== beforeDigest
+            } catch {
+              observedChange = null
+            }
+          }
+          if (observedChange === false) {
+            return {
+              ok: false,
+              executed: true,
+              dryRun: false,
+              observedChange: false,
+              reason: 'no_visible_change',
+              message: '未观察到目标窗口发生可见滚动，请确认所选窗口处于可滚动位置后重试',
+            }
+          }
+          return {
+            ok: true,
+            executed: true,
+            dryRun: false,
+            observedChange,
+            targetName: target.targetName,
+            dy,
+          }
+        }
         case 'erase':
           mark({ name: 'clear' })
           break
@@ -2482,6 +2592,7 @@ else app.whenReady().then(async () => {
           ? { width: session.config.region.width, height: session.config.region.height }
           : null,
         guide: Boolean(session.config.guide),
+        dryRun: Boolean(session.config.dryRun),
         localOcr: Boolean(session.config.localOcr),
         phase: session.state.phase,
         pid: process.pid,

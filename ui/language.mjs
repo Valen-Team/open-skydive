@@ -1,5 +1,8 @@
 const requested =
-  new URLSearchParams(location.search).get('lang') || localStorage.getItem('language') || navigator.language
+  (typeof location !== 'undefined' ? new URLSearchParams(location.search).get('lang') : '') ||
+  (typeof localStorage !== 'undefined' ? localStorage.getItem('language') : '') ||
+  globalThis.navigator?.language ||
+  'en'
 export const en = !requested.toLowerCase().startsWith('zh')
 
 const translations = {
@@ -16,6 +19,56 @@ const translations = {
   欢迎使用: 'Welcome to',
   '说一句话，或输入一条指令，让电脑跟上你的想法。': 'Speak or type a command to guide your desktop.',
   一键体验: 'Try the demo',
+  '无需账号，试用真实桌面': 'Try on your real desktop — no account',
+  '60 秒内先在真实屏幕预演，再执行一次可逆滚动。无需密钥或联网。':
+    'Preview on your real desktop and run one reversible scroll in 60 seconds. No key or internet needed.',
+  '免 Key 真实桌面试用': 'Real desktop trial — no key',
+  预演准备: 'Ready to preview',
+  '无需账号、密钥或联网。先在真实屏幕覆盖层预演，再执行一次可逆滚动。':
+    'No account, API key, or internet required. Preview on your real screen overlay first, then run one reversible scroll.',
+  '请准备一个可滚动的普通窗口（如网页、文档或笔记）放在当前共享区域内。':
+    'Keep a normal scrollable window (such as a web page, document, or notes) inside this shared area.',
+  '第 1 步 · 透明覆盖层预演（零系统输入）': 'Step 1 · Transparent overlay dry-run (zero OS input)',
+  '预演只在真实屏幕覆盖层显示蓝色瞄准光标、轨迹箭头与拟执行摘要，不会触发真实鼠标、键盘、剪贴板、外部链接或任何网络请求，无需辅助功能权限。':
+    'Dry-run only renders a blue virtual pointer, arrow, and summary on the transparent overlay. Zero mouse, keyboard, clipboard, external link, or network activity, and no Accessibility permission required.',
+  '先预演：向下滚动一点': 'Preview first: scroll down a little',
+  试用快捷指令: 'Trial quick commands',
+  向下滚动一点: 'Scroll down a little',
+  向上滚动一点: 'Scroll up a little',
+  在屏幕标注提示: 'Mark a note on screen',
+  输入本地指令: 'Type a local command',
+  '输入本地指令（如：向下滚动一点 / scroll down a little）':
+    'Type a local command (e.g. scroll down a little)',
+  运行: 'Run',
+  停止: 'Stop',
+  '第 2 步 · 实际执行一次可逆滚动': 'Step 2 · Run one reversible scroll for real',
+  '确认预演位置后点击实际执行。系统仅在此时按需检查控制权限并复核目标窗口位置。':
+    'Click Run for real after checking the preview. System permissions and target window bounds are checked only when you execute.',
+  实际执行: 'Run for real',
+  '向上滚动（恢复原位）': 'Scroll back up (undo)',
+  重新选择区域: 'Reselect area',
+  需要系统桌面控制权限: 'Desktop control permission required',
+  打开辅助功能设置: 'Open Accessibility settings',
+  打开屏幕录制设置: 'Open Screen Recording settings',
+  重新检测并重试: 'Recheck & retry',
+  继续预演模式: 'Continue in dry-run mode',
+  回到离线练习画布: 'Open offline practice canvas',
+  '当前为离线免 Key 本地指令模式': 'Offline keyless local command mode',
+  连接视觉模型: 'Connect a vision model',
+  结束试用: 'End trial',
+  欢迎引导: 'Welcome guide',
+  重新打开欢迎引导: 'Reopen welcome guide',
+  '预演模式下禁止真实系统输入': 'Real OS input is blocked in dry-run mode.',
+  '预演模式下禁止打开外部链接或应用': 'Opening external links or apps is blocked in dry-run mode.',
+  '请先开启真实桌面控制后再实际执行': 'Enable real desktop control before running for real.',
+  '请先点击共享区域内一个可滚动的普通窗口，然后再实际执行':
+    'Click a normal scrollable window inside the shared area before running for real.',
+  '目标窗口被控制条遮挡，请移动窗口或重新框选区域':
+    'The target window is covered by the floating bar. Move the window or reselect the area.',
+  '目标窗口被其他窗口遮挡，请先将目标窗口置于最前或重新框选区域':
+    'The target window is covered by another window. Bring it to the front or reselect the area.',
+  '未观察到目标窗口发生可见滚动，请确认所选窗口处于可滚动位置后重试':
+    'No visible scroll was observed in the target window. Make sure the window can scroll and try again.',
   '试着换配色、改标题、圈出收藏。无需密钥或桌面权限。': 'Change colors, edit a title and circle a button. No API key or desktop permissions needed.',
   '下载离线语音包，测试麦克风': 'Download offline speech and test your mic',
   连接真实桌面: 'Connect your desktop',
@@ -763,6 +816,12 @@ export function t(text) {
   const stepCap = /^已达到 (\d+) 步上限，请重新下令$/.exec(text)
   if (stepCap)
     return 'Reached the ' + stepCap[1] + '-step limit. Start a new command to continue.'
+  const dryDone = /^预演完成（未执行真实输入）：(.+)$/.exec(text)
+  if (dryDone)
+    return 'Dry-run complete (zero OS input): ' + dryDone[1].split(' → ').map(t).join(' → ')
+  const dryAction = /^预演：(.+)$/.exec(text)
+  if (dryAction)
+    return 'Dry-run: ' + t(dryAction[1])
   const verbs = {
     点击: 'Click',
     双击: 'Double-click',
