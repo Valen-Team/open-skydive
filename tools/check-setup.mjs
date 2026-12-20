@@ -543,21 +543,15 @@ try {
   assert.match(await $('launchKeyHint').innerText(), /integrate\.api\.nvidia\.com/)
   await $('launchCustom').click()
   assert.equal(await $('launchKey').inputValue(), '')
-  // Test fallback trial hook & standalone fallback to #welcome
+  // The fallback opens the built-in trial and can return to connection setup.
   await $('launchLocal').click()
   assert(await $('launchLocalPanel').isVisible())
   assert(await $('launchFallbackTrial').isVisible())
   assert(await $('launchReselectIntent').isVisible())
-  await p.evaluate(() => {
-    window.__trialInvoked = 0
-    window.openKeylessTrial = () => { window.__trialInvoked++ }
-  })
   await $('launchFallbackTrial').click()
-  assert.equal(await p.evaluate(() => window.__trialInvoked), 1)
-  await p.evaluate(() => { delete window.openKeylessTrial })
-  await $('launchFallbackTrial').click()
-  await $('welcome').waitFor()
-  await $('welcomeDesktop').click()
+  await $('launchTrial').waitFor()
+  await $('trialConnectModel').click()
+  await $('launchDesktop').waitFor()
   await $('launchCustom').click()
   await $('launchCustomMore').click()
   assert.equal(await $('provider').inputValue(), 'proxy')

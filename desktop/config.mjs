@@ -140,6 +140,7 @@ export function loadConfig(file, env = process.env) {
     jevModel: opts.JEV_MODEL?.trim() || 'jev-latest',
     typesafeKey: opts.TYPESAFE_API_KEY?.trim() || opts.JEV_API_KEY?.trim() || '',
     voicePath: opts.SKYDIVE_ASR_DIR,
+    customVoiceSource: Boolean(opts.SKYDIVE_VOICE_URL || opts.SKYDIVE_GITHUB_MIRRORS),
   }
 }
 

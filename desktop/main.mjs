@@ -32,6 +32,7 @@ import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control, applyControlCapabilitiesToSettings } from './control.mjs'
+import { runTrialScroll } from './trial-scroll.mjs'
 import { hasVerifiedWaylandEmergencyStop, isWaylandPortalDisabled, isWaylandSession, openWaylandPortal } from './wayland.mjs'
 import {
   createOverlayCaptureGuard,
@@ -75,7 +76,8 @@ let config = base,
   setup,
   codexBootstrap,
   updater,
-  installing = false
+  installing,
+  voiceProgress = ''
 
 function syncDeciders(next = config) {
   config = next
@@ -611,6 +613,7 @@ const host = {
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
   async openAddress({ url, edge }, signal) {
+    if (session.config.dryRun) throw Error('预演模式下禁止打开外部链接或应用')
     signal.throwIfAborted()
     try {
       if (!edge || process.platform === 'win32') {
@@ -1096,10 +1099,20 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
   },
 })
 
+let overlayReady = false
+let pendingOverlayMarks = []
+
 function mark(a) {
   if (!a || typeof a !== 'object') return
   overlayCaptureGuard.noteMark(a)
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('mark', a)
+  if (!overlay || overlay.isDestroyed()) return
+  if (overlayReady) {
+    overlay.webContents.send('mark', a)
+  } else {
+    if (a.name === 'clear') pendingOverlayMarks = [a]
+    else if (a.name === 'clearPreview') pendingOverlayMarks = pendingOverlayMarks.filter((item) => !item.preview && item.name !== 'pointer')
+    else pendingOverlayMarks.push(a)
+  }
 }
 
 // Only opt-in OCR can use a speculative frame. Neither the partial text
@@ -1557,6 +1570,8 @@ function dispose({ keepSpeech = false } = {}) {
   control = null
   if (overlay && !overlay.isDestroyed()) overlay.destroy()
   overlay = null
+  overlayReady = false
+  pendingOverlayMarks = []
   overlayCaptureGuard.reset()
 }
 
@@ -1714,12 +1729,19 @@ function makePanel() {
   overlay.setIgnoreMouseEvents(true, { forward: true })
   overlay.setAlwaysOnTop(true, 'pop-up-menu')
   overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  overlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
-    if (overlay && !overlay.isDestroyed()) {
-      overlay.setBounds(control.area)
-      overlay.showInactive()
+  const currentOverlay = overlay
+  overlayReady = false
+  pendingOverlayMarks = []
+  currentOverlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
+    if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
+      currentOverlay.setBounds(control.area)
+      currentOverlay.showInactive()
+      overlayReady = true
+      const queued = pendingOverlayMarks
+      pendingOverlayMarks = []
+      for (const item of queued) currentOverlay.webContents.send('mark', item)
     }
-  })
+  }).catch(() => {})
 }
 
 function makeStudio() {
@@ -1766,7 +1788,7 @@ async function configure(options, notify = true) {
   try {
     if (settings.desktop) {
       checkDesktopStart()
-      if (process.platform === 'linux' && isWaylandSession()) {
+      if (process.platform === 'linux' && isWaylandSession() && !settings.dryRun) {
         pendingPortal = pending = new AbortController()
         portal = await openWaylandPortal(electron, targetDisplay, {
           signal: pending.signal,
@@ -1779,6 +1801,7 @@ async function configure(options, notify = true) {
         if (!sameDisplayMetrics(targetDisplay, portal.display)) throw Error('显示器已变化，请重新选择屏幕')
       }
       control = new Control(electron, win, {
+        dryRun: settings.dryRun,
         displayId: targetDisplay.id,
         region,
         timing,
@@ -1939,6 +1962,36 @@ function permissionHandlers() {
   })
 }
 
+async function downloadSpeechPack(useMirrors) {
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+  if (useMirrors && !base.customVoiceSource) env.SKYDIVE_GITHUB_MIRRORS = 'auto'
+  const download = promisify(execFile)(process.execPath, [join(root, 'tools', 'voice-install.mjs')], {
+    env,
+    windowsHide: true,
+    timeout: 900000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  createInterface({ input: download.child.stdout }).on('line', (line) => {
+    const match = /^已下载 (\d+\.\d MB(?: \d+%)?)$/.exec(line)
+    if (match) {
+      voiceProgress = match[1]
+      send('voiceProgress', voiceProgress)
+    }
+  })
+  try {
+    await download
+  } catch (error) {
+    // voice-install exits with 2 when the source fails. Local I/O errors can't be fixed by mirrors.
+    if (error.code === 2 || error.killed) {
+      return { voice: false, offerMirrors: !base.customVoiceSource && !useMirrors }
+    }
+    throw Error('语音包安装失败，请检查磁盘空间和写入权限')
+  }
+  if (!modelFiles()) throw Error('请检查语音包路径')
+  warmSpeech()
+  return { voice: true }
+}
+
 function capabilities() {
   const axSupported = supportsAxTree()
   return {
@@ -1947,6 +2000,7 @@ function capabilities() {
     updater: updater ? updater.status() : null,
     mcpBridge: bridge ? bridge.status() : null,
     canInstallVoice: !config.voicePath,
+    voiceDownload: installing ? voiceProgress : null,
     mode: session.config.mode,
     settings: session.config,
     ...modelMenu(config),
@@ -2025,7 +2079,7 @@ function register() {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
+        ['configure', 'submit', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -2189,30 +2243,16 @@ function register() {
           await configure({ ...defaults }, false)
           return capabilities()
         case 'installVoice':
-          if (selecting || installing || config.voicePath) throw Error('请检查语音包路径')
-          if (!modelFiles()) {
-            installing = true
-            try {
-              const download = promisify(execFile)(process.execPath, [join(root, 'tools', 'voice-install.mjs')], {
-                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-                windowsHide: true,
-                timeout: 900000,
-                maxBuffer: 4 * 1024 * 1024,
-              })
-              createInterface({ input: download.child.stdout }).on('line', (line) => {
-                const match = /^已下载 (\d+\.\d MB(?: \d+%)?)$/.exec(line)
-                if (match) send('voiceProgress', match[1])
-              })
-              await download
-              if (!modelFiles()) throw Error()
-            } catch {
-              throw Error('下载失败，请检查网络或镜像后重试')
-            } finally {
-              installing = false
-            }
-          }
-          warmSpeech()
-          return capabilities()
+          if (installing) return await installing
+          // A reloaded window may rejoin a download, but must never start one.
+          if (modelFiles(config.voicePath)) return { voice: true }
+          if (data === 'watch') return { voice: false }
+          if (selecting || config.voicePath) throw Error('请检查语音包路径')
+          installing = downloadSpeechPack(data === 'mirrors').finally(() => {
+            installing = null
+            voiceProgress = ''
+          })
+          return await installing
         case 'displays':
           return listDisplays(screen)
         case 'selectRegion':
@@ -2245,6 +2285,22 @@ function register() {
             session.submit(data)
           }
           break
+        case 'trialRunScroll': {
+          if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
+            throw Error('请先开启真实桌面控制后再实际执行')
+          }
+          supersedeSpeech()
+          geminiLive?.interrupt('superseded')
+          const activeControl = control
+          const capture = async (signal) => {
+            if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') return null
+            const frame = await snapshot(electron, activeControl, win, session.config.region, signal, false, {
+              overlay: overlayCaptureGuard,
+            })
+            return digest(frame)
+          }
+          return await runTrialScroll(session, activeControl, data, capture)
+        }
         case 'erase':
           mark({ name: 'clear' })
           break
@@ -2516,6 +2572,7 @@ else app.whenReady().then(async () => {
           ? { width: session.config.region.width, height: session.config.region.height }
           : null,
         guide: Boolean(session.config.guide),
+        dryRun: Boolean(session.config.dryRun),
         localOcr: Boolean(session.config.localOcr),
         phase: session.state.phase,
         pid: process.pid,

@@ -21,6 +21,7 @@ import {
   formatCodexProgress,
   hasValidCustomBaseUrl as isValidCustomBaseUrl,
   LAUNCH_MODELS,
+  openKeylessTrial,
   preferredAskPolicy,
   preferredBrain,
   preferredMoveTakeover,
@@ -93,6 +94,8 @@ let acting,
   desktopFromLaunch = false,
   probeVersion = 0,
   voiceState = 'idle',
+  voiceProgress = '',
+  voiceError = '',
   speechWarmup = true,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
@@ -280,6 +283,14 @@ function render(state) {
   } else if (compactVoice) clearVoiceHints()
   showReport(state.report)
   const review = phase === 'review'
+  // The launch pane hides the dock. Keep the same review details, IDs and
+  // approval handlers in view while a trial command awaits a decision.
+  const feedback = $('feedback')
+  if (review && launch?.isTrialActive()) {
+    $('trialStatus').before(feedback)
+  } else if (feedback.parentElement === $('launchTrial')) {
+    $('panel').before(feedback)
+  }
   if (review || phase === 'error') clearVoiceHints()
   $('feedback').dataset.phase = phase
   $('feedback').hidden = compactVoice || !state.text
@@ -339,10 +350,12 @@ function render(state) {
     }
   }
   reviewId = state.id
+  if (review && launch?.isTrialActive()) feedback.scrollIntoView({ block: 'nearest' })
   if (!state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
     hideTimer = setTimeout(() => {
       if (!$('activity').open) $('feedback').hidden = true
     }, 5000)
+  launch?.onTrialState?.(state)
   refresh()
 }
 
@@ -507,6 +520,7 @@ function configure(settings) {
     '  ·  ' +
     $('model').textContent +
     (cfg.axTree ? '  ·  AX' : '') +
+    (cfg.dryRun ? (en ? '  ·  Dry-run' : '  ·  预演') : '') +
     (cfg.guide ? (en ? '  ·  Guide only' : '  ·  仅标注') : '')
   $('scope').title = $('scope').textContent
   $('prompt').value = ''
@@ -515,7 +529,9 @@ function configure(settings) {
   render({ phase: 'idle' })
   refreshLive()
   if (cfg.desktop && cfg.axTree) reserveAxDock()
-  if (cfg.desktop || leaving) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
+  launch?.onTrialConfigured?.(cfg)
+  const inTrial = Boolean(launch?.isTrialActive?.())
+  if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
   if ($('launch').hidden) field.focus({ preventScroll: true })
 }
 
@@ -774,6 +790,7 @@ function showSettings(desktop = cfg.desktop) {
   $('localOcr').checked = !!cfg.localOcr
   $('quick').checked = cfg.quick !== false
   $('modelHelp').hidden = !native || cfg.desktop
+  if ($('reopenLaunchBox')) $('reopenLaunchBox').hidden = !native
   $('settings').scrollTop = 0
   const sameDesktop = desktop === cfg.desktop
   const currentPolicy =
@@ -1030,10 +1047,13 @@ function event(op, data) {
     case 'trayStatus':
       caps.tray = data
       refreshTray()
-      launch?.refresh(caps, voiceState)
+      launch?.refresh(caps)
       break
     case 'voiceProgress':
-      if (voiceState === 'loading') $('launchVoiceState').textContent = $('voiceNote').textContent = t('已下载') + ' ' + data
+      if (voiceState === 'loading') {
+        voiceProgress = data
+        showVoiceProgress()
+      }
       break
     case 'codexProgress':
       launch?.codexProgress(data)
@@ -1145,7 +1165,7 @@ function event(op, data) {
       caps.displays = Array.isArray(data) ? data : []
       refreshLive()
       if (settingsOpen) notice()
-      launch?.refresh(caps, voiceState)
+      launch?.refresh(caps)
       break
   }
 }
@@ -1201,13 +1221,13 @@ if (native) {
   hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
   $('help').textContent = hints.join('   ·   ')
   new ResizeObserver(() => {
-    if (cfg.desktop) {
+    if (cfg.desktop && $('launch').hidden) {
       const h = axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
       call('layout', h)
     }
   }).observe($('dock'))
   new ResizeObserver(() => {
-    if (document.body.classList.contains('standby'))
+    if (document.body.classList.contains('standby') || document.body.classList.contains('trial-floating'))
       call('layout', document.querySelector('.launchPane').offsetHeight + document.querySelector('header').offsetHeight + 2)
   }).observe(document.querySelector('.launchContent'))
 } else {
@@ -1219,6 +1239,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && pttController.isActive()) {
     e.preventDefault()
     void pttController.cancel('escape')
+    return
+  }
+  if (
+    e.key === 'Escape' &&
+    !settingsOpen &&
+    !$('launch').hidden &&
+    launch?.isTrialActive?.() &&
+    cfg.desktop
+  ) {
+    e.preventDefault()
+    void launch.stopTrial()
     return
   }
   if (
@@ -1323,6 +1354,12 @@ function refreshSpeechPrefs() {
   }
 }
 
+function showVoiceProgress() {
+  $('launchVoiceState').textContent = $('voiceNote').textContent = voiceProgress
+    ? t('已下载') + ' ' + voiceProgress
+    : t('正在后台下载语音包…')
+}
+
 function refreshVoice() {
   launch?.refresh(caps, voiceState)
   const busy = voiceState === 'loading'
@@ -1333,13 +1370,13 @@ function refreshVoice() {
     : t('离线语音')
   $('downloadVoice').hidden = caps.voice || !caps.canInstallVoice
   $('downloadVoice').disabled = busy
-  $('downloadVoice').textContent = t(voiceState === 'failed' ? '重新下载' : '下载语音包')
+  $('downloadVoice').textContent = t(busy ? '正在下载…' : voiceState === 'failed' ? '重新下载' : '下载语音包')
   const note = $('voiceNote')
   note.dataset.error = voiceState === 'failed' ? 'yes' : 'no'
   note.hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   if (caps.voice) note.textContent = t('关闭设置，点击麦克风开始说话。再次点击波形可停止收音。')
-  else if (busy) note.textContent = t('正在下载并校验语音包…')
-  else if (voiceState === 'failed') note.textContent = t('下载失败，请检查网络或镜像后重试')
+  else if (busy) showVoiceProgress()
+  else if (voiceState === 'failed') $('launchVoiceState').textContent = note.textContent = t(voiceError || '下载失败，请检查网络或镜像后重试')
   else if (!caps.canInstallVoice) note.textContent = t('请检查语音包路径')
   else
     note.textContent = en
@@ -1616,6 +1653,8 @@ if (native) {
   launch = createLaunch({
     call,
     micDevice: () => micDeviceId,
+    getCfg: () => cfg,
+    closeSettings,
     connected(next) {
       caps = next
       refreshModels()
@@ -1623,6 +1662,10 @@ if (native) {
     settings(slot, brain, provider) {
       if (settingsOpen) return closeSettings()
       showSettings(true)
+      if (!$('launchAudio').hidden && (voiceState === 'loading' || voiceState === 'failed')) {
+        openSpeechSetup()
+        return
+      }
       $('brain').value = brain
       if (slot) {
         $('mode').value = slot === 'primary' ? 'vision' : slot
@@ -1654,10 +1697,23 @@ if (native) {
   $('home').onclick = async () => {
     if (settingsOpen) closeSettings()
     if (native && ttsState.speaking) call('stopTts').catch(() => {})
-    if (cfg.mode !== 'local' || cfg.guide) await call('configure', { ...defaults })
+    if (cfg.mode !== 'local' || cfg.guide || cfg.dryRun) await call('configure', { ...defaults })
     launch.show(true)
   }
+  if ($('reopenLaunch')) {
+    $('reopenLaunch').onclick = async () => {
+      closeSettings()
+      if (native && ttsState.speaking) call('stopTts').catch(() => {})
+      if (launch?.isTrialActive?.()) {
+        await launch.endTrial({ exitDesktop: true, notify: false })
+      } else if (cfg.desktop || cfg.mode !== 'local' || cfg.guide || cfg.dryRun) {
+        await call('configure', { ...defaults }).catch(report)
+      }
+      launch.show(true, 'welcome')
+    }
+  }
 }
+export { openKeylessTrial }
 refreshModels()
 if (native) {
   launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')
@@ -2450,7 +2506,7 @@ if (native) {
     saveVoiceTriggerMode(voiceTriggerMode)
     notice()
     refresh()
-    launch?.refresh(caps, voiceState)
+    launch?.refresh(caps)
   }
   const updateTrayPref = (patch) => {
     call('setTrayPreferences', patch)
@@ -2458,7 +2514,7 @@ if (native) {
         if (next) {
           caps.tray = next
           refreshTray()
-          launch?.refresh(caps, voiceState)
+          launch?.refresh(caps)
         }
       })
       .catch(report)
@@ -2511,22 +2567,30 @@ if (native) {
   }
   navigator.mediaDevices?.addEventListener?.('devicechange', refreshMicDevices)
   refreshMicDevices()
-  $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
+  async function installVoice(mode) {
+    if (voiceState === 'loading') return
+    voiceProgress = mode === 'watch' ? caps.voiceDownload : ''
+    voiceError = ''
+    $('launchMirrorOption').hidden = $('mirrorOption').hidden = true
     voiceState = 'loading'
     refreshVoice()
-    $('voiceNote').scrollIntoView({ block: 'nearest' })
+    if (settingsOpen) $('voiceNote').scrollIntoView({ block: 'nearest' })
     try {
-      const info = await call('installVoice')
+      const info = await call('installVoice', mode)
       caps.voice = info.voice
       voiceState = info.voice ? 'ready' : 'failed'
-    } catch {
+      $('launchMirrorOption').hidden = $('mirrorOption').hidden = !info.offerMirrors
+    } catch (error) {
+      voiceError = error.message
       voiceState = 'failed'
     } finally {
       refreshVoice()
       refresh()
-      if (settingsOpen && !$('voiceNote').hidden) $('voiceNote').scrollIntoView({ block: 'nearest' })
     }
   }
+  $('launchVoice').onclick = $('downloadVoice').onclick = () => installVoice()
+  $('launchMirrorRetry').onclick = $('mirrorRetry').onclick = () => installVoice('mirrors')
+  if (caps.voiceDownload != null) void installVoice('watch')
 }
 setupLab(
   () => {
