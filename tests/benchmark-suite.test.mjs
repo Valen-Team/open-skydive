@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Control } from '../desktop/control.mjs'
@@ -59,14 +59,9 @@ test('runBenchmarkSuite produces complete 30-task schema with strict provenance 
   assert.equal(report.summary.bySource.simulated_protocol.total, 20)
   const tasks = report.categories.flatMap((c) => c.tasks)
   assert.equal(new Set(tasks.map((t) => t.id)).size, 30)
-  // Use the checkout's actual modules. Only workflow tasks may be missing
-  // in an integration tree that predates saved workflow replay.
-  const expectedMissing = existsSync(new URL('../src/workflows.mjs', import.meta.url)) ? [] : [
-    'm4_workflow_save_and_sanitize', 'm5_workflow_param_substitution', 'm6_workflow_turbo_send_confirmation',
-  ]
   assert.deepEqual(tasks.filter((t) => t.status === 'failed').map((t) => [t.id, t.error]), [])
-  assert.deepEqual(tasks.filter((t) => t.status === 'unsupported').map((t) => t.id), expectedMissing)
-  assert.equal(report.summary.passed, 30 - expectedMissing.length)
+  assert.deepEqual(tasks.filter((t) => t.status === 'unsupported').map((t) => t.id), [])
+  assert.equal(report.summary.passed, 30)
   assert.equal(report.summary.untested, 0)
 
   const m = report.metrics

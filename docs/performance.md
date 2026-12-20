@@ -18,30 +18,28 @@ With no flags, the script prints Markdown. Add `--skip-speech` to both commands 
 
 ### Same-machine macOS measurements
 
-Both runs used macOS 26.7.3 (25G342), Apple M2 (`arm64`), 16 GiB RAM, Node v24.2.0 and the 134 MB local Zipformer pack. The project pins Electron 45.7.0. The comparison uses the **v0.6.2 release tag** (`359eb29`) and the **source tree after #164** (`6a47902`). The later development commit `1018685` already includes the NVIDIA NIM preset.
+Both runs used macOS 26.7.3 (25G342), Apple M2 (`arm64`), 16 GiB RAM, Node v24.2.0 and the 134 MB local Zipformer pack. The project pins Electron 45.7.0. The comparison uses the **v0.6.2 release tag** (`359eb29`) and the **source tree after [#165](https://github.com/Valen-Team/open-skydive/pull/165)** (`9e99be9`). The later development commit `1018685` already includes the NVIDIA NIM preset.
 
-| Category | Tasks | v0.6.2 passed | After #164 passed | Evidence |
+| Category | Tasks | v0.6.2 passed | After #165 passed | Evidence |
 | --- | ---: | ---: | ---: | --- |
 | Local short voice commands | 5 | 5 | 5 | 4 controlled fixtures, 1 simulated protocol |
 | Control numbers and duplicate names | 5 | 0 | 5 | 5 simulated protocols |
 | Single-step visual or control grounding | 5 | 3 | 5 | 1 controlled fixture, 4 simulated protocols |
 | Pauses, self-repair and cancellation | 5 | 5 | 5 | 3 controlled fixtures, 2 simulated protocols |
-| Multi-step tasks and workflow replay | 6 | 3 | 3 | 6 simulated protocols |
+| Multi-step tasks and workflow replay | 6 | 3 | 6 | 6 simulated protocols |
 | Guided walkthroughs and background search | 4 | 0 | 4 | 2 controlled fixtures, 2 simulated protocols |
-| **Total** | **30** | **16** | **27** | **0 failures in either run. 14 and 3 unsupported respectively.** |
+| **Total** | **30** | **16** | **30** | **0 failures in either run. Only v0.6.2 had unsupported tasks (14).** |
 
-The `controlled_fixture` results were 8/10 and 10/10. The `simulated_protocol` results were 8/20 and 17/20. The three cases still unsupported at `6a47902` require [saved workflows](https://github.com/Valen-Team/open-skydive/pull/165). Neither run counts any `real_device` or `external_service` tasks. These totals measure automated coverage. Real desktop success rates remain unmeasured.
+The `controlled_fixture` results were 8/10 and 10/10. The `simulated_protocol` results were 8/20 and 20/20. The source run includes all three saved workflow cases covering sanitization, parameter substitution and confirmation before sending under Turbo. Neither run counts any `real_device` or `external_service` tasks. These totals measure automated coverage. Real desktop success rates remain unmeasured.
 
-A separate run against the [#165 source snapshot](https://github.com/Valen-Team/open-skydive/commit/46ae30fda135fbdb0348d1651de43e866c42333c) with `--skip-speech` passed **30/30** (10 controlled fixtures and 20 simulated protocols), including all three workflow cases. It recorded zero duplicate inputs and zero post-cancel actions. The timing table below covers only the release tag and `6a47902`.
-
-| Timing (ms) | Source | Samples per build | v0.6.2 P50 / P95 | After #164 P50 / P95 |
+| Timing (ms) | Source | Samples per build | v0.6.2 P50 / P95 | After #165 P50 / P95 |
 | --- | --- | ---: | ---: | ---: |
-| First local command plan | `controlled_fixture` | 1 | 0.77 / 0.77 | 1.40 / 1.40 |
-| Speech cold start (ONNX load) | `real_device` | 1 | 1499.83 / 1499.83 | 1442.34 / 1442.34 |
-| Speech warm start (stream reset) | `real_device` | 9 | 0.40 / 0.45 | 0.41 / 0.42 |
-| End of synthetic audio to first correct local proposal | `controlled_fixture` | 3 | 110.18 / 128.78 | 109.75 / 119.94 |
-| Pointer borrow and return | `simulated_protocol` | 15 | 17.19 / 17.44 | 17.19 / 17.49 |
-| Esc or stop from the review state | `simulated_protocol` | 15 | 0.11 / 0.29 | 0.16 / 0.39 |
+| First local command plan | `controlled_fixture` | 1 | 0.77 / 0.77 | 1.87 / 1.87 |
+| Speech cold start (ONNX load) | `real_device` | 1 | 1499.83 / 1499.83 | 1730.67 / 1730.67 |
+| Speech warm start (stream reset) | `real_device` | 9 | 0.40 / 0.45 | 0.37 / 0.63 |
+| End of synthetic audio to first correct local proposal | `controlled_fixture` | 3 | 110.18 / 128.78 | 115.49 / 125.17 |
+| Pointer borrow and return | `simulated_protocol` | 15 | 17.19 / 17.44 | 17.17 / 17.60 |
+| Esc or stop from the review state | `simulated_protocol` | 15 | 0.11 / 0.29 | 0.18 / 0.31 |
 
 Each run averaged **0.5 confirmations** across two simulated sequences, with **0 duplicate inputs** and **0 post-cancel actions**. The speech fixture feeds macOS `say` audio for “向下滚动”, “scroll down” and “向上滚动” into the local recognizer. The first plan is timed before speech trials, excluding OS dialogs and reading time. A single sample gives no estimate of timing variability. The comparator suppresses latency deltas when OS, CPU, architecture or RAM metadata is missing or differs, when evidence sources differ, or when the older cold-start timer measured stream setup.
 
