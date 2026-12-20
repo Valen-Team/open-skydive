@@ -32,10 +32,14 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
   }
 
   const rows = [
-    ['accessibility', $('macAccessibility'), $('macRepairControl'), $('macControlHint')],
-    ['screen', $('macScreen'), $('macRepairScreen'), $('macScreenHint')],
+    ['accessibility', $('macAccessibility'), $('macRepairControl')],
+    ['screen', $('macScreen'), $('macRepairScreen')],
   ]
-  const repairText = pick('Already on? Request again', '已开启仍无效？重新授权', '¿Ya activado? Volver a solicitar')
+  const repairText = pick(
+    'Replaced the app or already on? Reset & request again',
+    '覆盖更新后已开启仍无效？清除旧记录并重新授权',
+    '¿Actualizaste la app o ya está activado? Restablecer y solicitar',
+  )
   const openSettings = pick('Open Settings', '打开设置', 'Abrir ajustes')
   async function check() {
     const id = ++checking
@@ -53,13 +57,12 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
       return
     }
     if (page !== 'access') return
-    for (const [kind, button, repair, hint] of rows) {
+    for (const [kind, button, repair] of rows) {
       const allowed = access[kind]
       button.textContent = allowed ? pick('✓ Allowed', '✓ 已允许', '✓ Permitido')
         : tried.has(kind) ? openSettings : pick('Allow', '允许', 'Permitir')
       button.disabled = allowed
       repair.hidden = allowed || !access.canReauthorize || !tried.has(kind)
-      hint.hidden = !repair.hidden
     }
     next.disabled = !access.accessibility || !access.screen
     notice(next.disabled && rows.some(([kind]) => !access[kind] && tried.has(kind))

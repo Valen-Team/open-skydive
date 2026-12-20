@@ -36,7 +36,7 @@ const apiProviderButtons = {
 
 export const LAUNCH_MODELS = {
   openai: DEFAULT_OPENAI_MODEL,
-  gemini: 'gemini-4-neon',
+  gemini: 'gemini-helium',
   anthropic: 'claude-sonnet-4-5',
   openrouter: 'anthropic/claude-sonnet-4.5',
   nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
@@ -613,7 +613,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   $('welcomeVoice').onclick = () => step('voice')
   $('welcomeDesktop').onclick = $('voiceDesktop').onclick = () => show(true, 'desktop')
 
-  const presets = { openai: OPENAI_MODELS, gemini: [LAUNCH_MODELS.gemini, 'gemini-4-carbon'] }
+  const presets = { openai: OPENAI_MODELS, gemini: [LAUNCH_MODELS.gemini, 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon'] }
   function selectedModel() {
     return (presets[provider] && $('launchModelId').value.trim()) || LAUNCH_MODELS[provider]
   }
@@ -626,6 +626,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       input.dataset.provider = provider
     }
     if (!active || !choices) return
+    $('launchModelLabel').textContent = pick('Model', '模型', 'Modelo')
     input.disabled = busy
     input.placeholder = LAUNCH_MODELS[provider]
     const group = $('launchPresets')

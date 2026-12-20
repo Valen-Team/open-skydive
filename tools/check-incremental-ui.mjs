@@ -697,6 +697,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert(await $('macNext').isDisabled())
   await screenshot('mac-repair')
   assert(await $('macNext').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight))
+  assert(await $('macScreen').evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
+  assert(await $('macAccessibility').evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
   await $('macMore').click()
   await $('macTools').waitFor()
   await $('launchBack').click()

@@ -102,6 +102,7 @@ test('OpenAI tests image and JSON support with a built-in fixture on the officia
     assert.doesNotMatch(init.body, /private|secret|another-model/)
     const body = JSON.parse(init.body)
     assert.equal(body.model, input.model)
+    assert.deepEqual(body.reasoning, { effort: 'low' })
     assert.equal(body.store, false)
     assert.equal(body.text.format.type, 'json_object')
     assert.equal(body.input[0].content[0].type, 'input_text')
@@ -238,8 +239,15 @@ test('Gemini probes the official generateContent endpoint with x-goog-api-key an
     /model ID/,
   )
   assert.equal(sent, false)
-  // Non-2.5-flash Gemini models must not send thinkingConfig (avoids 400 on gemini-2.5-pro / gemini-2.0-flash).
-  for (const model of ['gemini-2.5-pro', 'gemini-2.0-flash']) {
+  // Gemini probe applies minimal/low thinkingLevel only on supported Gemini 4 / Helium models and omits it on legacy models.
+  for (const [model, expectedThinking] of [
+    ['gemini-helium', { thinkingLevel: 'MINIMAL' }],
+    ['gemini-4-hydrogen', { thinkingLevel: 'LOW' }],
+    ['gemini-4-neon', { thinkingLevel: 'LOW' }],
+    ['gemini-4-carbon', { thinkingLevel: 'LOW' }],
+    ['gemini-2.5-pro', undefined],
+    ['gemini-2.0-flash', undefined],
+  ]) {
     let seenConfig
     assert.equal(
       await probeConnection(
@@ -256,7 +264,7 @@ test('Gemini probes the official generateContent endpoint with x-goog-api-key an
       'vision',
     )
     assert.equal(seenConfig.maxOutputTokens, 2048, model)
-    assert.equal(seenConfig.thinkingConfig, undefined, model)
+    assert.deepEqual(seenConfig.thinkingConfig, expectedThinking, model)
   }
   assert.equal(
     await probeConnection(input, {

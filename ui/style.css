@@ -2647,7 +2647,7 @@ body:not(.desktop) #status {
   box-shadow: 0 1px 3px #18233713;
 }
 #macAccess i { width: 25px; height: 25px; color: var(--blue); }
-#macAccess span { flex: 1; }
+#macAccess span { flex: 1; min-width: 0; }
 #macAccess small { display: block; color: #596884; margin-top: 3px; }
 #macAccess div > button, #macMicPermission, #macNext {
   border-radius: 30px;
@@ -2657,8 +2657,8 @@ body:not(.desktop) #status {
 }
 #macAccess div > button:disabled { color: #067556; background: #e4f6ed; opacity: 1; }
 #macAccess > button, #macAccess span button, #macRepairMic { color: var(--blue); font-size: 13px; }
-#macAccess span button { display: block; padding: 0; margin-top: 3px; text-align: left; }
-#macRepairMic { display: block; margin: 10px auto; }
+#macAccess span button { display: block; padding: 0; margin-top: 3px; text-align: left; white-space: normal; line-height: 1.35; }
+#macRepairMic { display: block; margin: 10px auto; white-space: normal; line-height: 1.35; }
 #macIntro[data-page="access"] #macBody { padding-top: 12px; }
 #macIntro[data-page="access"] #macGlyph { margin-top: 12px; }
 #macIntro[data-page="access"] #macGlyph i { margin-bottom: 10px; }
@@ -2715,7 +2715,8 @@ body:not(.desktop) #status {
 }
 [data-mac="desktop"] .launchContent { margin: 10px auto auto; }
 [data-mac="desktop"] #launchDesktop.connecting:not(:has(#launchFallbackRow:not([hidden]))) .intentCard { min-height: 94px; }
-#launchPresets { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 7px; }
+#launchModelLabel { display: block; font-weight: 600; margin-top: 12px; }
+#launchPresets { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 7px; }
 #launchPresets button { background: #eef1f6; border-radius: 15px; padding: 6px 10px; font-size: 12px; }
 #launchPresets button[aria-pressed="true"] { color: #174fc8; background: #e1ebff; }
 #launchModelId { padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; width: 100%; }

@@ -274,8 +274,9 @@
             <button id="launchOpenRouter" type="button" class="outline" aria-controls="launchCredentials">OpenRouter</button>
           </div>
           <div id="launchModels" hidden>
+            <label id="launchModelLabel" for="launchModelId">模型</label>
             <div id="launchPresets"></div>
-            <input id="launchModelId" type="text" maxlength="128" aria-label="模型 ID" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
+            <input id="launchModelId" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
           </div>
           <label id="launchKeyLabel" for="launchKey">OpenAI API 密钥</label>
           <input id="launchKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥" aria-describedby="launchKeyHint">

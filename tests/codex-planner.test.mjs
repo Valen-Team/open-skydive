@@ -669,7 +669,7 @@ test('macOS uses the same fallback PATH for npm Codex detection and app-server',
     assert.equal(fake.spawns[0].binary, binary)
     assert.equal(versionEnv.PATH.startsWith(path + ':'), true)
     assert.ok(versionEnv.PATH.split(':').includes(bin))
-    assert.deepEqual(fake.spawns[0].env, { HOME: home, PATH: versionEnv.PATH })
+    assert.deepEqual(fake.spawns[0].env, { HOME: fake.spawns[0].cwd, CODEX_HOME: join(home, '.codex'), PATH: versionEnv.PATH })
     assert.equal(env.PATH, path)
   }
 })
@@ -937,6 +937,23 @@ test('Codex blocks non-OpenAI routes, non-ChatGPT auth and changed thread settin
   assert.equal(await probeCodex({ binary: 'mock', image: BLUE_PNG, spawn: fake.spawn, env }), 'vision')
   assert.deepEqual(fake.spawns[0].env, { CODEX_HOME: 'temp', PATH: 'bin' })
   assert.equal(fake.spawns[0].received.find((m) => m.method === 'thread/start').params.modelProvider, 'openai')
+
+  // On POSIX, isolate HOME to the empty cwd while pinning CODEX_HOME to the real Codex profile.
+  const homeFake = createFakeCodexSpawn(defaultRpcHandler())
+  assert.equal(
+    await probeCodex({ binary: 'mock', image: BLUE_PNG, spawn: homeFake.spawn, env: { HOME: '/Users/demo', PATH: 'bin' }, platform: 'darwin' }),
+    'vision',
+  )
+  assert.equal(homeFake.spawns[0].env.CODEX_HOME, '/Users/demo/.codex')
+  assert.equal(homeFake.spawns[0].env.HOME, homeFake.spawns[0].cwd)
+
+  const voltaFake = createFakeCodexSpawn(defaultRpcHandler())
+  assert.equal(
+    await probeCodex({ binary: '/Users/demo/.volta/bin/codex', image: BLUE_PNG, spawn: voltaFake.spawn, env: { HOME: '/Users/demo', PATH: 'bin' }, platform: 'darwin' }),
+    'vision',
+  )
+  assert.equal(voltaFake.spawns[0].env.VOLTA_HOME, '/Users/demo/.volta')
+  assert.equal(voltaFake.spawns[0].env.HOME, voltaFake.spawns[0].cwd)
 })
 
 test('Codex checks every MCP page, rejects broken pagination and refuses malformed tool lists', async () => {

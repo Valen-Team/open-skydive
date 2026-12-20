@@ -150,7 +150,7 @@ test('every native planner sends an image to only the selected endpoint with its
     ['primary', 'https://proxy.invalid/v1/responses', 'key-proxy'],
     ['alternate', 'https://proxy.invalid/v1/responses', 'key-proxy'],
     ['deepseek', 'https://api.deepseek.com/chat/completions', 'key-deepseek'],
-    ['gemini', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse', 'key-gemini'],
+    ['gemini', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:streamGenerateContent?alt=sse', 'key-gemini'],
     ['chat', 'https://chat.invalid/v1/chat/completions', 'key-chat'],
     ['anthropic', 'https://api.anthropic.com/v1/messages', 'key-anthropic'],
     ['valen', 'https://valen.invalid/v1/decisions', 'key-valen'],

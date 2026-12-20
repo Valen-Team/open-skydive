@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import { promisify } from 'node:util'
 
 const bundleId = 'org.valenteam.open-skydive'
@@ -27,9 +27,9 @@ function confirmation(kind, lang) {
     type: 'warning',
     message: pick(`Request ${name} again?`, `重新授权「${name}」？`, `¿Volver a solicitar ${name}?`),
     detail: pick(
-      'If you just enabled it, restart Open Skydive first. This clears only this permission for Open Skydive and asks macOS again.',
-      '如果刚刚打开了开关，请先退出并重新打开应用。继续将只清除 Open Skydive 的这项授权记录，并再次向 macOS 申请。',
-      'Si acabas de activar el permiso, reinicia Open Skydive primero. Solo se borrará este permiso de Open Skydive y se solicitará de nuevo.',
+      'If you replaced Open Skydive with a newer build, macOS may still hold the previous build\'s entry even when the switch looks on. Restart first if you just enabled it; otherwise this clears only this Open Skydive permission and asks macOS again.',
+      '如果你刚刚覆盖更新了 Open Skydive，macOS 可能仍沿用旧版本的授权记录，导致开关已开却不生效。若刚打开开关，请先退出并重开；否则继续将仅清除 Open Skydive 的这一项旧记录并再次弹窗授权，不影响其他权限和配置。',
+      'Si reemplazaste Open Skydive por una versión nueva, macOS puede conservar el registro anterior aunque el interruptor esté activado. Reinicia primero si acabas de activarlo; si no, solo se borrará este permiso de Open Skydive y se solicitará de nuevo.',
     ),
     buttons: [pick('Cancel', '取消', 'Cancelar'), pick('Reset and request', '重置并重新申请', 'Restablecer y solicitar')],
     defaultId: 0,
@@ -53,7 +53,7 @@ export function createMacPermissionRequest({
         if (!bundle) return false
         const { response } = await dialog.showMessageBox(win, confirmation(kind, lang))
         if (response !== 1) return false
-        const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', join(bundle, 'Contents/Info.plist')])
+        const { stdout } = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', posix.join(bundle, 'Contents/Info.plist')])
         if (stdout.trim() !== bundleId || !available() || granted(kind)) return false
         await run('/usr/bin/tccutil', ['reset', services[kind], bundleId], { timeout: 10000 })
         if (!available()) return false

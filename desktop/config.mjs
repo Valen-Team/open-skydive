@@ -15,7 +15,7 @@ import { isOllamaCloudModel } from './local-discovery.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
-import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
+import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 
 function endpoint(base, suffix) {
   const url = new URL(String(base).trim())
@@ -74,7 +74,7 @@ export function loadConfig(file, env = process.env) {
   const profile = (name) => ({
     model: name,
     textOnly: isDeepSeekTextModel(name),
-    effort: opts.SKYDIVE_EFFORT ?? (name === 'gpt-6-luna' ? 'low' : undefined),
+    effort: opts.SKYDIVE_EFFORT ?? (OPENAI_MODELS.includes(name) ? 'low' : undefined),
   })
   const valenEnabled = opts.VALEN_DISABLED !== '1'
   const valenUrl = valenEnabled

@@ -1,7 +1,7 @@
 import { execFile as execFileCb, spawn as spawnChild } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
 import { parseResult } from '../src/actions.mjs'
 import {
@@ -520,9 +520,20 @@ export class CodexAppServer {
     this.#cwd = cwd
     this.#killTimeoutMs = killTimeoutMs
     activeServers.add(this)
+    const childEnv = cliEnvironment(env, binary, platform)
+    // Pin CODEX_HOME to the real Codex profile, then point HOME at the empty cwd
+    // so Codex does not walk ~/.agents/skills (which can symlink into ~/Desktop).
+    if (platform !== 'win32' && cwd && childEnv.HOME) {
+      const realHome = childEnv.HOME
+      if (!childEnv.CODEX_HOME) childEnv.CODEX_HOME = posix.join(realHome, '.codex')
+      if (!childEnv.VOLTA_HOME && (String(binary).includes('.volta') || String(childEnv.PATH || '').includes('.volta'))) {
+        childEnv.VOLTA_HOME = posix.join(realHome, '.volta')
+      }
+      childEnv.HOME = cwd
+    }
     this.#child = spawn(binary, args, {
       cwd,
-      env: cliEnvironment(env, binary, platform),
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })

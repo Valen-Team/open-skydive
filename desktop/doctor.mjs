@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
+import { DEFAULT_GEMINI_MODEL } from './gemini-vision.mjs'
 import { tesseractEnv } from './ocr.mjs'
 import { listSpeechPacks, resolveVoice } from './speech.mjs'
 import { isWaylandPortalDisabled, isWaylandSession, waylandPortalHelperPath, waylandProbeEnv } from './wayland.mjs'
@@ -160,7 +161,7 @@ function checkPlatformPermissions(platform, env, systemPreferences, arch) {
 function checkModels(config) {
   const ready = []
   if (config?.deepseekKey) ready.push('DeepSeek Vision')
-  if (config?.geminiKey) ready.push(`Gemini (${config.geminiModel || 'gemini-2.5-flash'})`)
+  if (config?.geminiKey) ready.push(`Gemini (${config.geminiModel || DEFAULT_GEMINI_MODEL})`)
   if (config?.anthropicKey) ready.push(`Anthropic (${config.anthropicModel || 'claude-sonnet-4-5'})`)
   if (config?.chatUrl && (config.chatKey || isLoopbackUrl(config.chatUrl) || isPrivateNetworkUrl(config.chatUrl)))
     ready.push(`Chat (${config.chatModel || 'local'} @ ${config.chatUrl.origin})`)

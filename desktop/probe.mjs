@@ -3,7 +3,7 @@ import { selectModel } from './config.mjs'
 import { ANTHROPIC_URL } from './anthropic.mjs'
 import { isDeepSeekVisionModel } from './chat-vision.mjs'
 import { probeCodex } from './codex-planner.mjs'
-import { extractGeminiText, geminiEndpoint, isGemini25Flash } from './gemini-vision.mjs'
+import { extractGeminiText, geminiEndpoint, geminiThinkingConfig } from './gemini-vision.mjs'
 
 // A blue square on a light background, generated for the probe.
 const testImageData =
@@ -141,6 +141,7 @@ async function checkConnection(config, signal, send, { openai, gemini, customCha
       ],
     }
   } else if (isGemini) {
+    const thinkingConfig = geminiThinkingConfig(model, { minimal: true })
     body = {
       contents: [
         {
@@ -155,7 +156,7 @@ async function checkConnection(config, signal, send, { openai, gemini, customCha
         temperature: 0,
         maxOutputTokens: 2048,
         responseMimeType: 'application/json',
-        ...(isGemini25Flash(model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     }
   } else if (visionChat) {
