@@ -308,7 +308,7 @@ function completion(signal, notify, { protocol, resolveTag, controls, ax }) {
           : null
   const delivered = new Map()
   let previous, streamId, finish, usage
-  return (payload, id) => {
+  const consume = (payload, id) => {
     signal.throwIfAborted()
     if (id) {
       // SSE event IDs, when supplied, identify chunks. The completion ID in
@@ -331,22 +331,37 @@ function completion(signal, notify, { protocol, resolveTag, controls, ax }) {
     }
     const event = JSON.parse(payload)
     if (event.error || !Array.isArray(event.choices)) invalid()
-    if (event.id != null) {
+    if (event.id != null && (protocol !== 'chat' || event.id !== '')) {
       streamId ??= event.id
       if (event.id !== streamId) invalid()
     }
     if (event.usage) usage = event.usage
-    if (finish && !event.choices.length && event.usage) return
+    if (!event.choices.length && (protocol === 'chat' || (finish && event.usage))) return
     if (finish || event.choices.length !== 1) invalid()
     const { delta, finish_reason, index = 0 } = event.choices[0]
     if (index !== 0 || delta?.tool_calls || delta?.function_call || delta?.refusal) invalid()
-    finish = protocol === 'chat' && finish_reason === 'end_turn' ? 'stop' : finish_reason
+    const rawFinish =
+      protocol === 'chat' && typeof finish_reason === 'string'
+        ? finish_reason.trim().toLowerCase() || null
+        : finish_reason
+    finish = protocol === 'chat' && rawFinish === 'end_turn' ? 'stop' : rawFinish
     if (finish != null && finish !== 'stop') invalid({ truncated: finish === 'length' })
     if (delta?.content != null) {
-      if (typeof delta.content !== 'string') invalid()
-      plan.append(delta.content)
+      if (typeof delta.content === 'string') {
+        plan.append(delta.content)
+      } else if (protocol === 'chat' && Array.isArray(delta.content)) {
+        if (delta.content.some((part) => part?.type !== 'text' || typeof part.text !== 'string')) invalid()
+        for (const part of delta.content) plan.append(part.text)
+      } else {
+        invalid()
+      }
     }
   }
+  consume.finish = () =>
+    protocol === 'chat' && finish === 'stop'
+      ? { choices: [{ finish_reason: finish, message: { content: plan.complete() } }], usage }
+      : null
+  return consume
 }
 
 // Each protocol has its own terminal event. A provider can also ignore
@@ -366,13 +381,31 @@ export async function readCompletion(response, signal, notify, options = {}) {
       id,
       data = [],
       trailingCR = false
+    const feedLine = (line) => {
+      if (!line) {
+        const result = data.length && consume(data.join('\n'), id)
+        if (result) return result
+        data = []
+        id = undefined
+      } else if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+      else if (line.startsWith('id:')) id = line.slice(3).trim()
+      else if (line.startsWith('event:') && line.slice(6).trim() === 'error') invalid()
+    }
     for (;;) {
       signal.throwIfAborted()
       const { value, done } = await reader.read()
       signal.throwIfAborted()
       if (done) {
-        if (consume) invalid()
-        return JSON.parse(pending + decoder.decode())
+        const tail = pending + decoder.decode()
+        if (!consume) return JSON.parse(tail)
+        if (tail) feedLine(tail)
+        if (data.length) {
+          const result = consume(data.join('\n'), id)
+          if (result) return result
+        }
+        const final = consume.finish?.()
+        if (final) return final
+        invalid()
       }
       bytes += value.byteLength
       if (bytes > (sse ? 2 * 1024 * 1024 : 256 * 1024)) invalid()
@@ -391,14 +424,8 @@ export async function readCompletion(response, signal, notify, options = {}) {
       const lines = (pending + chunk).split(/\r\n|\r|\n/)
       pending = lines.pop()
       for (const line of lines) {
-        if (!line) {
-          const result = data.length && consume(data.join('\n'), id)
-          if (result) return result
-          data = []
-          id = undefined
-        } else if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
-        else if (line.startsWith('id:')) id = line.slice(3).trim()
-        else if (line.startsWith('event:') && line.slice(6).trim() === 'error') invalid()
+        const result = feedLine(line)
+        if (result) return result
       }
     }
   } finally {

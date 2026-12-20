@@ -130,7 +130,9 @@ export async function planChatVision(provider, task, image, signal, send = fetch
     signal?.throwIfAborted()
     if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')
     const choice = data?.choices?.[0]
-    if (choice?.finish_reason === 'length' && !choice?.message?.refusal && !retriedLength) {
+    const rawFinish = choice?.finish_reason
+    const finishReason = typeof rawFinish === 'string' ? rawFinish.trim().toLowerCase() : rawFinish
+    if (finishReason === 'length' && !choice?.message?.refusal && !retriedLength) {
       retriedLength = true
       buffered = true
       maxTokens = Math.min(3200, Math.max(768, maxTokens * 2))
@@ -138,7 +140,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
     }
     if (
       choice?.message?.refusal ||
-      (choice?.finish_reason && !['stop', 'end_turn'].includes(choice.finish_reason))
+      (finishReason != null && finishReason !== '' && !['stop', 'end_turn'].includes(finishReason))
     ) {
       throw Error('模型没有完成响应')
     }

@@ -477,7 +477,7 @@ const stream = new VisualStream({
 })
 function recentImage(signal, compact = false, after = -Infinity) {
   return stream.active
-    ? stream.read(signal, { after, maxAge: after === -Infinity ? 110 : 360 })
+    ? stream.read(signal, { after, maxAge: after === -Infinity ? 110 : 360, slowMaxAge: 3000 })
     : image(signal, compact)
 }
 function startStream(turn) {
