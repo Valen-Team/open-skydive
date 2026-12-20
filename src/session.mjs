@@ -29,6 +29,7 @@ import {
 import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
 import { Activity } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
+import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
 import { planLocal, withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
@@ -78,6 +79,7 @@ export const defaults = Object.freeze({
   displayId: null,
   region: null,
   moveTakeover: false,
+  backgroundBrowser: false,
 })
 
 const clicks = new Set(['click', 'doubleClick', 'rightClick'])
@@ -793,6 +795,7 @@ export class Session {
 
   resume() {
     if (this.state.phase !== 'paused' || !this.task) return
+    if (this.task.backgroundBrowser) return this.stop('后台检索已中断，请重新发起')
     if (this.task.external) return this.stop('外部操作已中断，请重新下令')
     if (this.task.live) return this.stop('实时语音操作已中断，请重新下令')
     if (this.task.flow?.closed && !this.task.flow.finalText)
@@ -838,10 +841,10 @@ export class Session {
     resolve()
   }
 
-  ask(a, signal, { grouped, required, messageReview, countdownAllowed = true, reviewReason = '' } = {}) {
+  ask(a, signal, { grouped, required, messageReview, backgroundApproval, countdownAllowed = true, reviewReason = '' } = {}) {
     return new Promise((resolve, reject) => {
       const id = ++this.seq
-      const countdownMs = !required && countdownAllowed && canCountdown(a, this.config) ? this.countdownMs : 0
+      const countdownMs = !required && !backgroundApproval && countdownAllowed && canCountdown(a, this.config) ? this.countdownMs : 0
       let timer = null
       const clear = () => {
         if (timer) {
@@ -867,11 +870,75 @@ export class Session {
       if (countdownMs > 0) {
         timer = setTimeout(() => this.review(id, true), countdownMs)
       }
-      this.update('review', messageReview ? '确认发送消息' : describe(a), {
-        id, review: a.review || reviewReason || '', countdownMs, ...(grouped && { taskReview: true, kind: a.name }),
+      const title = backgroundApproval
+        ? '后台只读检索 · ' + backgroundApproval.domain
+        : messageReview
+          ? '确认发送消息'
+          : describe(a)
+      this.update('review', title, {
+        id,
+        review: a.review || reviewReason || '',
+        countdownMs,
+        ...(grouped && { taskReview: true, kind: a.name }),
         ...(messageReview && { messageReview }),
+        ...(backgroundApproval && { backgroundApproval }),
       })
     })
+  }
+
+  #startBackgroundSearch(request, goal, { voice = false } = {}) {
+    this.scroll = null
+    if (!this.config.backgroundBrowser) {
+      this.update('error', '实验性后台浏览器检索未开启，请在设置中启用后再试。已停止，未回退到前台操作。', {
+        backgroundBrowser: { status: 'unavailable', reason: 'disabled', fallbackPrevented: true },
+      })
+      this.task = null
+      return
+    }
+    if (typeof this.host.backgroundSearch !== 'function') {
+      this.update('error', '当前环境不支持后台浏览器检索，已停止，未回退到前台操作。', {
+        backgroundBrowser: { status: 'unavailable', reason: 'unsupported', fallbackPrevented: true },
+      })
+      this.task = null
+      return
+    }
+    if (request?.error) {
+      this.update('error', request.error, {
+        backgroundBrowser: { status: 'blocked', reason: 'invalid_scope', fallbackPrevented: true },
+      })
+      this.task = null
+      return
+    }
+    this.task = {
+      activity: new Activity(),
+      goal: String(goal || `${request.domain} ${request.query}`).slice(0, 300),
+      voice: Boolean(voice),
+      history: [],
+      pending: [],
+      rounds: 0,
+      roundLimit: this.roundsPerCheckpoint,
+      stepLimit: this.stepsPerCheckpoint,
+      checkpoint: null,
+      local: true,
+      external: true,
+      backgroundBrowser: request,
+    }
+    return this.advance()
+  }
+
+  submitBackgroundSearch(input, options = {}) {
+    const prev = this.task
+    this.interrupt('superseded')
+    if (prev) this.remember(prev, '已被新指令打断')
+    const allowLoopbackHttp =
+      options?.allowLoopbackHttp !== undefined
+        ? options.allowLoopbackHttp === true
+        : Boolean(this.config.backgroundBrowserAllowLoopback)
+    const normalized = normalizeBackgroundSearchRequest(input, { allowLoopbackHttp })
+    return this.#startBackgroundSearch(
+      normalized,
+      normalized.error ? '' : `${normalized.domain} ${normalized.query}`,
+    )
   }
 
   submit(text, { voice = false, voiceActivity, flow, route, live } = {}) {
@@ -901,6 +968,17 @@ export class Session {
     if (prev && !revisions) this.remember(prev, '已被新指令打断')
     const previous = this.scroll
     this.scroll = null
+    // Experimental background browser requests are fail-closed: never fall back
+    // to foreground capture, pointer/keyboard input or external browser launches.
+    const bgRequest =
+      !live && !revisions && !flow?.started
+        ? parseBackgroundSearchRequest(goal, {
+            allowLoopbackHttp: Boolean(this.config.backgroundBrowserAllowLoopback),
+          })
+        : null
+    if (bgRequest) {
+      return this.#startBackgroundSearch(bgRequest, goal, { voice })
+    }
     // Direct URL commands are accepted only here, from a complete user request.
     // Model actions and MCP actions cannot dispatch browser launches.
     const navigation = !live && this.host.openAddress && this.config.desktop && !this.config.guide &&
@@ -1084,6 +1162,68 @@ export class Session {
       await untilAbort(this.host.openAddress(task.navigation, parent), parent)
       parent.throwIfAborted()
       this.update('done', '已将网址交给浏览器')
+      this.controller = this.task = null
+      return
+    }
+    if (task.backgroundBrowser) {
+      const bg = task.backgroundBrowser
+      task.activity.route = 'background-browser'
+      const backgroundApproval = {
+        domain: bg.domain,
+        entryUrl: bg.entryUrl,
+        query: bg.query,
+        allowedHosts: bg.allowedHosts,
+        readonly: true,
+        followResult: bg.followResult,
+        scopeSummary: bg.scopeSummary,
+      }
+      await this.ask(
+        {
+          name: 'backgroundSearch',
+          review: `将在独立无登录临时浏览器中只读检索 ${bg.domain}（查询词：${bg.query}），仅限当前批准域名，禁止提交、下载、弹窗和登录，不干扰前台输入。`,
+        },
+        parent,
+        {
+          required: true,
+          countdownAllowed: false,
+          backgroundApproval,
+        },
+      )
+      parent.throwIfAborted()
+      this.update('running', '正在后台检索 · ' + bg.domain, {
+        kind: 'background-browser',
+        backgroundBrowser: {
+          stage: 'connecting',
+          domain: bg.domain,
+          entryUrl: bg.entryUrl,
+          query: bg.query,
+        },
+      })
+      const onProgress = (info) => {
+        if (parent.aborted || this.task !== task) return
+        const stageText =
+          info?.stage === 'verifying'
+            ? '正在核验页面内容 · ' + bg.domain
+            : info?.stage === 'following_result'
+              ? '正在打开范围内结果页 · ' + bg.domain
+              : '正在后台加载 · ' + bg.domain
+        this.update('running', stageText, {
+          kind: 'background-browser',
+          backgroundBrowser: {
+            stage: info?.stage || 'loading',
+            domain: bg.domain,
+            entryUrl: bg.entryUrl,
+            url: info?.url || bg.entryUrl,
+            query: bg.query,
+          },
+        })
+      }
+      const result = await untilAbort(this.host.backgroundSearch(bg, parent, onProgress), parent)
+      parent.throwIfAborted()
+      const finalPhase = result?.status === 'blocked' || result?.status === 'timeout' ? 'error' : 'done'
+      this.update(finalPhase, result?.summary || '后台检索已结束', {
+        backgroundResult: result,
+      })
       this.controller = this.task = null
       return
     }

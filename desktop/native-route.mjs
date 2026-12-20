@@ -90,6 +90,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     displayId,
     region,
     moveTakeover: desktop && options.moveTakeover === true,
+    backgroundBrowser: options.backgroundBrowser === true,
     guide: !!options.guide,
     quick: options.quick !== false,
     speed: ['slow', 'normal', 'fast'].includes(options.speed) ? options.speed : native ? 'fast' : 'normal',

@@ -631,6 +631,139 @@ footer {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.settingTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.expBadge {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: #eef3ff;
+  color: #205de8;
+  border: 1px solid #d4e1ff;
+}
+#backgroundBrowserNote {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 6px 0 10px;
+  line-height: 1.55;
+  border-bottom: 1px solid #e9edf3;
+}
+#backgroundApprovalCard {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: #f4f7fc;
+  border: 1px solid #dce5f4;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+#backgroundApprovalCard .bgRow {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+#backgroundApprovalCard .bgKey {
+  flex: none;
+  min-width: 64px;
+  color: var(--muted);
+  font-weight: 550;
+}
+#backgroundApprovalCard .bgVal {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: #172234;
+}
+#backgroundResultCard {
+  margin-top: 9px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: #f7f9fc;
+  border: 1px solid #dde4ef;
+  font-size: 12px;
+}
+.bgResultHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bgStatusPill {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 11px;
+  background: #e8eef8;
+  color: #32496d;
+}
+.bgStatusPill[data-status='matched'] {
+  background: #e4f5ee;
+  color: #19654c;
+}
+.bgStatusPill[data-status='no_results'],
+.bgStatusPill[data-status='unrelated'] {
+  background: #f4efe4;
+  color: #7d5518;
+}
+.bgStatusPill[data-status='blocked'],
+.bgStatusPill[data-status='timeout'] {
+  background: #fdeceb;
+  color: #b4362d;
+}
+.bgMeta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.bgSources {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bgSourcesTitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.bgSourceLink {
+  width: 100%;
+  justify-content: flex-start;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: white;
+  border: 1px solid #e1e7f0;
+  text-align: left;
+  white-space: normal;
+}
+.bgSourceLink:hover {
+  border-color: #9ab9fb;
+  background: #f5f9ff;
+}
+.bgSourceTitle {
+  font-weight: 550;
+  color: #183a82;
+  overflow-wrap: anywhere;
+}
+.bgSourceUrl {
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 #feedback #indicator {
   width: 9px;
   height: 9px;

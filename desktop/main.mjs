@@ -58,6 +58,8 @@ import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeO
 import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { createBackgroundBrowser } from './background-browser.mjs'
+import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -131,6 +133,7 @@ const tts = new LocalTts({
   },
 })
 const ocr = createOcrReader()
+const backgroundBrowser = createBackgroundBrowser(electron)
 let mic = false,
   liveMic = false,
   liveRun = 0,
@@ -608,6 +611,7 @@ const host = {
   timing,
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
+  backgroundSearch: (req, signal, onProgress) => backgroundBrowser.run(req, signal, onProgress),
   async openAddress({ url, edge }, signal) {
     signal.throwIfAborted()
     try {
@@ -1007,6 +1011,7 @@ const host = {
     }
   },
   cancel() {
+    backgroundBrowser.cancel()
     session.task?.flow?.cancel()
     const draft = turns.current?.draft
     if (draft && session.task?.activity === draft.activity) draft.cancel()
@@ -1541,6 +1546,7 @@ function supersedeSpeech() {
 function dispose({ keepSpeech = false } = {}) {
   pendingPortal?.abort()
   pendingPortal = null
+  backgroundBrowser.cancel()
   stopLive('dispose')
   audio.stopAll('dispose')
   stopMic('dispose')
@@ -1796,7 +1802,7 @@ async function configure(options, notify = true) {
             !shouldTakeOver({
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
-              navigation: Boolean(session.task?.navigation),
+              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
               changedFocus,
@@ -1821,6 +1827,9 @@ async function configure(options, notify = true) {
       makePanel()
       if (!trayController?.isHidden()) bridge?.resumeDesktop?.()
     } else if (wasDesktop) makeStudio()
+    if (!app.isPackaged && process.env.SKYDIVE_BG_ALLOW_LOOPBACK === '1') {
+      effectiveSettings = { ...effectiveSettings, backgroundBrowserAllowLoopback: true }
+    }
     session.config = effectiveSettings
     if (effectiveSettings.axTree) getAxCollector()?.warmup()
   } catch (e) {
@@ -1971,6 +1980,7 @@ function capabilities() {
         : null,
     controlCapabilities: control?.capabilities ?? null,
     displays: listDisplays(screen),
+    backgroundBrowser: { supported: true, experimental: true },
     axTree: {
       supported: axSupported,
       disabledByEnv: process.env.SKYDIVE_AX_TREE === '0',
@@ -2214,6 +2224,17 @@ function register() {
             session.submit(data)
           }
           break
+        case 'openVerifiedSource':
+          if (
+            typeof data === 'string' &&
+            isSafeVerifiedSourceUrl(data, {
+              allowLoopbackHttp: Boolean(session.config.backgroundBrowserAllowLoopback),
+            }) &&
+            session.state.backgroundResult?.sources?.some((s) => s.url === data)
+          ) {
+            await shell.openExternal(data)
+          }
+          break
         case 'erase':
           mark({ name: 'clear' })
           break
@@ -2314,7 +2335,7 @@ function register() {
 }
 
 function cancelExternalMcpTask() {
-  if (session.task?.external && !session.task.navigation) {
+  if (session.task?.external && !session.task.navigation && !session.task.backgroundBrowser) {
     session.stop()
     mark({ name: 'clearPreview' })
     mark({ name: 'clear' })

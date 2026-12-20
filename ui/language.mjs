@@ -683,6 +683,45 @@ const translations = {
   '屏幕画面读取超时，请重试': 'Screen capture timed out. Please try again.',
   '无法读取屏幕画面，请重试': 'Could not capture the screen. Please try again.',
   '显示器状态持续变化，请稍后重试': 'Display state kept changing. Please try again shortly.',
+  实验性后台浏览器检索: 'Experimental background browser search',
+  实验功能: 'Experimental',
+  '默认关闭。仅在独立无登录临时浏览器中执行只读查询，每次建连前需确认目标域名与查询词，不复用个人浏览器数据，失败时绝不回退到前台操作。':
+    'Off by default. Runs read-only queries in an isolated, signed-out temporary browser after you approve the target domain and query. Never reuses personal browser data or falls back to foreground input.',
+  目标域名: 'Target domain',
+  入口地址: 'Entry URL',
+  查询词: 'Query',
+  只读范围: 'Read-only scope',
+  '独立无登录临时浏览器 · 仅限当前批准域名 · 禁止提交、下载、弹窗和登录':
+    'Isolated signed-out temporary browser · Approved domain only · No form POSTs, downloads, popups, or logins',
+  确认后台检索: 'Approve background search',
+  已核验命中: 'Verified match',
+  无匹配结果: 'No results',
+  内容无关: 'Unrelated page',
+  已安全拦截: 'Safely blocked',
+  检索超时: 'Timed out',
+  已核验来源链接: 'Verified sources',
+  '实验性后台浏览器检索未开启，请在设置中启用后再试。已停止，未回退到前台操作。':
+    'Experimental background browser search is disabled. Enable it in Settings first. Stopped with no foreground fallback.',
+  '当前环境不支持后台浏览器检索，已停止，未回退到前台操作。':
+    'Background browser search is unavailable in this environment. Stopped with no foreground fallback.',
+  '后台检索已中断，请重新发起': 'Background search was interrupted. Start it again to retry.',
+  '将在独立无登录临时浏览器中只读检索。': 'Runs a read-only lookup in an isolated signed-out temporary browser.',
+  '检测到验证码或人机验证，已立即停止后台检索（未绕过或点击验证码）。':
+    'CAPTCHA or human verification detected. Stopped background search immediately without bypassing it.',
+  '目标页面需要登录或身份验证，已安全停止后台检索（不复用个人登录态）。':
+    'Target page requires sign-in or authentication. Stopped safely without reusing personal browser sessions.',
+  '检测到跳往未批准外部域名的重定向，已拦截并暂停后台检索。':
+    'Blocked a redirect to an unapproved external domain and stopped background search.',
+  '检测到超出已批准域名范围的导航请求，已拦截并暂停后台检索。':
+    'Blocked navigation outside the approved domain scope and stopped background search.',
+  '检测到外部协议跳转，已拦截并停止后台检索。':
+    'Blocked an external protocol navigation and stopped background search.',
+  '检测到文件下载请求，已自动取消并停止后台检索。':
+    'Cancelled a file download attempt and stopped background search.',
+  '检测到非只读表单或写入请求（如 POST），已拦截并停止后台检索。':
+    'Blocked a non-read-only form submission or write request and stopped background search.',
+  '后台浏览器禁止访问本机回环、内网或保留地址，已停止。':
+    'Background browser blocks loopback, private network, and reserved addresses. Stopped.',
 }
 const setupErrors = {
   'Choose a provider.': '请选择服务商',
@@ -763,6 +802,16 @@ export function t(text) {
   const stepCap = /^已达到 (\d+) 步上限，请重新下令$/.exec(text)
   if (stepCap)
     return 'Reached the ' + stepCap[1] + '-step limit. Start a new command to continue.'
+  const bgReview = /^后台只读检索 · (.+)$/.exec(text)
+  if (bgReview) return 'Background read-only search · ' + bgReview[1]
+  const bgRun = /^正在后台检索 · (.+)$/.exec(text)
+  if (bgRun) return 'Searching in background · ' + bgRun[1]
+  const bgLoad = /^正在后台加载 · (.+)$/.exec(text)
+  if (bgLoad) return 'Loading in background · ' + bgLoad[1]
+  const bgVerify = /^正在核验页面内容 · (.+)$/.exec(text)
+  if (bgVerify) return 'Verifying page content · ' + bgVerify[1]
+  const bgFollow = /^正在打开范围内结果页 · (.+)$/.exec(text)
+  if (bgFollow) return 'Opening in-scope result · ' + bgFollow[1]
   const verbs = {
     点击: 'Click',
     双击: 'Double-click',
