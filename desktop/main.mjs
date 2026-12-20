@@ -15,7 +15,8 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
-import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, startCodexLogin } from './codex-planner.mjs'
+import { createCodexBootstrapController } from './codex-bootstrap.mjs'
+import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
@@ -31,6 +32,7 @@ import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control, applyControlCapabilitiesToSettings } from './control.mjs'
+import { runTrialScroll } from './trial-scroll.mjs'
 import { hasVerifiedWaylandEmergencyStop, isWaylandPortalDisabled, isWaylandSession, openWaylandPortal } from './wayland.mjs'
 import {
   createOverlayCaptureGuard,
@@ -49,7 +51,7 @@ import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
 import { planWithGoalCheck, requiresSave } from './goal-check.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
-import { modelFiles } from './speech.mjs'
+import { resolveVoice } from './speech.mjs'
 import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
 import { createUpdater } from './updater.mjs'
@@ -60,7 +62,7 @@ import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
 import { createGlobalPttController, createShortcutManager, detectGlobalPttCapability } from './global-ptt.mjs'
 
-const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
+const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
 const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -73,8 +75,10 @@ let config = base,
   fastDecider,
   fastGoalVerifier,
   setup,
+  codexBootstrap,
   updater,
-  installing = false
+  installing,
+  voiceProgress = ''
 
 function syncDeciders(next = config) {
   config = next
@@ -160,13 +164,21 @@ const executedActions = new WeakMap()
 const send = (op, value) => {
   if (win && !win.isDestroyed()) win.webContents.send('event', op, value)
 }
+const activeVoice = () =>
+  resolveVoice({
+    voicePath: config.voicePath,
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    appRoot: root,
+  })
+const activeVoiceDir = () => activeVoice()?.dir
 const voiceTest = createVoiceTest({
   speech,
   audio,
   send,
   busy: () => testingMic || mic || ptt.isActive() || control || pendingPortal || session.controller,
   allowMic: () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'),
-  getConfig: () => ({ path: config.voicePath, speed: session.config.speed }),
+  getConfig: () => ({ path: activeVoiceDir(), speed: session.config.speed }),
 })
 function restrict(w) {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -614,6 +626,7 @@ const host = {
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
   async openAddress({ url, edge }, signal) {
+    if (session.config.dryRun) throw Error('预演模式下禁止打开外部链接或应用')
     signal.throwIfAborted()
     try {
       if (!edge || process.platform === 'win32') {
@@ -1039,6 +1052,7 @@ function preferredWarmSpeed() {
 // Preload local recognizer weights in the background without opening the mic
 // or requesting audio capture permissions.
 function warmSpeech(speed = preferredWarmSpeed()) {
+  const voiceDir = activeVoiceDir()
   if (
     !speechWarmupEnabled ||
     mic ||
@@ -1048,12 +1062,12 @@ function warmSpeech(speed = preferredWarmSpeed()) {
     win.isDestroyed() ||
     !win.isVisible() ||
     win.isMinimized() ||
-    !modelFiles(config.voicePath)
+    !voiceDir
   )
     return false
   const started = performance.now()
   return speech.warm({
-    path: config.voicePath,
+    path: voiceDir,
     speed,
     onWarm: () => timing('speechWarm', started),
     onError: () => {},
@@ -1099,10 +1113,20 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
   },
 })
 
+let overlayReady = false
+let pendingOverlayMarks = []
+
 function mark(a) {
   if (!a || typeof a !== 'object') return
   overlayCaptureGuard.noteMark(a)
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('mark', a)
+  if (!overlay || overlay.isDestroyed()) return
+  if (overlayReady) {
+    overlay.webContents.send('mark', a)
+  } else {
+    if (a.name === 'clear') pendingOverlayMarks = [a]
+    else if (a.name === 'clearPreview') pendingOverlayMarks = pendingOverlayMarks.filter((item) => !item.preview && item.name !== 'pointer')
+    else pendingOverlayMarks.push(a)
+  }
 }
 
 // Only opt-in OCR can use a speculative frame. Neither the partial text
@@ -1562,6 +1586,8 @@ function dispose({ keepSpeech = false } = {}) {
   control = null
   if (overlay && !overlay.isDestroyed()) overlay.destroy()
   overlay = null
+  overlayReady = false
+  pendingOverlayMarks = []
   overlayCaptureGuard.reset()
 }
 
@@ -1719,12 +1745,19 @@ function makePanel() {
   overlay.setIgnoreMouseEvents(true, { forward: true })
   overlay.setAlwaysOnTop(true, 'pop-up-menu')
   overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  overlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
-    if (overlay && !overlay.isDestroyed()) {
-      overlay.setBounds(control.area)
-      overlay.showInactive()
+  const currentOverlay = overlay
+  overlayReady = false
+  pendingOverlayMarks = []
+  currentOverlay.loadFile(join(root, 'ui/overlay.html')).then(() => {
+    if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
+      currentOverlay.setBounds(control.area)
+      currentOverlay.showInactive()
+      overlayReady = true
+      const queued = pendingOverlayMarks
+      pendingOverlayMarks = []
+      for (const item of queued) currentOverlay.webContents.send('mark', item)
     }
-  })
+  }).catch(() => {})
 }
 
 function makeStudio() {
@@ -1771,7 +1804,7 @@ async function configure(options, notify = true) {
   try {
     if (settings.desktop) {
       checkDesktopStart()
-      if (process.platform === 'linux' && isWaylandSession()) {
+      if (process.platform === 'linux' && isWaylandSession() && !settings.dryRun) {
         pendingPortal = pending = new AbortController()
         portal = await openWaylandPortal(electron, targetDisplay, {
           signal: pending.signal,
@@ -1784,6 +1817,7 @@ async function configure(options, notify = true) {
         if (!sameDisplayMetrics(targetDisplay, portal.display)) throw Error('显示器已变化，请重新选择屏幕')
       }
       control = new Control(electron, win, {
+        dryRun: settings.dryRun,
         displayId: targetDisplay.id,
         region,
         timing,
@@ -1865,7 +1899,8 @@ async function startMic(options = false) {
     throw Error('麦克风权限未开启')
   }
   if (run !== voiceRun) return
-  if (!modelFiles(config.voicePath)) {
+  const voiceDir = activeVoiceDir()
+  if (!voiceDir) {
     if (isPtt && ptt.currentId() === pttId) ptt.cancel('voice-pack-missing')
     throw Error('运行 npm run voice:install 安装中英语音包')
   }
@@ -1879,7 +1914,7 @@ async function startMic(options = false) {
     onset = new VoiceOnset(timing)
   }
   speech.start({
-    path: config.voicePath,
+    path: voiceDir,
     speed: session.config.speed,
     lookahead: isPtt
       ? false
@@ -1952,21 +1987,73 @@ function permissionHandlers() {
   })
 }
 
+async function installSpeechPack(mode) {
+  const args = [join(root, 'tools', 'voice-install.mjs')]
+  const offline = mode === 'offline'
+  if (offline) {
+    const picked = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [{ name: 'Speech Pack (.tar.bz2)', extensions: ['bz2'] }],
+    })
+    if (picked.canceled || !picked.filePaths?.[0]) return { canceled: true }
+    const archive = picked.filePaths[0]
+    if (!/\.tar\.bz2$/i.test(archive)) throw Error('请选择 .tar.bz2 格式的离线语音包归档')
+    args.push('--archive', archive)
+  }
+  const useMirrors = mode === 'mirrors'
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+  if (useMirrors && !base.customVoiceSource) env.SKYDIVE_GITHUB_MIRRORS = 'auto'
+  const download = promisify(execFile)(process.execPath, args, {
+    env,
+    windowsHide: true,
+    timeout: 900000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  createInterface({ input: download.child.stdout }).on('line', (line) => {
+    const match = /^已下载 (\d+\.\d MB(?: \d+%)?)$/.exec(line)
+    if (match) {
+      voiceProgress = match[1]
+      send('voiceProgress', voiceProgress)
+    }
+  })
+  try {
+    await download
+  } catch (error) {
+    if (offline) {
+      if (error.stderr?.includes('校验失败')) throw Error('离线语音归档校验失败，请确认文件完整且为官方中英语音包')
+      throw Error('离线语音归档导入失败，请检查文件后重试')
+    }
+    // voice-install exits with 2 when the source fails. Local I/O errors can't be fixed by mirrors.
+    if (error.code === 2 || error.killed) {
+      return { voice: false, offerMirrors: !base.customVoiceSource && !useMirrors }
+    }
+    throw Error('语音包安装失败，请检查磁盘空间和写入权限')
+  }
+  const voice = activeVoice()
+  if (!voice) throw Error('请检查语音包路径')
+  warmSpeech()
+  return { voice: true, voiceSource: voice.source }
+}
+
 function capabilities() {
   const axSupported = supportsAxTree()
+  const voice = activeVoice()
   return {
-    connection: setup.status(),
+    connection: { ...setup.status(), hasSaved: setup.hasSaved() },
     standby,
     updater: updater ? updater.status() : null,
     mcpBridge: bridge ? bridge.status() : null,
     canInstallVoice: !config.voicePath,
+    voiceDownload: installing ? voiceProgress : null,
+    voiceImporting: installing != null && voiceProgress === null,
     mode: session.config.mode,
     settings: session.config,
     ...modelMenu(config),
     fastDecider: fastProvider ? { name: fastProvider.name, model: fastProvider.model, endpoint: fastProvider.endpoint } : null,
     goalVerifier: goalVerifier ? { name: goalVerifier.name, endpoint: goalVerifier.endpoint } : null,
     defaultVisionSlot: defaultVisionSlot(config),
-    voice: !!modelFiles(config.voicePath),
+    voice: Boolean(voice),
+    voiceSource: voice?.source || null,
     speechWarmup: speechWarmupEnabled,
     speechWarmupDisabledByEnv: process.env.SKYDIVE_SPEECH_WARMUP === '0',
     tts: tts.status(),
@@ -2042,7 +2129,7 @@ function register() {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
+        ['configure', 'submit', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -2061,7 +2148,7 @@ function register() {
         case 'voiceTest':
           if (!Number.isSafeInteger(data?.id)) return false
           if (data.stop) return voiceTest.stop(data.id)
-          if (!modelFiles(config.voicePath)) return 'missing'
+          if (!activeVoiceDir()) return 'missing'
           return await voiceTest.start(data.id)
         case 'stopTts':
           return stopSpeaking('ui-stop')
@@ -2089,7 +2176,7 @@ function register() {
           }
           break
         case 'doctor':
-          return await runDoctor({ systemPreferences, config })
+          return await runDoctor({ systemPreferences, config, resourcesPath: process.resourcesPath, appRoot: root })
         case 'checkUpdate':
           return await updater.check()
         case 'setAutoUpdate':
@@ -2139,6 +2226,36 @@ function register() {
           // The renderer cannot navigate. Reload only the existing packaged window.
           win.webContents.reload()
           break
+        case 'codexPrepare': {
+          if (control || selecting) throw Error('请先退出桌面控制')
+          if (!codexBootstrap) return { ok: false, code: 'unsupportedPlatform' }
+          const res = await codexBootstrap.prepare({
+            useMirrors: data === 'mirrors',
+            onProgress: (progress) => send('codexProgress', progress),
+          })
+          return res.ok
+            ? { ok: true, version: res.version, source: res.source, tag: res.tag }
+            : { ok: false, code: res.code || 'downloadFailed', offerMirrors: res.offerMirrors === true }
+        }
+        case 'codexImportArchive': {
+          if (control || selecting) throw Error('请先退出桌面控制')
+          if (!codexBootstrap) return { ok: false, code: 'unsupportedPlatform' }
+          const asset = codexBootstrap.assetInfo()
+          const extensions = asset?.archiveType === 'zip' ? ['zip'] : ['gz', 'tgz']
+          const picked = await dialog.showOpenDialog(win, {
+            properties: ['openFile'],
+            filters: [{ name: 'Codex Archive', extensions }],
+          })
+          if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, code: 'cancelled' }
+          const res = await codexBootstrap.importArchive(picked.filePaths[0], {
+            onProgress: (progress) => send('codexProgress', progress),
+          })
+          return res.ok
+            ? { ok: true, version: res.version, source: res.source, tag: res.tag }
+            : { ok: false, code: res.code || 'checksumMismatch' }
+        }
+        case 'codexCancelPrepare':
+          return codexBootstrap ? codexBootstrap.cancel() : false
         case 'codexStatus':
           return await readCodexStatus()
         case 'codexLogin':
@@ -2176,31 +2293,22 @@ function register() {
           syncDeciders(setup.config)
           await configure({ ...defaults }, false)
           return capabilities()
-        case 'installVoice':
-          if (selecting || installing || config.voicePath) throw Error('请检查语音包路径')
-          if (!modelFiles()) {
-            installing = true
-            try {
-              const download = promisify(execFile)(process.execPath, [join(root, 'tools', 'voice-install.mjs')], {
-                env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-                windowsHide: true,
-                timeout: 900000,
-                maxBuffer: 4 * 1024 * 1024,
-              })
-              createInterface({ input: download.child.stdout }).on('line', (line) => {
-                const match = /^已下载 (\d+\.\d MB(?: \d+%)?)$/.exec(line)
-                if (match) send('voiceProgress', match[1])
-              })
-              await download
-              if (!modelFiles()) throw Error()
-            } catch {
-              throw Error('下载失败，请检查网络或镜像后重试')
-            } finally {
-              installing = false
-            }
-          }
-          warmSpeech()
-          return capabilities()
+        case 'importVoice':
+        case 'installVoice': {
+          if (installing) return await installing
+          // A reloaded window may rejoin a download, but must never start one.
+          const voice = activeVoice()
+          if (voice) return { voice: true, voiceSource: voice.source }
+          if (data === 'watch') return { voice: false }
+          if (selecting || config.voicePath) throw Error('请检查语音包路径')
+          const mode = op === 'importVoice' ? 'offline' : data === 'mirrors' ? 'mirrors' : 'direct'
+          voiceProgress = mode === 'offline' ? null : ''
+          installing = installSpeechPack(mode).finally(() => {
+            installing = null
+            voiceProgress = ''
+          })
+          return await installing
+        }
         case 'displays':
           return listDisplays(screen)
         case 'selectRegion':
@@ -2233,6 +2341,22 @@ function register() {
             session.submit(data)
           }
           break
+        case 'trialRunScroll': {
+          if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
+            throw Error('请先开启真实桌面控制后再实际执行')
+          }
+          supersedeSpeech()
+          geminiLive?.interrupt('superseded')
+          const activeControl = control
+          const capture = async (signal) => {
+            if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') return null
+            const frame = await snapshot(electron, activeControl, win, session.config.region, signal, false, {
+              overlay: overlayCaptureGuard,
+            })
+            return digest(frame)
+          }
+          return await runTrialScroll(session, activeControl, data, capture)
+        }
         case 'erase':
           mark({ name: 'clear' })
           break
@@ -2388,9 +2512,12 @@ function cancelExternalMcpTask() {
 
 if (!primaryInstance) app.quit()
 else app.whenReady().then(async () => {
+  const userDataDir = app.getPath('userData')
+  setCodexUserDataDir(userDataDir)
+  codexBootstrap = createCodexBootstrapController({ userDataDir })
   setup = createSetup({
     safeStorage: electron.safeStorage,
-    directory: app.getPath('userData'),
+    directory: userDataDir,
     base,
   })
   updater = createUpdater({
@@ -2437,14 +2564,8 @@ else app.whenReady().then(async () => {
       isMicOn: () => mic,
       isDesktopActive: () => !!control,
       isSelecting: () => !!selecting,
-      hasGlobalShortcut: () =>
-        Boolean(
-          shortcut ||
-            voiceShortcut ||
-            shortcutManager?.status()?.registered?.globalPtt ||
-            shortcutManager?.status()?.registered?.emergencyStop,
-        ),
-      canRevealListen: () => Boolean(modelFiles(config.voicePath) && !selecting),
+      hasGlobalShortcut: () => Boolean(shortcut || voiceShortcut),
+      canRevealListen: () => Boolean(activeVoiceDir() && !selecting),
       onStopAll: (reason) => suspendCaptureAndBridge(reason),
       onResumeDesktopGate: () => bridge?.resumeDesktop?.(),
       onRevealWindow: () => revealWindow(win),
@@ -2511,7 +2632,7 @@ else app.whenReady().then(async () => {
       electron.powerMonitor.getSystemIdleState(1) === 'locked' ||
       (process.platform === 'darwin' && macScreenLocked()),
     isCaptureBlocked: () => Boolean(trayController?.captureBlocked() || selecting || recordingShortcuts),
-    hasVoicePack: () => Boolean(modelFiles(config.voicePath)),
+    hasVoicePack: () => Boolean(activeVoiceDir()),
     isRealtimeActive: () => Boolean(liveMic || (audio.inputOwner && audio.inputOwner.id !== 'local-mic')),
     onStart: async (pttId) => {
       if (!win || win.isDestroyed() || selecting || recordingShortcuts || standby || (!control && !practiceReady)) {
@@ -2577,7 +2698,7 @@ else app.whenReady().then(async () => {
           send('globalPttBlocked', { reason: 'realtime-active', source: 'voiceToggle' })
           return
         }
-        if (!modelFiles(config.voicePath)) {
+        if (!activeVoiceDir()) {
           send('globalPttBlocked', { reason: 'voice-pack-missing', source: 'voiceToggle' })
           return
         }
@@ -2665,6 +2786,7 @@ else app.whenReady().then(async () => {
           ? { width: session.config.region.width, height: session.config.region.height }
           : null,
         guide: Boolean(session.config.guide),
+        dryRun: Boolean(session.config.dryRun),
         localOcr: Boolean(session.config.localOcr),
         phase: session.state.phase,
         pid: process.pid,
@@ -2714,6 +2836,8 @@ app.on('before-quit', () => {
 })
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  codexBootstrap?.cancel()
+  closeCodexRuntime()
   trayController?.destroy()
   void globalPttController?.dispose()
   shortcutManager?.unregisterAll()

@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { compareVersions, createUpdater, detectInstallTarget } from '../desktop/updater.mjs'
+import { MAX_UPDATE_BYTES, compareVersions, createUpdater, detectInstallTarget } from '../desktop/updater.mjs'
 
 const hexSha = (buf) => createHash('sha256').update(buf).digest('hex')
 
@@ -629,9 +629,121 @@ test('createUpdater rejects unsafe Windows installRoot and blocks concurrent/pos
     assert.equal(existsSync(stagedExe), true)
 
     const secondApply = await updater.apply()
-    assert.deepEqual(secondApply, { action: 'restarting' })
+    assert.equal(secondApply.action, 'restarting')
     assert.equal(spawned.length, 1)
     assert.equal(quitCount, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createUpdater supports bundled-voice installer sizes above 300 MiB up to MAX_UPDATE_BYTES (600 MiB) and blocks oversized payloads', async () => {
+  assert.equal(MAX_UPDATE_BYTES, 600 * 1024 * 1024)
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-size-'))
+  const baseUrl = 'https://releases.example.test/releases'
+
+  try {
+    // 1. Default MAX_UPDATE_BYTES accepts Content-Length > 300 MiB (e.g. 350 MiB bundled-voice installer)
+    //    at the header check and reaches body reading, whereas 600 MiB + 1 is rejected before reading body.
+    for (const { contentLength, expectBodyRead } of [
+      { contentLength: 350 * 1024 * 1024, expectBodyRead: true },
+      { contentLength: MAX_UPDATE_BYTES + 1, expectBodyRead: false },
+    ]) {
+      let bodyRead = false
+      const updater = createUpdater({
+        currentVersion: '0.6.2',
+        directory: join(dir, `case-${contentLength}`),
+        isPackaged: true,
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { SKYDIVE_UPDATE_URL: baseUrl },
+        installTarget: {
+          assetKey: 'darwin-arm64-dmg',
+          canInstallInPlace: true,
+          targetPath: join(dir, 'Open Skydive.app'),
+          installRoot: dir,
+        },
+        async fetchImpl(url) {
+          if (url.endsWith('/latest.json')) {
+            return new Response(
+              JSON.stringify({
+                version: '0.6.3',
+                tag: 'v0.6.3',
+                assets: {
+                  'darwin-arm64-dmg': {
+                    name: 'Open-Skydive-0.6.3-mac-arm64.dmg',
+                    url: `${baseUrl}/download/v0.6.3/Open-Skydive-0.6.3-mac-arm64.dmg`,
+                    sha256: 'a'.repeat(64),
+                  },
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-length': String(contentLength) }),
+            body: {
+              getReader() {
+                bodyRead = true
+                return {
+                  async read() {
+                    return { done: true, value: undefined }
+                  },
+                  async cancel() {},
+                  releaseLock() {},
+                }
+              },
+              async cancel() {},
+            },
+          }
+        },
+      })
+      const status = await updater.check()
+      assert.equal(status.phase, 'error')
+      assert.equal(bodyRead, expectBodyRead)
+    }
+
+    // 2. Streamed download enforces maxUpdateBytes on chunked responses without Content-Length and cleans up .part files.
+    const smallPayload = Buffer.alloc(1024, 0x42)
+    const smallSha = hexSha(smallPayload)
+    const capUpdater = createUpdater({
+      currentVersion: '0.6.2',
+      directory: join(dir, 'cap-data'),
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      maxUpdateBytes: 512,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      installTarget: {
+        assetKey: 'linux-x64-tar',
+        canInstallInPlace: true,
+        targetPath: join(dir, 'open-skydive', 'open-skydive'),
+        installRoot: join(dir, 'open-skydive'),
+      },
+      async fetchImpl(url) {
+        if (url.endsWith('/latest.json')) {
+          return new Response(
+            JSON.stringify({
+              version: '0.6.3',
+              tag: 'v0.6.3',
+              assets: {
+                'linux-x64-tar': {
+                  name: 'open-skydive-linux-x64.tar.gz',
+                  url: `${baseUrl}/download/v0.6.3/open-skydive-linux-x64.tar.gz`,
+                  sha256: smallSha,
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(smallPayload, { status: 200 })
+      },
+    })
+    assert.equal((await capUpdater.check()).phase, 'error')
+    assert.deepEqual(readdirSync(join(dir, 'cap-data', 'updates')), [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -651,6 +651,9 @@ test('Windows windowBounds converts physical GetWindowRect bounds to DIPs for th
   })
   api.windowRect = () => ({ left: 150, top: 90, right: 450, bottom: 390 })
   const target = driver.foreground()
+  api.rootAt = ({ x, y }) => x === 150 && y === 90 ? env.active : 7n
+  assert.equal(driver.trialWindowAt({ x: 100, y: 60 }, target), target)
+  assert.equal(driver.trialWindowAt({ x: 101, y: 60 }, target), null)
   assert.deepEqual(driver.windowBounds(target), { x: 100, y: 60, width: 200, height: 200 })
   env.pid++
   assert.equal(driver.windowBounds(target), null)

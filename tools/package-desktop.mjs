@@ -18,12 +18,13 @@ import {
   renameSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { modelName } from '../desktop/speech.mjs'
+import { modelManifest, modelName } from '../desktop/speech.mjs'
 import { manifest, root, sha256, stageApp } from './stage-app.mjs'
 
 export const PORTABLE_STEM = 'open-skydive-linux-x64'
@@ -36,15 +37,21 @@ export function appImageFilename(version = manifest.version) {
 export function parsePackageArgs(argv = []) {
   let appimage = false
   let tar = false
+  let withVoice = null
   let unknown = null
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
     if (arg === '--appimage') appimage = true
     else if (arg === '--tar') tar = true
-    else unknown = arg
+    else if (arg === '--with-voice' || arg.startsWith('--with-voice=')) {
+      const value = arg.includes('=') ? arg.slice('--with-voice='.length) : argv[++i]
+      if (!value || value.startsWith('--')) throw Error('Missing value for --with-voice')
+      withVoice = value
+    } else unknown = arg
   }
-  if (unknown) throw Error(`Unknown option: ${unknown} (expected --appimage and/or --tar)`)
+  if (unknown) throw Error(`Unknown option: ${unknown} (expected --appimage, --tar and/or --with-voice <path>)`)
   if (!appimage && !tar) tar = true
-  return { tar, appimage }
+  return withVoice ? { tar, appimage, withVoice } : { tar, appimage }
 }
 
 export function renderAppRun() {
@@ -136,7 +143,10 @@ export function populateAppDir({ appDir, bundleDir, version = manifest.version, 
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
-export function verifyAppDir(appDir, { version = manifest.version, expectedAppFiles = [] } = {}) {
+export function verifyAppDir(
+  appDir,
+  { version = manifest.version, expectedAppFiles = [], expectBundledVoice = false } = {},
+) {
   const issues = []
   const checkFile = (rel, { executable = false, png = false } = {}) => {
     const full = join(appDir, rel)
@@ -197,6 +207,21 @@ export function verifyAppDir(appDir, { version = manifest.version, expectedAppFi
     checkFile(join(appRoot, required))
   }
 
+  const voiceRel = join('usr/lib/open-skydive/resources/voice', modelName)
+  const voiceFull = join(appDir, voiceRel)
+  if (expectBundledVoice) {
+    checkFile(join(voiceRel, 'tokens.txt'))
+    checkFile(join(voiceRel, 'LICENSE-x-asr-model.txt'))
+    checkFile(join(voiceRel, 'NOTICE-x-asr-model.txt'))
+  }
+  if (existsSync(voiceFull)) {
+    for (const entry of readdirSync(voiceFull)) {
+      if (/\.py$/i.test(entry) || entry === 'test_wavs') {
+        issues.push(`unexpected upstream test artifact in bundled voice: ${entry}`)
+      }
+    }
+  }
+
   if (issues.length) {
     throw Error('AppDir verification failed:\n- ' + issues.join('\n- '))
   }
@@ -235,7 +260,7 @@ export async function packAppImage({
 }
 
 async function runCli() {
-  const { tar, appimage } = parsePackageArgs(process.argv.slice(2))
+  const { tar, appimage, withVoice } = parsePackageArgs(process.argv.slice(2))
   if (process.platform !== 'linux' || process.arch !== 'x64') throw Error('Build on Linux x64')
   const json = (file) => JSON.parse(readFileSync(join(root, file), 'utf8'))
   const lock = json('package-lock.json').packages
@@ -248,7 +273,8 @@ async function runCli() {
 
   const stage = mkdtempSync(join(tmpdir(), 'skydive-package-'))
   const bundle = join(stage, PORTABLE_STEM)
-  const app = join(bundle, 'resources/app')
+  const resources = join(bundle, 'resources')
+  const app = join(resources, 'app')
   const out = join(root, 'out')
 
   function copy(file, destination, executable = false) {
@@ -269,9 +295,17 @@ async function runCli() {
         `
       import koffi from 'koffi'
       import { createRequire } from 'node:module'
+      import { join } from 'node:path'
+      import { modelName, resolveVoice } from './desktop/speech.mjs'
       const { OnlineRecognizer } = createRequire(import.meta.url)('sherpa-onnx-node')
       if (![OnlineRecognizer, koffi.load].every(f => typeof f === 'function'))
         throw Error('Missing runtime dependency')
+      if (process.env.SKYDIVE_EXPECTED_RESOURCES) {
+        const found = resolveVoice({ env: {}, resourcesPath: process.env.SKYDIVE_EXPECTED_RESOURCES })
+        const expected = join(process.env.SKYDIVE_EXPECTED_RESOURCES, 'voice', modelName)
+        if (!found || found.source !== 'bundled' || found.dir !== expected)
+          throw Error('Bundled speech resolution failed')
+      }
     `,
       ],
       {
@@ -281,6 +315,7 @@ async function runCli() {
           PATH: process.env.PATH,
           LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
           ELECTRON_RUN_AS_NODE: '1',
+          ...(withVoice && { SKYDIVE_EXPECTED_RESOURCES: resources }),
         },
       },
     )
@@ -288,8 +323,10 @@ async function runCli() {
     const home = join(stage, 'mock home')
     const model = join(home, '.cache/open-skydive', modelName)
     mkdirSync(model, { recursive: true })
-    for (const file of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'])
-      writeFileSync(join(model, file), 'x')
+    for (const [file, [size]] of Object.entries(modelManifest)) {
+      writeFileSync(join(model, file), '')
+      truncateSync(join(model, file), size)
+    }
     execFileSync(join(bundle, 'install-voice'), [join(home, 'unused.tar.bz2')], {
       cwd: home,
       env: { HOME: home, PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH },
@@ -352,7 +389,7 @@ async function runCli() {
     const locales = join(dist, 'locales')
     for (const file of readdirSync(join(root, locales)))
       if (/^[\w-]+\.pak$/.test(file)) copy(join(locales, file), join(bundle, 'locales', file))
-    const stagedFiles = stageApp('linux-x64', app)
+    const stagedFiles = stageApp('linux-x64', app, { withVoice, resourcesDir: resources })
     writeFileSync(
       join(bundle, 'install-voice'),
       `#!/bin/sh
@@ -368,7 +405,11 @@ exec "$dir/open-skydive" "$dir/resources/app/tools/voice-install.mjs" "$@"
     if (appimage) {
       const appDir = join(stage, 'Open-Skydive.AppDir')
       populateAppDir({ appDir, bundleDir: bundle, version: manifest.version })
-      verifyAppDir(appDir, { version: manifest.version, expectedAppFiles: stagedFiles })
+      verifyAppDir(appDir, {
+        version: manifest.version,
+        expectedAppFiles: stagedFiles,
+        expectBundledVoice: Boolean(withVoice),
+      })
       const delivered = await packAppImage({ appDir, outDir: out, version: manifest.version })
       console.log(delivered.checksum)
     }

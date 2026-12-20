@@ -115,7 +115,15 @@ export async function checkIncrementalUI(browser, origin, lang) {
         window.calls.push(op)
         if (op === 'boot' && fresh) return empty
         if (op === 'exit') return window.receive('configured', empty.settings)
-        if (op === 'installVoice') return { voice: true }
+        if (op === 'importVoice') {
+          if (window.importError) return { error: window.importError }
+          return window.importResult || { canceled: true }
+        }
+        if (op === 'installVoice') {
+          if (!window.holdDownload) return { voice: true }
+          window.downloadMode = data
+          return new Promise((resolve) => { window.finishDownload = resolve })
+        }
         if (op === 'testMic') return (window.testingMic = data)
         if (op === 'voiceTest') {
           if (!data.stop && window.micBusy) return false
@@ -330,7 +338,61 @@ export async function checkIncrementalUI(browser, origin, lang) {
           window.globalPttEvents.push(data)
           return true
         }
-        if (op === 'saveConnection') {
+          if (op === 'discoverLocalModels') {
+            return {
+              services: [
+                { provider: 'ollama', endpoint: 'http://127.0.0.1:11434', baseUrl: 'http://127.0.0.1:11434/v1', status: 'unavailable', models: [] },
+                { provider: 'lmstudio', endpoint: 'http://127.0.0.1:1234', baseUrl: 'http://127.0.0.1:1234/v1', status: 'unavailable', models: [] },
+              ],
+            }
+          }
+          if (op === 'codexStatus') {
+            window.codexStatusCalls = (window.codexStatusCalls || 0) + 1
+            return window.mockCodexStatus || {
+              ok: false,
+              code: 'codexMissing',
+              installed: false,
+              cliVersion: '',
+              isolated: false,
+              loggedIn: false,
+              models: [],
+              defaultModel: '',
+              asset: {
+                target: 'darwin-arm64',
+                source: 'https://github.com/openai/codex/releases',
+                tag: 'rust-v0.179.0',
+                file: 'codex-aarch64-apple-darwin.tar.gz',
+                bytes: 119935290,
+                sha256: '284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60',
+                archiveType: 'tar.gz',
+                binaryName: 'codex',
+              },
+            }
+          }
+          if (op === 'codexPrepare') {
+            window.codexSources ??= []
+            window.codexSources.push(data)
+            window.receive('codexProgress', { phase: 'downloading', received: 60000000, total: 119935290, percent: 50, source: 'GitHub' })
+            if (window.mockCodexPrepareOutcome) return window.mockCodexPrepareOutcome
+            return { ok: true, version: '0.179.0', source: 'GitHub', tag: 'rust-v0.179.0' }
+          }
+          if (op === 'codexCancelPrepare') {
+            window.codexCancelPrepares = (window.codexCancelPrepares || 0) + 1
+            return true
+          }
+          if (op === 'codexLogin') {
+            return window.mockCodexLoginOutcome || { ok: true, code: 'ready', loggedIn: true, accountType: 'chatgpt', planType: 'plus' }
+          }
+          if (op === 'codexCancelLogin') {
+            window.codexCancelLogins = (window.codexCancelLogins || 0) + 1
+            return true
+          }
+          if (op === 'testConnection') {
+            window.testedConnections = window.testedConnections || []
+            window.testedConnections.push(data)
+            return 'vision'
+          }
+          if (op === 'saveConnection') {
           window.saved = { provider: data.provider, persist: data.persist }
           return {
             ...empty,
@@ -342,8 +404,60 @@ export async function checkIncrementalUI(browser, origin, lang) {
         }
         if (op === 'configure') {
           if (location.search.includes('setup-error')) throw Error('Setup failed')
+          if (window.mockConfigureDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, window.mockConfigureDelayMs))
+          }
+          if (window.mockTrialPermDeny && data?.desktop && !data?.dryRun) {
+            throw Error('请在“隐私与安全性 → 辅助功能”中授权当前应用，然后重试')
+          }
           window.applied = data
+          window.configuredHistory ??= []
+          window.configuredHistory.push(data)
           window.receive('configured', data)
+        }
+        if (op === 'submit') {
+          window.submittedCommands ??= []
+          window.submittedCommands.push(data)
+          if (window.trialSession) {
+            window.trialSession.submit(data)
+            return
+          }
+          if (window.applied?.dryRun) {
+            window.receive('state', {
+              phase: 'done',
+              dryRun: true,
+              executed: false,
+              text: '预演完成（未执行真实输入）：' + data,
+            })
+          }
+        }
+        if (op === 'trialRunScroll') {
+          window.trialScrolls ??= []
+          window.trialScrolls.push(data)
+          if (window.mockTrialScrollMode === 'outside') {
+            throw Error('目标窗口已移动到其他显示器或共享区域外，已退出桌面控制，请重新选择屏幕')
+          }
+          if (window.mockTrialScrollMode === 'no_change') {
+            return {
+              ok: false,
+              executed: true,
+              dryRun: false,
+              observedChange: false,
+              reason: 'no_visible_change',
+              message: '未观察到目标窗口发生可见滚动，请确认所选窗口处于可滚动位置后重试',
+            }
+          }
+          if (window.mockTrialScrollMode === 'slow') await new Promise((resolve) => setTimeout(resolve, 180))
+          const scroll = data.undo ? window.trialScrolls.at(-2) : data
+          const dy = scroll.direction === 'up' ? -scroll.distance : scroll.distance
+          return {
+            ok: true,
+            executed: true,
+            dryRun: false,
+            observedChange: true,
+            targetName: 'Browser',
+            dy: data.undo ? -dy : dy,
+          }
         }
         if (op === 'layout') {
           window.layouts ??= []
@@ -352,6 +466,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'review') {
           window.reviewed ??= []
           window.reviewed.push(data)
+          window.trialSession?.review(data.id, data.accept)
         }
         if (op === 'mic' && data && typeof data === 'object') {
           window.pttCalls ??= []
@@ -469,6 +584,64 @@ export async function checkIncrementalUI(browser, origin, lang) {
   }
   await page.goto(url + '&fresh')
   await page.waitForSelector('body[data-ready=yes]')
+  await $('welcomeVoice').click()
+  await $('launchImportVoice').click()
+  assert(await $('launchVoice').isEnabled())
+  assert(await $('launchVoiceState').isHidden())
+  await page.evaluate(() => { window.importError = '离线语音归档校验失败，请确认文件完整且为官方中英语音包' })
+  await $('launchImportVoice').click()
+  assert.match(await $('launchVoiceState').innerText(), lang === 'en' ? /SHA-256/ : /校验失败/)
+  assert(await $('launchMirrorRetry').isHidden())
+  await $('launchSettings').click()
+  assert.match(await $('voiceNote').innerText(), lang === 'en' ? /SHA-256/ : /校验失败/)
+  await page.evaluate(() => {
+    delete window.importError
+    window.importResult = { voice: true, voiceSource: 'cache' }
+  })
+  await $('importVoice').click()
+  assert(await $('downloadVoice').isHidden())
+  assert(await $('importVoice').isHidden())
+  await $('closeSettings').click()
+  assert(await $('checkPhrase').isEnabled())
+  assert.equal(await page.evaluate(() => window.calls.includes('installVoice')), false)
+
+  await page.goto(url + '&fresh')
+  await page.waitForSelector('body[data-ready=yes]')
+  await $('welcomeVoice').click()
+  await page.evaluate(() => { window.holdDownload = true })
+  await $('launchVoice').click()
+  await emit('voiceProgress', '35.2 MB 27%')
+  await $('launchSettings').click()
+  const noteInView = () => $('voiceNote').evaluate((note) => {
+    const box = document.querySelector('#settings').getBoundingClientRect()
+    const rect = note.getBoundingClientRect()
+    return rect.height > 0 && rect.top >= box.top && rect.bottom <= box.bottom
+  })
+  assert(await noteInView(), 'Opening settings should show the current download')
+  assert(await $('downloadVoice').isDisabled())
+  assert(await $('importVoice').isDisabled())
+  assert.match(await $('voiceNote').innerText(), /35\.2 MB 27%/)
+  await emit('voiceProgress', '70.4 MB 55%')
+  await emit('displays', [])
+  await $('closeSettings').click()
+  assert.match(await $('launchVoiceState').innerText(), /70\.4 MB 55%/)
+  assert.equal(await page.evaluate(() => window.calls.filter((op) => op === 'installVoice').length), 1)
+  await page.evaluate(() => window.finishDownload({ voice: false, offerMirrors: true }))
+  await $('launchMirrorRetry').waitFor()
+  assert(await $('launchVoice').isEnabled())
+  await $('launchSettings').click()
+  assert(await noteInView())
+  await $('mirrorRetry').click()
+  assert.equal(await page.evaluate(() => window.downloadMode), 'mirrors')
+  assert(await $('mirrorRetry').isHidden())
+  assert.doesNotMatch(await $('voiceNote').innerText(), /55%/)
+  await page.evaluate(() => window.finishDownload({ voice: true }))
+  await $('downloadVoice').waitFor({ state: 'hidden' })
+  await $('closeSettings').click()
+  assert(await $('checkPhrase').isEnabled())
+  assert(await $('launchMirrorRetry').isHidden())
+  await page.goto(url + '&fresh')
+  await page.waitForSelector('body[data-ready=yes]')
   assert(await $('launchDemo').isVisible())
   assert(await $('launchKey').isHidden())
   assert(await $('launchStart').isDisabled())
@@ -544,6 +717,24 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.deepEqual(await page.evaluate(() => window.openedSettings), ['microphone', 'accessibility'])
   await screenshot('connect')
   await desktopOptions()
+  await $('launchKey').fill('dummy-local-fixture')
+  assert(await $('launchTest').isEnabled())
+  assert(await $('launchStart').isEnabled())
+  await $('launchReselectIntent').click()
+  assert.equal(await $('launchKey').inputValue(), '')
+  assert(await $('launchTest').isDisabled())
+  assert(await $('launchStart').isDisabled())
+  await $('launchCustom').click()
+  await $('launchCustomBaseUrl').fill('https://example.invalid/v1')
+  await $('launchCustomModel').fill('example-model')
+  await $('launchCustomKey').fill('dummy-local-fixture')
+  assert(await $('launchCustomApply').isEnabled())
+  await $('launchReselectIntent').click()
+  assert.equal(await $('launchCustomKey').inputValue(), '')
+  assert(await $('launchCustomApply').isDisabled())
+  assert(await $('launchCustomTest').isDisabled())
+  assert(await $('launchStart').isDisabled())
+  await $('launchApiKey').click()
   await $('launchDeepSeek').click()
   await $('launchKey').fill('dummy-local-fixture')
   await $('launchPersist').check()
@@ -630,6 +821,24 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.goto(url + '&locked')
   await page.waitForSelector('body.standby')
   assert(await $('launchGuideRow').isHidden())
+  // Leaving standby to full desktop setup while locked: clicking an intent card must open its panel cleanly,
+  // and post-test hint in switching mode must point to the visible "Use connection" (#launchSaveApiKey) button.
+  await $('launchBack').click()
+  await $('welcomeDesktop').click()
+  assert(await $('launchUnlock').isVisible())
+  assert(await $('launchSwitchConnection').isVisible())
+  await $('launchApiKey').click()
+  assert(await $('launchCredentials').isVisible())
+  assert(await $('launchSaveApiKey').isVisible())
+  assert(await $('launchStart').isHidden())
+  assert(await $('launchCancelSwitch').isVisible())
+  await $('launchKey').fill('local-switch-test-key')
+  await $('launchTest').click()
+  await $('launchTestResult').waitFor()
+  assert.match(await $('launchTestResult').innerText(), lang === 'en' ? /Use connection/i : /应用连接/)
+  await $('launchCancelSwitch').click()
+  assert(await $('launchCredentials').isHidden())
+  assert(await $('launchUnlock').isVisible())
   await $('launchUnlock').click()
   assert(await $('launchGuideRow').isVisible())
   assert(await $('launchKey').isHidden())
@@ -1473,13 +1682,125 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.goto(url + '&shortcut-conflict&no-login-item')
   await page.waitForSelector('body[data-ready=yes]')
   await $('welcomeDesktop').click()
+  assert(await $('launchCodex').isVisible())
+  assert(await $('launchApiKey').isVisible())
   assert(await $('launchLocal').isVisible())
-  assert.equal((await $('launchLocal').innerText()).trim(), lang === 'en' ? 'Local models' : '本机模型')
+  assert(await $('launchCustom').isVisible())
+  assert.match((await $('launchLocal').innerText()).trim(), lang === 'en' ? /Connect local service/i : /连接已有本机服务/)
   assert(await $('launchSummary').isVisible())
   assert.match(await $('launchSummary').innerText(), lang === 'en' ? /shortcut conflict/i : /快捷键.*冲突/)
+  // Keyless / API Key default view never queried Codex status
+  assert.equal(await page.evaluate(() => window.codexStatusCalls || 0), 0)
+  // ChatGPT account intent: missing component displays pinned source/tag/filename/size, then existing login requires explicit reuse confirmation
+  await $('launchCodex').click()
+  assert(await $('launchCodexPanel').isVisible())
+  await $('launchCodexPrepBox').waitFor()
+  assert.match(await $('launchCodexAssetMeta').innerText(), /github\.com\/openai\/codex\/releases/)
+  assert.match(await $('launchCodexAssetMeta').innerText(), /rust-v0\.179\.0/)
+  assert.match(await $('launchCodexAssetMeta').innerText(), /codex-aarch64-apple-darwin\.tar\.gz/)
+  assert(await $('launchCodexMirrorOption').isHidden())
+  await page.evaluate(() => {
+    window.mockCodexPrepareOutcome = { ok: false, code: 'downloadFailed', offerMirrors: true }
+  })
+  await $('launchCodexPrepare').click()
+  await $('launchCodexMirrorOption').waitFor()
+  assert.match(await $('launchCodexMirrorOption').innerText(), lang === 'en' ? /IP address/ : /IP 地址/)
+  await $('launchCodexPrepare').click()
+  assert.deepEqual(await page.evaluate(() => window.codexSources), ['direct', 'direct'])
+  await page.evaluate(() => {
+    delete window.mockCodexPrepareOutcome
+    window.mockCodexStatus = {
+      ok: true,
+      code: 'ready',
+      installed: true,
+      cliVersion: '0.179.0',
+      isolated: true,
+      loggedIn: true,
+      accountType: 'chatgpt',
+      planType: 'plus',
+      models: [{ id: 'gpt-6.3-astra', isDefault: true, supportsImage: true }],
+      defaultModel: 'gpt-6.3-astra',
+    }
+  })
+  await $('launchCodexMirrorRetry').click()
+  await $('launchCodexReuseBox').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.codexSources), ['direct', 'direct', 'mirrors'])
+  assert(await $('launchCodexMirrorOption').isHidden())
+  assert.match(
+    await $('launchCodexReuseText').innerText(),
+    lang === 'en' ? /Existing ChatGPT sign-in detected/i : /检测到本机已有 ChatGPT 登录状态/,
+  )
+  assert(await $('launchCodexTestBox').isHidden())
+  assert(await $('launchCodexApplyBox').isHidden())
+  async function respondToLogin(button, accept) {
+    const [message] = await Promise.all([
+      page.waitForEvent('dialog').then(async (dialog) => {
+        await (accept ? dialog.accept() : dialog.dismiss())
+        return dialog.message()
+      }),
+      $(button).click(),
+    ])
+    assert.match(message, lang === 'en' ? /shared Codex account.*This session only/ : /共享账号.*仅本次/)
+  }
+  const loginCount = () => page.evaluate(() => window.calls.filter((op) => op === 'codexLogin').length)
+  await respondToLogin('launchCodexRelogin', false)
+  assert.equal(await loginCount(), 0)
+  await page.evaluate(() => { window.mockCodexLoginOutcome = { ok: false, code: 'timeout' } })
+  await respondToLogin('launchCodexRelogin', true)
+  assert.equal(await loginCount(), 1)
+  assert.match(await $('launchCodexStatus').innerText(), lang === 'en' ? /timed out/ : /超时/)
+  assert.equal(await $('launchCodexStatus').getAttribute('data-error'), 'yes')
+  assert(await $('launchCodexApplyBox').isHidden())
+  await page.evaluate(() => { window.mockCodexLoginOutcome = { ok: false, code: 'cancelled' } })
+  await respondToLogin('launchCodexRelogin', true)
+  assert.match(await $('launchCodexStatus').innerText(), lang === 'en' ? /cancelled/ : /已取消/)
+  assert.equal(await $('launchCodexStatus').getAttribute('data-error'), 'no')
+  await $('launchCodexReuseConfirm').click()
+  assert.equal(await loginCount(), 2)
+  assert.doesNotMatch(await $('launchCodexStatus').innerText(), /cancelled|已取消/)
+  assert(await $('launchCodexTestBox').isVisible())
+  assert(await $('launchCodexApplyBox').isVisible())
+  assert.match(
+    await $('launchCodexTestNote').innerText(),
+    lang === 'en' ? /only means the model handled the test request/i : /兼容性测试通过只表示能处理测试请求/,
+  )
+  await $('launchCodexTest').click()
+  await $('launchCodexTestResult').waitFor()
+  assert.match(
+    await $('launchCodexTestResult').innerText(),
+    lang === 'en' ? /Compatibility test passed/i : /兼容性测试通过/,
+  )
+  // Local service empty state shows fallback trial & reselect without downloading/starting services
   await $('launchLocal').click()
-  if (await $('launchLocalPanel').isVisible()) await $('launchLocalManual').click()
+  if (await $('launchLocalPanel').isVisible()) {
+    assert(await $('launchFallbackTrial').isVisible())
+    assert(await $('launchReselectIntent').isVisible())
+    await $('launchLocalManual').click()
+  }
   assert.equal(await $('provider').inputValue(), 'ollama')
+  await page.evaluate(() => {
+    window.readyCodexStatus = window.mockCodexStatus
+    delete window.mockCodexStatus
+    window.mockCodexPrepareOutcome = { ok: false, code: 'downloadFailed', offerMirrors: true }
+  })
+  await $('provider').selectOption('codex')
+  await $('codexPrepare').click()
+  await $('codexMirrorOption').waitFor()
+  assert.match(await $('codexMirrorOption').innerText(), lang === 'en' ? /IP address/ : /IP 地址/)
+  await page.evaluate(() => {
+    window.mockCodexStatus = window.readyCodexStatus
+    delete window.mockCodexPrepareOutcome
+  })
+  await $('codexMirrorRetry').click()
+  await $('codexReuseBox').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.codexSources.slice(-2)), ['direct', 'mirrors'])
+  await respondToLogin('codexRelogin', false)
+  assert.equal(await loginCount(), 2)
+  await respondToLogin('codexRelogin', true)
+  assert.match(await $('codexStatusText').innerText(), lang === 'en' ? /cancelled/ : /已取消/)
+  assert(await $('codexReuseConfirm').isVisible())
+  assert(await $('saveConnection').isDisabled())
+  await $('provider').selectOption('ollama')
   assert(await $('residentBox').isVisible())
   await $('residentBox').locator('summary').click()
   assert.equal(await $('trayEnabled').isChecked(), false)
@@ -1798,7 +2119,249 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('mic').click()
   await page.waitForSelector('#mic[aria-pressed="false"]')
 
+  // Keyless real-desktop trial & dry-run rehearsal (bilingual, zero network requests).
+  const trialNetworkRequests = []
+  const onTrialRequest = (req) => {
+    const reqUrl = req.url()
+    if (!reqUrl.startsWith(origin) && !reqUrl.startsWith('data:')) trialNetworkRequests.push(reqUrl)
+  }
+  page.on('request', onTrialRequest)
+  try {
+    // 1. Fresh install Welcome shows #welcomeTrial as primary entry alongside practice, voice, and desktop setup.
+    await page.goto(url + '&fresh')
+    await page.waitForSelector('body[data-ready=yes]')
+    assert(await $('welcomeTrial').isVisible())
+    assert.equal(
+      await $('welcomeTrial').innerText(),
+      lang === 'en' ? 'Try on your real desktop — no account' : '无需账号，试用真实桌面',
+    )
+    assert(await $('launchDemo').isVisible())
+    assert(await $('welcomeVoice').isVisible())
+    assert(await $('welcomeDesktop').isVisible())
+
+    // 2. Configured user standby lands directly on floating bar, and #reopenLaunch in settings reopens Welcome.
+    await page.goto(url + '&standby')
+    await page.waitForSelector('body.standby[data-ready=yes]')
+    assert(await $('welcome').isHidden())
+    await $('launchSettings').click()
+    assert(await $('reopenLaunch').isVisible())
+    await $('reopenLaunch').click()
+    await $('welcome').waitFor({ state: 'visible' })
+    assert(await $('welcomeTrial').isVisible())
+
+    // 3. openKeylessTrial() jumps directly from #launchDesktop to #launchTrial, and #trialConnectModel returns to #launchDesktop.
+    await $('welcomeDesktop').click()
+    assert(await $('launchDesktop').isVisible())
+    assert.equal(await page.evaluate(() => typeof window.openKeylessTrial), 'function')
+    assert.equal(await page.evaluate(() => window.openKeylessTrial()), true)
+    assert(await $('launchTrial').isVisible())
+    assert(await $('launchDesktop').isHidden())
+    await $('trialConnectModel').click()
+    assert(await $('launchDesktop').isVisible())
+    await page.evaluate(() => window.openKeylessTrial())
+    assert(await $('launchTrial').isVisible())
+
+    // 4. Step 1: Dry-run preview (dryRun: true) works without Accessibility permission or mic permission.
+    await emit('displays', [
+      { id: 1, primary: true, label: 'Built-in', bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 }, scaleFactor: 2 },
+    ])
+    await page.evaluate(() => {
+      window.submittedCommands = []
+      window.configuredHistory = []
+      window.openedSettings = []
+      window.trialScrolls = []
+      window.layouts = []
+      window.mockTrialPermDeny = true
+    })
+    await $('trialStartPreview').click()
+    await page.waitForSelector('#trialModeBadge[data-mode="dry-run"]')
+    assert.equal(await page.evaluate(() => window.applied.dryRun), true)
+    assert.equal(await page.evaluate(() => window.applied.desktop), true)
+    assert.equal(await page.evaluate(() => window.applied.mode), 'local')
+    // Floating trial mode hides header controls (#launchSettings, #language, #minimize, #maximize) and never collapses layout via hidden #dock.
+    assert(await $('launchSettings').isHidden())
+    assert(await $('language').isHidden())
+    assert(await $('minimize').isHidden())
+    assert(await $('maximize').isHidden())
+    await page.waitForTimeout(40)
+    assert.equal(
+      await page.evaluate(() => (window.layouts || []).some((h) => h <= 82)),
+      false,
+      'floating trial mode must never send a collapsed layout height from hidden #dock',
+    )
+    assert.equal(
+      await page.evaluate(() => window.submittedCommands[0]),
+      lang === 'en' ? 'scroll down a little' : '向下滚动一点',
+    )
+    assert(await $('trialUndoScroll').isHidden())
+
+    // Quick example buttons & typed local commands work offline without mic.
+    await page.locator('#trialExamples button[data-trial-cmd="mark"]').click()
+    await $('trialCommand').fill(lang === 'en' ? 'clear marks' : '清除标注')
+    await $('trialSend').click()
+    assert.deepEqual(
+      await page.evaluate(() => window.submittedCommands.slice(-2)),
+      lang === 'en'
+        ? ['mark 500,500 Target area', 'clear marks']
+        : ['圈出 500,500 试用标注', '清除标注'],
+    )
+
+    // Out-of-scope natural language command shows local command examples without network calls.
+    await $('trialCommand').fill(lang === 'en' ? 'summarize this entire webpage' : '帮我总结这个网页')
+    await $('trialSend').click()
+    assert(await $('trialUnsupportedHelp').isVisible())
+    assert((await page.locator('#trialSupportedExamples button').count()) >= 4)
+
+    // 5. Step 2: Permission denied shows OS recovery steps, opens system settings, and allows continuing dry-run or practice canvas.
+    await $('trialExecute').click()
+    assert(await $('trialPermissionHelp').isVisible())
+    assert.match(
+      await $('trialPermSteps').innerText(),
+      lang === 'en' ? /Privacy & Security/ : /隐私与安全性.*辅助功能/,
+    )
+    await $('trialOpenAccessibility').click()
+    assert.deepEqual(await page.evaluate(() => window.openedSettings), ['accessibility'])
+    assert(await $('trialUndoScroll').isHidden())
+    await $('trialContinueDryRun').click()
+    await page.waitForSelector('#trialModeBadge[data-mode="dry-run"]')
+    assert(await $('trialPermissionHelp').isHidden())
+
+    // 6. Step 2: Target window outside shared area (#143) stops execution and prompts reselect without marking success.
+    await $('trialCommand').fill(lang === 'en' ? 'scroll up 50' : '向上滚动 50')
+    await $('trialSend').click()
+    assert.equal(await $('trialScrollAmount').innerText(), '↑ 50')
+    await page.evaluate(() => {
+      window.mockTrialPermDeny = false
+      window.mockTrialScrollMode = 'outside'
+    })
+    await $('trialExecute').click()
+    await page.waitForSelector('#trialModeBadge[data-mode="warn"]')
+    assert.deepEqual(await page.evaluate(() => window.trialScrolls.at(-1)), { direction: 'up', distance: 50 })
+    assert(await $('trialReselect').isVisible())
+    assert(await $('trialUndoScroll').isHidden())
+    assert.match(
+      await $('trialStatus').innerText(),
+      lang === 'en' ? /outside the shared area/ : /共享区域外/,
+    )
+
+    // 7. Retry the previewed scroll, then undo only that scroll.
+    await page.evaluate(() => {
+      window.mockTrialScrollMode = 'ok'
+      window.trialScrolls = []
+    })
+    await $('trialExecute').click()
+    await page.waitForSelector('#trialModeBadge[data-mode="real-done"]')
+    assert.equal(await page.evaluate(() => window.applied.dryRun), false)
+    assert(await $('trialUndoScroll').isVisible())
+    await $('trialUndoScroll').click()
+    await page.waitForFunction(() => (window.trialScrolls?.length ?? 0) === 2)
+    assert.deepEqual(await page.evaluate(() => window.trialScrolls), [{ direction: 'up', distance: 50 }, { undo: true }])
+    assert(await $('trialUndoScroll').isHidden())
+    for (const [command, direction, distance] of [['scroll down 50', 'down', 50], ['向上滚动 730', 'up', 730]]) {
+      await $('trialCommand').fill(command)
+      await $('trialSend').click()
+      assert.deepEqual(await page.evaluate(() => window.trialScrolls.at(-1)), { direction, distance })
+    }
+
+    // Exercise the real local parser and approval path, replacing only the OS driver.
+    await page.evaluate(async () => {
+      const { Session } = await import('/src/session.mjs')
+      window.trialKeys = []
+      window.trialSession = new Session({
+        focusToken: () => 42,
+        perform: (a) => window.trialKeys.push(a.key),
+      }, (state) => window.receive('state', state))
+      Object.assign(window.trialSession.config, window.applied)
+    })
+    for (const accept of [false, true]) {
+      await $('trialCommand').fill(lang === 'en' ? 'page down' : '下一页')
+      await $('trialSend').click()
+      await $('review').waitFor({ state: 'visible' })
+      assert(await $('allow').isVisible() && await $('deny').isVisible())
+      assert.deepEqual(await page.evaluate(() => window.trialKeys), [])
+      await $(accept ? 'allow' : 'deny').click()
+      await $('review').waitFor({ state: 'hidden' })
+      assert.deepEqual(await page.evaluate(() => window.trialKeys), accept ? ['pagedown'] : [])
+      assert.equal(await $('feedback').evaluate((el) => el.parentElement.id), 'dock')
+    }
+    await page.evaluate(() => { delete window.trialSession })
+
+    // Stop during a pending slow scroll discards any late result.
+    await page.evaluate(() => {
+      window.mockTrialScrollMode = 'slow'
+      window.calls = []
+    })
+    await $('trialExecute').click()
+    await $('trialStop').click()
+    await page.waitForTimeout(240)
+    assert.equal(await page.evaluate(() => window.calls.includes('stop')), true)
+    assert.match(await $('trialStatus').innerText(), lang === 'en' ? /Stopped/ : /已停止/)
+    await $('trialExecute').click()
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(240)
+    assert(await $('trialUndoScroll').isHidden())
+    assert.match(await $('trialStatus').innerText(), lang === 'en' ? /Stopped/ : /已停止/)
+
+    // End trial returns cleanly to Welcome without flashing #launchDesktop mid-teardown.
+    await page.evaluate(() => {
+      window.mockConfigureDelayMs = 40
+      window.launchDesktopFlashed = false
+      const target = document.getElementById('launchDesktop')
+      window._trialFlashObs = new MutationObserver(() => {
+        if (!target.hidden) window.launchDesktopFlashed = true
+      })
+      window._trialFlashObs.observe(target, { attributes: true, attributeFilter: ['hidden'] })
+    })
+    await $('trialEnd').click()
+    await $('welcome').waitFor({ state: 'visible' })
+    await page.evaluate(() => {
+      window._trialFlashObs?.disconnect()
+      window.mockConfigureDelayMs = 0
+    })
+    assert.equal(await page.evaluate(() => window.launchDesktopFlashed), false)
+    assert.equal(await page.evaluate(() => document.body.classList.contains('trial-floating')), false)
+
+    // 8. openKeylessTrial() called from an active non-trial desktop session enters non-floating setup deterministically and sequences teardown before dry-run.
+    await emit('configured', {
+      desktop: true,
+      mode: 'vision',
+      modelSlot: 'deepseek',
+      dryRun: false,
+      guide: false,
+      speed: 'fast',
+    })
+    await page.evaluate(() => {
+      window.configuredHistory = []
+      window.mockConfigureDelayMs = 80
+      window.mockTrialPermDeny = false
+    })
+    assert.equal(await page.evaluate(() => window.openKeylessTrial()), true)
+    assert(await $('launchTrial').isVisible())
+    assert.equal(await $('trialModeBadge').getAttribute('data-mode'), 'setup')
+    assert.equal(await page.evaluate(() => document.body.classList.contains('trial-floating')), false)
+    // Clicking Start Preview immediately waits for desktop teardown before applying dry-run.
+    await $('trialStartPreview').click()
+    await page.waitForSelector('#trialModeBadge[data-mode="dry-run"]')
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.configuredHistory.map((c) => ({ desktop: Boolean(c.desktop), dryRun: Boolean(c.dryRun) })),
+      ),
+      [
+        { desktop: false, dryRun: false },
+        { desktop: true, dryRun: true },
+      ],
+    )
+    await page.evaluate(() => {
+      window.mockConfigureDelayMs = 0
+    })
+    await $('trialEnd').click()
+    await $('welcome').waitFor({ state: 'visible' })
+    assert.deepEqual(trialNetworkRequests, [], 'keyless desktop trial must make zero external network requests')
+  } finally {
+    page.off('request', onTrialRequest)
+  }
+
   assert.deepEqual(errors, [])
   await page.close()
-  console.log(lang, 'incremental speech consent, hints and canvas isolation OK')
+  console.log(lang, 'incremental speech consent, hints, keyless trial and canvas isolation OK')
 }
