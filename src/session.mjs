@@ -423,7 +423,8 @@ const staleMessages = {
 function liveErrorOutcome(task, error, dryRun = false) {
   const msg = error?.message || '操作中断'
   const executedActions = task.history.slice()
-  const acted = !dryRun && task.history.some(isInput)
+  // A driver can fail partway through a multi-chunk input, before history is updated.
+  const acted = !dryRun && (task.inputInFlight || task.history.some(isInput))
   // Once at least one real input was already dispatched to the OS, any
   // subsequent verification failure, focus switch or error MUST report
   // status="unknown" with executed=true so the model never retries blindly.

@@ -24,6 +24,7 @@ import {
   resolveOpenAiRealtimeApiKey,
   submitRealtimeProposal,
 } from '../desktop/openai-realtime.mjs'
+import { openMac } from '../desktop/macos.mjs'
 import { tagLiveFrame } from '../desktop/landmarks.mjs'
 import { LiveAudioPlayer } from '../ui/live-audio.mjs'
 
@@ -80,6 +81,14 @@ async function createMockRealtimeWsServer() {
       sendJson(obj) {
         if (this.closed) return
         socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8')))
+      },
+      sendTool(item) {
+        const id = 'resp_' + item.call_id
+        this.sendJson({ type: 'response.created', response: { id, status: 'in_progress' } })
+        this.sendJson({
+          type: 'response.done',
+          response: { id, status: 'completed', output: [{ type: 'function_call', status: 'completed', ...item }] },
+        })
       },
       drop() {
         this.closed = true
@@ -260,6 +269,219 @@ async function waitForToolOutput(conn, callId) {
   )
   return JSON.parse(msg.item.output)
 }
+
+async function connectedRealtime(t, handlers, options = {}) {
+  const mock = await createMockRealtimeWsServer()
+  const live = new OpenAiRealtimeSession({ apiKey: 'sk-test-key', endpoint: mock.endpoint, tagFrame, ...options }, handlers)
+  t.after(async () => {
+    live.close()
+    await mock.close()
+  })
+  const pending = mock.nextConnection(0)
+  const ready = live.connect()
+  const conn = await pending
+  await conn.waitForMessage((m) => m.type === 'session.update')
+  conn.sendJson({ type: 'session.updated' })
+  await ready
+  return { live, conn }
+}
+
+test('only completed responses may submit actions, even if the arguments arrived before cancellation', async (t) => {
+  const proposed = []
+  const transcripts = []
+  const { live, conn } = await connectedRealtime(t, {
+    onTranscript: (entry) => transcripts.push(entry.text),
+    onProposeActions(entry) {
+      proposed.push(entry.callId)
+      return { status: 'executed', executed: true }
+    },
+  })
+  live.setScreenSharing(true)
+  for (const [status, itemStatus] of [
+    ['cancelled', 'completed'], ['incomplete', 'incomplete'], ['failed', 'completed'],
+    ['completed', 'incomplete'], ['completed', 'in_progress'], ['completed', 'completed'],
+  ]) {
+    const id = status + '_' + itemStatus
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const args = {
+      name: LIVE_TOOL_NAME,
+      call_id: 'call_' + id,
+      arguments: JSON.stringify({ frameId, goal: 'scroll', actions: [{ name: 'scroll', dy: 120 }] }),
+    }
+    conn.sendJson({ type: 'response.created', response: { id, status: 'in_progress' } })
+    conn.sendJson({
+      type: 'response.function_call_arguments.done', response_id: id, item_id: 'fc_' + id, output_index: 0, ...args,
+    })
+    // Use the next socket message as a barrier, without a timing-dependent sleep.
+    conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', transcript: id })
+    await waitUntil(() => transcripts.includes(id))
+    assert.deepEqual(proposed, [])
+    const output = [{ type: 'function_call', id: 'fc_' + id, status: itemStatus, ...args }]
+    conn.sendJson({ type: 'response.done', response: { id: 'old', status: 'completed', output } })
+    conn.sendJson({ type: 'response.done', response: { id, status, output } })
+    await waitUntil(() => !live.responseActive)
+    if (status === 'completed' && itemStatus === 'completed') {
+      assert.equal((await waitForToolOutput(conn, args.call_id)).status, 'executed')
+      assert.deepEqual(proposed, [args.call_id])
+    } else {
+      assert.deepEqual(proposed, [])
+      assert.equal(live.pendingCalls.size, 0)
+    }
+  }
+})
+
+test('unknown outcomes block fresh call IDs and automatic follow-ups until a new voice input is committed', async (t) => {
+  let scrolls = 0
+  const session = new Session({
+    focusToken: () => 'win-1',
+    async plan(task) {
+      if (task.rounds > 1) throw Error('未能确认目标变化')
+      task.observe({ hash: 'first' })
+      return task.live.actions
+    },
+    async perform() { scrolls++ },
+  }, () => {}, { countdownMs: 0 })
+  session.config = { ...defaults, desktop: true, mode: 'vision', brain: 'single', countdown: false }
+  const { live, conn } = await connectedRealtime(t, {
+    onProposeActions: (entry) => submitRealtimeProposal(session, entry),
+  })
+  live.setScreenSharing(true)
+  const scroll = async (id) => {
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    conn.sendTool({
+      name: LIVE_TOOL_NAME,
+      call_id: id,
+      arguments: JSON.stringify({ frameId, goal: 'scroll', actions: [{ name: 'scroll', dy: 120 }] }),
+    })
+    return waitForToolOutput(conn, id)
+  }
+  assert.equal((await scroll('first')).status, 'unknown')
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'new' })
+  assert.equal((await scroll('retry')).reason, 'new_user_input_required')
+  assert.equal(scrolls, 1)
+  assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new' })
+  assert.equal((await scroll('new-instruction')).status, 'unknown')
+  assert.equal(scrolls, 2)
+})
+
+test('focus loss between macOS typing chunks reports uncertain dispatch instead of a retryable failure', async (t) => {
+  let pid = process.pid + 1
+  let typed = ''
+  const driver = openMac({ screen: {} }, null, {
+    foreground: () => pid,
+    counter: () => 0,
+    pressed: () => false,
+    screenLocked: () => false,
+    unicode(bytes, _count, down) {
+      if (down) {
+        typed += bytes.toString('utf16le')
+        pid++
+      }
+    },
+    close() {},
+  })
+  t.after(() => driver.close())
+  const session = new Session({
+    focusToken: () => pid,
+    async plan(task) {
+      task.observe({ hash: 'first' })
+      return task.live.actions
+    },
+    perform: (a, _cfg, signal) => driver.type(a.text, signal),
+  }, () => {}, { countdownMs: 0 })
+  session.config = { ...defaults, desktop: true, mode: 'vision', brain: 'single', countdown: false }
+  const { live, conn } = await connectedRealtime(t, {
+    onProposeActions: (entry) => submitRealtimeProposal(session, entry),
+  })
+  live.setScreenSharing(true)
+  const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+  conn.sendTool({
+    name: LIVE_TOOL_NAME, call_id: 'partial',
+    arguments: JSON.stringify({ frameId, goal: 'type', actions: [{ name: 'type', text: 'abcdefghijklmnopqrst' }] }),
+  })
+  await waitUntil(() => session.state.phase === 'review')
+  session.review(session.state.id, true)
+  const result = await waitForToolOutput(conn, 'partial')
+  assert.equal(typed, 'abcdefghij')
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.reason, 'post_action_focus_lost')
+  assert.equal(result.executed, true)
+  assert.equal(result.uncertain, true)
+  assert.equal(result.verified, false)
+  assert.deepEqual(result.executedActions, [])
+})
+
+test('manual and VAD interrupts exclude audio underruns and use the renderer clock for the interrupted item', async (t) => {
+  const { FakeAudioContext, created } = createFakeAudioContext()
+  const receipts = []
+  const player = new LiveAudioPlayer(FakeAudioContext, { onIdle: (meta) => receipts.push(meta) })
+  let now = 10_000
+  const { live, conn } = await connectedRealtime(t, {
+    onAudioChunk: (chunk) => player.enqueue(chunk),
+    async onStopAudio(_reason, playback) {
+      if (playback) return player.stopPlayback(playback)
+      player.stop()
+    },
+  }, { now: () => now })
+  const delta = Buffer.alloc(4800).toString('base64') // 100 ms
+  for (const id of ['manual', 'vad']) {
+    const chunk = { type: 'response.output_audio.delta', response_id: id, item_id: id, content_index: 0, delta }
+    conn.sendJson({ type: 'response.created', response: { id } })
+    conn.sendJson(chunk)
+    await waitUntil(() => player.playing)
+    const ctx = created[0]
+    const start = ctx.currentTime
+    ctx.currentTime = start + 0.1
+    ctx.sources.at(-1).onended()
+    ctx.currentTime = start + 0.5
+    now += 500
+    conn.sendJson(chunk)
+    await waitUntil(() => player.playing)
+    ctx.currentTime += 0.01
+    // The main process thinks all audio is over. Even a late idle receipt
+    // for the first chunk must not discard the still-playing second chunk.
+    now += 150
+    conn.sendJson({ type: 'response.done', response: { id, status: 'completed', output: [] } })
+    await waitUntil(() => !live.responseActive)
+    assert.equal(live.notifyPlaybackEnded(receipts.at(-1)), false)
+    assert.equal(live.speaking, true)
+    assert.equal(live.activeAudioItemId, id)
+    assert.equal(player.playedMs(), 110)
+    assert.equal(player.stopPlayback({ sessionId: live.sessionId, turnId: 'stale', itemId: id }), 0)
+    assert.equal(player.playing, true)
+    if (id === 'manual') {
+      const playedMs = player.playedMs()
+      player.stop()
+      live.interrupt('user_interrupt', { playedMs })
+    } else {
+      conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'user' })
+    }
+    const msg = await conn.waitForMessage((m) => m.type === 'conversation.item.truncate' && m.item_id === id)
+    assert.equal(msg.audio_end_ms, 110)
+    assert.equal(player.playing, false)
+  }
+  player.close()
+})
+
+test('a final renderer receipt arriving before response.done still drains the turn', async (t) => {
+  const { FakeAudioContext, created } = createFakeAudioContext()
+  const player = new LiveAudioPlayer(FakeAudioContext, { onIdle: (meta) => live.notifyPlaybackEnded(meta) })
+  const { live, conn } = await connectedRealtime(t, { onAudioChunk: (chunk) => player.enqueue(chunk) })
+  conn.sendJson({ type: 'response.created', response: { id: 'early' } })
+  conn.sendJson({
+    type: 'response.output_audio.delta', response_id: 'early', item_id: 'audio', content_index: 0,
+    delta: Buffer.alloc(4800).toString('base64'),
+  })
+  await waitUntil(() => player.playing)
+  created[0].currentTime = 0.1
+  created[0].sources[0].onended()
+  conn.sendJson({ type: 'response.done', response: { id: 'early', status: 'completed', output: [] } })
+  await waitUntil(() => !live.responseActive)
+  assert.equal(live.speaking, false)
+  assert.equal(live.activeAudioItemId, null)
+  player.close()
+})
 
 test('strict official OpenAI credential isolation makes ZERO network requests for Codex, proxy, custom base URL, or third-party keys', () => {
   let socketConstructed = 0
@@ -488,7 +710,7 @@ test('OpenAiRealtimeSession handshake, 16kHz->24kHz PCM resampling, opt-in input
       item_id: 'item_audio_1',
       transcript: '我看到了当前屏幕区域。',
     })
-    conn.sendJson({ type: 'response.done', response: { id: 'resp_1', output: [] } })
+    conn.sendJson({ type: 'response.done', response: { id: 'resp_1', status: 'completed', output: [] } })
 
     await waitUntil(() => receivedChunks.length === 2)
     assert.equal(receivedChunks[0].sampleRate, 24000)
@@ -544,8 +766,7 @@ test('out-of-order turns, duplicate call_id interception, and disconnect/reconne
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
 
     // 1. Out-of-order stale turnId -> cancelled immediately with zero dispatch.
-    conn1.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn1.sendTool({
       call_id: 'call-stale-turn',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -585,7 +806,8 @@ test('out-of-order turns, duplicate call_id interception, and disconnect/reconne
       type: 'response.done',
       response: {
         id: 'resp_dup',
-        output: [{ type: 'function_call', call_id: 'call-dup-1', name: LIVE_TOOL_NAME, arguments: dupArgs }],
+        status: 'completed',
+        output: Array(2).fill({ type: 'function_call', call_id: 'call-dup-1', name: LIVE_TOOL_NAME, arguments: dupArgs }),
       },
     })
     await waitUntil(() => session.state.phase === 'review')
@@ -610,8 +832,7 @@ test('out-of-order turns, duplicate call_id interception, and disconnect/reconne
 
     live.setScreenSharing(true)
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
-    conn2.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn2.sendTool({
       call_id: 'call-dup-1',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -770,8 +991,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
 
     // TIMING 2: Interrupt (Esc) while awaiting user confirmation dialog!
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-review-esc',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -792,8 +1012,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     // TIMING 3: Interrupt right before dispatch (inside revalidatePlan before perform)!
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     prePressGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-pre-press',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -815,8 +1034,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     // TIMING 4A: Mid-flight interruption after perform started -> MUST report status: 'unknown', executed: true, NO retry!
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     inFlightGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-in-flight',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -836,10 +1054,10 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(outInFlight.uncertain, true)
 
     // TIMING 4B: Post-action round 2 verification failure -> MUST report status: 'unknown', executed: true, NO auto-retry!
+    conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new_user_input' })
     round2Fail = true
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-r2-fail',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -855,6 +1073,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(outR2.executed, true)
     assert.equal(outR2.uncertain, true)
     assert.equal(performCount, 1, 'Must never auto-retry an unknown post-action outcome')
+    assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
 
     live.close()
   } finally {
@@ -915,8 +1134,7 @@ test('blocks desktop actions without screen share, rejects >5000ms stale frames,
     await ready
 
     // 1. Screen share OFF -> rejected immediately with screen_share_disabled.
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-no-share',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -953,8 +1171,7 @@ test('blocks desktop actions without screen share, rejects >5000ms stale frames,
     assert.equal(pixels.length, firstPixels.length + 240 * 36 * 4)
 
     // Targeting the footer itself is rejected!
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-footer',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -969,8 +1186,7 @@ test('blocks desktop actions without screen share, rejects >5000ms stale frames,
 
     // 3. Stale frame (> 5000 ms old) -> rejected with frame_binding_unavailable!
     fakeNow += 5001
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-stale-frame',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -992,8 +1208,7 @@ test('blocks desktop actions without screen share, rejects >5000ms stale frames,
       reliable: true,
       force: true,
     })
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-focus-drift',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -1075,8 +1290,7 @@ test('single-brain Turbo mode STILL forces manual human confirmation for realtim
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
 
     // Case 1: messageReview click via OpenAI Realtime under Turbo MUST require manual review!
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-turbo-msg-review',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -1105,8 +1319,7 @@ test('single-brain Turbo mode STILL forces manual human confirmation for realtim
 
     // Case 2: Click on a "Send" / "发送" button via OpenAI Realtime under Turbo MUST require manual review!
     nextObservedLabel = 'Send'
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-turbo-send-btn',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({
@@ -1125,8 +1338,7 @@ test('single-brain Turbo mode STILL forces manual human confirmation for realtim
 
     // Case 3: Enter key via OpenAI Realtime under Turbo MUST require manual review!
     nextObservedLabel = ''
-    conn.sendJson({
-      type: 'response.function_call_arguments.done',
+    conn.sendTool({
       call_id: 'call-turbo-enter',
       name: LIVE_TOOL_NAME,
       arguments: JSON.stringify({

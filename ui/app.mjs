@@ -1055,6 +1055,7 @@ async function reply({ id, op, value }) {
     let result
     if (op === 'bounds') result = bounds()
     else if (op === 'controls') result = canvasControls()
+    else if (op === 'stopLiveAudio') result = liveAudio.stopPlayback(value)
     else if (op === 'perform') {
       acting = new AbortController()
       await perform(value.action, value, acting.signal)
@@ -1281,7 +1282,10 @@ function event(op, data) {
         data.turnId === liveState.turnId &&
         `${data.sessionId || ''}:${data.turnId || ''}` !== blockedAudioTurn
       ) {
-        liveAudio.enqueue(data)
+        if (!liveAudio.enqueue(data) && data.playbackSeq != null) {
+          const { sessionId, turnId, playbackSeq } = data
+          call('livePlaybackEnded', { sessionId, turnId, playbackSeq }).catch(report)
+        }
       }
       break
     case 'liveAudioStop':

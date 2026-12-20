@@ -25,7 +25,6 @@ export class LiveAudioPlayer {
     this.context = null
     this.sampleRate = 24000
     this.nextTime = 0
-    this.turnStartTime = null
     this.itemId = ''
     this.itemBufferedSamples = 0
     this.sessionId = ''
@@ -34,7 +33,7 @@ export class LiveAudioPlayer {
     this.playing = false
   }
 
-  enqueue({ data, sampleRate = 24000, sessionId = '', turnId = '', itemId = '' } = {}) {
+  enqueue({ data, sampleRate = 24000, sessionId = '', turnId = '', itemId = '', playbackSeq } = {}) {
     const samples = decodePcm16Base64(data)
     if (!samples.length || typeof this.AudioContextCtor !== 'function') return false
     if (sessionId !== this.sessionId || turnId !== this.turnId) {
@@ -63,23 +62,20 @@ export class LiveAudioPlayer {
     source.connect(this.context.destination)
     const now = this.context.currentTime ?? 0
     const startAt = Math.max(now, this.nextTime)
-    if (itemId && itemId !== this.itemId) {
+    if (itemId !== this.itemId) {
       this.itemId = itemId
-      this.turnStartTime = startAt
       this.itemBufferedSamples = 0
-    } else if (this.turnStartTime == null) {
-      if (itemId) this.itemId = itemId
-      this.turnStartTime = startAt
     }
     this.itemBufferedSamples += samples.length
     this.nextTime = startAt + samples.length / sampleRate
+    this.playbackSeq = playbackSeq
     this.sources.add(source)
     this.playing = true
     source.onended = () => {
       this.sources.delete(source)
       if (!this.sources.size) {
         this.playing = false
-        this.onIdle?.({ sessionId: this.sessionId, turnId: this.turnId })
+        this.onIdle?.({ sessionId: this.sessionId, turnId: this.turnId, playbackSeq: this.playbackSeq })
       }
       try {
         source.disconnect?.()
@@ -90,11 +86,18 @@ export class LiveAudioPlayer {
   }
 
   playedMs() {
-    if (!this.context || this.turnStartTime == null || this.itemBufferedSamples <= 0) return 0
-    const now = this.context.currentTime ?? 0
-    const maxMs = Math.floor((this.itemBufferedSamples * 1000) / this.sampleRate)
-    const elapsedMs = Math.floor(Math.max(0, now - this.turnStartTime) * 1000)
-    return Math.max(0, Math.min(maxMs, elapsedMs))
+    if (!this.context || !this.itemBufferedSamples) return 0
+    // Only the unplayed tail is still queued. Gaps between chunks are silence.
+    const queued = Math.max(0, this.nextTime - this.context.currentTime)
+    const played = this.itemBufferedSamples / this.sampleRate - queued
+    return Math.max(0, Math.floor(played * 1000 + 1e-6))
+  }
+
+  stopPlayback({ sessionId, turnId, itemId }) {
+    if (sessionId !== this.sessionId || turnId !== this.turnId) return 0
+    const playedMs = itemId === this.itemId ? this.playedMs() : 0
+    this.stop()
+    return playedMs
   }
 
   stop() {
@@ -107,7 +110,6 @@ export class LiveAudioPlayer {
       } catch {}
     }
     this.nextTime = 0
-    this.turnStartTime = null
     this.itemId = ''
     this.itemBufferedSamples = 0
     this.playing = false

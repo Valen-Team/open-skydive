@@ -125,7 +125,9 @@ export async function checkIncrementalUI(browser, origin, lang) {
       listen(callback) {
         window.receive = callback
       },
-      reply() {},
+      reply(id, value) {
+        window.lastReply = { id, value }
+      },
       async call(op, data) {
         window.calls.push(op)
         if (op === 'boot' && fresh) return { ...empty, ...speechSnapshot() }
@@ -1839,6 +1841,13 @@ export async function checkIncrementalUI(browser, origin, lang) {
   )
   assert.equal(await $('liveScreenToggle').isDisabled(), false)
   assert.equal(await $('liveScreenToggle').isChecked(), false)
+  // Automatic interrupts request the renderer's position before stopping playback.
+  const playback = { sessionId: 'rt-ui-1', turnId: 't1', itemId: 'audio-1' }
+  await emit('liveAudioChunk', { ...playback, sampleRate: 24000, data: 'A'.repeat(64000) })
+  await emit('request', { id: 161, op: 'stopLiveAudio', value: playback })
+  const reply = await page.evaluate(() => window.lastReply)
+  assert.equal(reply.id, 161)
+  assert(Number.isInteger(reply.value) && reply.value >= 0 && reply.value <= 1000)
   // Switching engine while active MUST immediately stop the running session to prevent dual capture.
   const stopsBeforeSwitch = await page.evaluate(() => window.liveStops ?? 0)
   await $('liveProvider').selectOption('gemini')

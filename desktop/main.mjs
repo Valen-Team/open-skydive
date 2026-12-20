@@ -1627,7 +1627,11 @@ async function startLive(options = {}) {
           })
           send('liveAudioChunk', chunk)
         },
-        onStopAudio(reason) {
+        onStopAudio(reason, playback) {
+          if (playback) {
+            audio.releaseOutput('openai-realtime-audio')
+            return request('stopLiveAudio', playback, AbortSignal.timeout(500))
+          }
           if (audio.outputOwner?.id === 'openai-realtime-audio') audio.stopOutput(reason)
           else send('liveAudioStop', { reason })
         },
