@@ -28,6 +28,28 @@ export function shortcutCandidates(platform = process.platform) {
   }
 }
 
+// Guide-only drivers never poll the keyboard. Own Escape only while guiding
+// and never unregister an accelerator another feature already owns.
+export function createGuideEscape(globalShortcut, escape) {
+  let registered = false
+  return (active) => {
+    if (!active && registered) {
+      registered = false
+      globalShortcut.unregister('Escape')
+    } else if (active && !registered) {
+      try {
+        registered = globalShortcut.register('Escape', () => {
+          if (registered) escape()
+        })
+      } catch {
+        // Some desktops do not allow a global unmodified key.
+        return false
+      }
+    }
+    return registered
+  }
+}
+
 export function registerShortcuts(globalShortcut, platform = process.platform, handlers = {}) {
   const candidates = shortcutCandidates(platform)
   const result = {

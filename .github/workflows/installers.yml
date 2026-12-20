@@ -17,6 +17,8 @@ on:
       - Casks/**
       - tools/voice-download.mjs
       - tools/voice-install.mjs
+      - tools/licenses/**
+      - docs/licenses/**
       - tools/windows.nsi
       - tools/check-desktop.mjs
       - tools/check-moon.mjs
@@ -29,6 +31,11 @@ on:
       - src/**
       - ui/**
   workflow_dispatch:
+    inputs:
+      with_voice:
+        description: 'Bundle verified offline Mandarin/English speech pack (~134 MB)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -41,7 +48,9 @@ jobs:
   linux:
     name: Build and install on Ubuntu
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      BUNDLE_VOICE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.with_voice) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +60,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts --include=optional --no-audit --no-fund
+      - name: Download and verify offline speech pack for release builds
+        if: env.BUNDLE_VOICE == 'true'
+        run: node tools/voice-install.mjs --target "$RUNNER_TEMP/voice-pack"
       - name: Build the Debian package and portable archive
         run: |
           sudo apt-get update
@@ -58,20 +70,37 @@ jobs:
           electron="$(node -p "require('./package.json').devDependencies.electron")"
           archive="electron-v${electron}-linux-x64.zip"
           curl -fLSs --retry 3 "https://github.com/electron/electron/releases/download/v${electron}/${archive}" -o "$RUNNER_TEMP/$archive"
-          npm run package:installer -- linux-x64 "$RUNNER_TEMP/$archive"
+          voice_args=()
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            voice_args=(--with-voice "$RUNNER_TEMP/voice-pack")
+          fi
+          npm run package:installer -- linux-x64 "$RUNNER_TEMP/$archive" "${voice_args[@]}"
           # Reuse the ZIP verified by the Debian build for the portable archive.
           unzip -q "$RUNNER_TEMP/$archive" -d node_modules/electron/dist
-          npm run package:linux
+          npm run package:linux -- "${voice_args[@]}"
       - name: Install the Debian package and launch both Linux distributions
         run: |
           (cd out && sha256sum -c -- *.sha256)
           sudo apt-get install -y ./out/open-skydive_*_amd64.deb
           test "$(stat -c '%U:%G %a' /opt/open-skydive/chrome-sandbox)" = 'root:root 4755'
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            model="$(node --input-type=module -e "import {modelName} from './desktop/speech.mjs'; console.log(modelName)")"
+            test -s "/opt/open-skydive/resources/voice/${model}/tokens.txt"
+            test -s "/opt/open-skydive/resources/voice/${model}/LICENSE-x-asr-model.txt"
+            test ! -e "/opt/open-skydive/resources/voice/${model}/test_onnx.py"
+            test ! -e "/opt/open-skydive/resources/voice/${model}/test_wavs"
+          fi
           SKYDIVE_TEST_SANDBOX=1 SKYDIVE_TEST_EXECUTABLE=/usr/bin/open-skydive xvfb-run -a npm run test:desktop
           SKYDIVE_TEST_SANDBOX=1 SKYDIVE_TEST_EXECUTABLE=/usr/bin/open-skydive xvfb-run -a npm run test:moon
           tar -xzf out/open-skydive-linux-x64.tar.gz -C "$RUNNER_TEMP"
           portable="$RUNNER_TEMP/open-skydive-linux-x64"
           test "$(stat -c '%a' "$portable/chrome-sandbox")" = 755
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            test -s "$portable/resources/voice/${model}/tokens.txt"
+            test -s "$portable/resources/voice/${model}/LICENSE-x-asr-model.txt"
+            test ! -e "$portable/resources/voice/${model}/test_onnx.py"
+            test ! -e "$portable/resources/voice/${model}/test_wavs"
+          fi
           SKYDIVE_TEST_EXECUTABLE="$portable/open-skydive" xvfb-run -a npm run test:desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -87,7 +116,9 @@ jobs:
   windows-build:
     name: Build Windows installer
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      BUNDLE_VOICE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.with_voice) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +128,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts --include=optional --os=win32 --cpu=x64 --no-audit --no-fund
+      - name: Download and verify offline speech pack for release builds
+        if: env.BUNDLE_VOICE == 'true'
+        run: node tools/voice-install.mjs --target "$RUNNER_TEMP/voice-pack"
       - name: Build the Windows installer with NSIS
         run: |
           sudo apt-get update
@@ -104,7 +138,11 @@ jobs:
           electron="$(node -p "require('./package.json').devDependencies.electron")"
           archive="electron-v${electron}-win32-x64.zip"
           curl -fLSs --retry 3 "https://github.com/electron/electron/releases/download/v${electron}/${archive}" -o "$RUNNER_TEMP/$archive"
-          npm run package:installer -- win32-x64 "$RUNNER_TEMP/$archive"
+          voice_args=()
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            voice_args=(--with-voice "$RUNNER_TEMP/voice-pack")
+          fi
+          npm run package:installer -- win32-x64 "$RUNNER_TEMP/$archive" "${voice_args[@]}"
           (cd out && sha256sum -c -- *.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -119,7 +157,9 @@ jobs:
     name: Install and launch on Windows
     needs: windows-build
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      BUNDLE_VOICE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.with_voice) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,6 +182,14 @@ jobs:
           $result = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA 'Programs/Open Skydive'
+          if ($env:BUNDLE_VOICE -eq 'true') {
+            $model = (node --input-type=module -e "import {modelName} from './desktop/speech.mjs'; console.log(modelName)").Trim()
+            $voiceDir = Join-Path $app "resources/voice/$model"
+            if (-not (Test-Path (Join-Path $voiceDir 'tokens.txt'))) { throw 'Missing bundled voice tokens.txt' }
+            if (-not (Test-Path (Join-Path $voiceDir 'LICENSE-x-asr-model.txt'))) { throw 'Missing bundled voice license' }
+            if (Test-Path (Join-Path $voiceDir 'test_onnx.py')) { throw 'Unexpected test_onnx.py in bundled voice' }
+            if (Test-Path (Join-Path $voiceDir 'test_wavs')) { throw 'Unexpected test_wavs in bundled voice' }
+          }
           $env:SKYDIVE_TEST_EXECUTABLE = Join-Path $app 'Open Skydive.exe'
           $env:SKYDIVE_TEST_SANDBOX = '1'
           npm run test:desktop
@@ -154,7 +202,9 @@ jobs:
   mac:
     name: Build and launch on Apple silicon
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      BUNDLE_VOICE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.with_voice) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,13 +214,20 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts --include=optional --no-audit --no-fund
+      - name: Download and verify offline speech pack for release builds
+        if: env.BUNDLE_VOICE == 'true'
+        run: node tools/voice-install.mjs --target "$RUNNER_TEMP/voice-pack"
       - name: Build and launch the app from the disk image
         run: |
           test "$(uname -m)" = arm64
           electron="$(node -p "require('./package.json').devDependencies.electron")"
           archive="electron-v${electron}-darwin-arm64.zip"
           curl -fLSs --retry 3 "https://github.com/electron/electron/releases/download/v${electron}/${archive}" -o "$RUNNER_TEMP/$archive"
-          npm run package:installer -- darwin-arm64 "$RUNNER_TEMP/$archive"
+          voice_args=()
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            voice_args=(--with-voice "$RUNNER_TEMP/voice-pack")
+          fi
+          npm run package:installer -- darwin-arm64 "$RUNNER_TEMP/$archive" "${voice_args[@]}"
           (cd out && shasum -a 256 -c -- *.sha256)
           mount="$RUNNER_TEMP/skydive-mount"
           mkdir "$mount"
@@ -178,6 +235,14 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           ditto "$mount/Open Skydive.app" "$RUNNER_TEMP/Open Skydive.app"
           codesign --verify --strict --deep "$RUNNER_TEMP/Open Skydive.app"
+          if [ "$BUNDLE_VOICE" = "true" ]; then
+            model="$(node --input-type=module -e "import {modelName} from './desktop/speech.mjs'; console.log(modelName)")"
+            voice_dir="$RUNNER_TEMP/Open Skydive.app/Contents/Resources/voice/${model}"
+            test -s "${voice_dir}/tokens.txt"
+            test -s "${voice_dir}/LICENSE-x-asr-model.txt"
+            test ! -e "${voice_dir}/test_onnx.py"
+            test ! -e "${voice_dir}/test_wavs"
+          fi
           export SKYDIVE_TEST_EXECUTABLE="$RUNNER_TEMP/Open Skydive.app/Contents/MacOS/Electron"
           export SKYDIVE_TEST_SANDBOX=1
           npm run test:desktop

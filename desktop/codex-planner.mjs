@@ -4,6 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { parseResult } from '../src/actions.mjs'
+import {
+  cliEnvironment,
+  codexAssetInfo,
+  privateCodexPath,
+  resolveCodexBinary as resolveBootstrapBinary,
+  resolveCodexCandidates as resolveBootstrapCandidates,
+} from './codex-bootstrap.mjs'
 import { plannerInstructions, requestText, withScreenshotCoordinates } from './vision.mjs'
 
 const execFileAsync = promisify(execFileCb)
@@ -32,6 +39,7 @@ export const ACTION_OUTPUT_SCHEMA = {
           'name', 'x', 'y', 'x2', 'y2', 'width', 'height', 'shape',
           'points', 'dx', 'dy', 'text', 'key', 'ms', 'color', 'label', 'corner',
           'target', 'observationId', 'expectedEffect', 'note', 'review', 'messageReview',
+          'verifiedStep', 'stepEvidence',
         ],
         properties: {
           name: {
@@ -60,6 +68,8 @@ export const ACTION_OUTPUT_SCHEMA = {
           target: { type: ['string', 'null'] },
           observationId: { type: ['string', 'null'] },
           expectedEffect: { type: ['string', 'null'] },
+          verifiedStep: { type: ['string', 'null'] },
+          stepEvidence: { type: ['string', 'null'] },
           note: { type: ['string', 'null'] },
           review: { type: ['string', 'null'] },
           messageReview: {
@@ -173,6 +183,8 @@ const OPTIONAL_EMPTY_STRING_FIELDS = new Set([
   'color',
   'label',
   'expectedEffect',
+  'verifiedStep',
+  'stepEvidence',
   'note',
   'review',
   'key',
@@ -180,9 +192,14 @@ const OPTIONAL_EMPTY_STRING_FIELDS = new Set([
 
 const SAFE_MCP_KEY = /^[A-Za-z0-9_-]+$/
 const activeServers = new Set()
+let configuredUserDataDir = ''
+
+export function setCodexUserDataDir(dir) {
+  configuredUserDataDir = typeof dir === 'string' ? dir.trim() : ''
+}
 
 const CODE_MESSAGES = Object.freeze({
-  codexMissing: '未检测到本机 Codex CLI，请先安装后再连接',
+  codexMissing: '无法运行 Codex CLI。若已安装，请用终端的 PATH 重新启动 Open Skydive。',
   codexUnauthenticated: 'Codex 账号尚未登录，请先在设置中点击登录',
   codexAccountUnavailable: '当前 Codex 账号或套餐不可用，请检查账号状态',
   codexQuota: 'Codex 账号已达到用量或频率限制，请稍后重试',
@@ -388,36 +405,54 @@ export function classifyCodexError(error) {
   return 'network'
 }
 
-export function resolveCodexCandidates({ env = process.env, platform = process.platform } = {}) {
-  const candidates = []
-  const explicit = env?.SKYDIVE_CODEX_PATH?.trim()
-  if (explicit) candidates.push(explicit)
-  candidates.push(platform === 'win32' ? 'codex.exe' : 'codex')
-  if (platform === 'darwin') candidates.push('/opt/homebrew/bin/codex', '/usr/local/bin/codex')
-  else if (platform === 'linux') candidates.push('/usr/local/bin/codex', '/usr/bin/codex')
-  return [...new Set(candidates)]
+export function resolveCodexCandidates({
+  userDataDir = configuredUserDataDir,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  return resolveBootstrapCandidates({ userDataDir, env, platform })
+}
+
+export function resolveCodexBinary({
+  binary,
+  userDataDir = configuredUserDataDir,
+  env = process.env,
+  platform = process.platform,
+  exists = existsSync,
+} = {}) {
+  return resolveBootstrapBinary({ binary, userDataDir, env, platform, exists })
 }
 
 // Keep the CLI's own profile and OS paths without inheriting API keys or endpoint overrides.
-function cliEnvironment(env) {
-  const allowed = /^(HOME|USER|USERPROFILE|CODEX_HOME|PATH|PATHEXT|TMPDIR|TEMP|TMP|LANG|LC_ALL|SYSTEMROOT|WINDIR|APPDATA|LOCALAPPDATA|PROGRAMFILES|PROGRAMDATA|HOMEDRIVE|HOMEPATH|COMSPEC)$/i
-  return Object.fromEntries(Object.entries(env).filter(([name]) => allowed.test(name)))
-}
-
 export async function detectCodexCli({
   binary,
+  userDataDir = configuredUserDataDir,
   env = process.env,
   platform = process.platform,
   execFile = execFileAsync,
+  exists = existsSync,
 } = {}) {
-  const candidates = binary ? [binary] : resolveCodexCandidates({ env, platform })
+  const explicit = typeof env?.SKYDIVE_CODEX_PATH === 'string' ? env.SKYDIVE_CODEX_PATH.trim() : ''
+  const effectiveUserData =
+    (typeof userDataDir === 'string' && userDataDir.trim()) ||
+    (typeof env?.SKYDIVE_USER_DATA === 'string' ? env.SKYDIVE_USER_DATA.trim() : '')
+  const privateBin = privateCodexPath(effectiveUserData, platform)
+  const candidates = binary ? [binary] : resolveCodexCandidates({ userDataDir, env, platform })
   for (const candidate of candidates) {
-    if (candidate.includes('/') && !existsSync(candidate)) continue
+    if ((candidate.includes('/') || candidate.includes('\\')) && !exists(candidate)) continue
     try {
-      const { stdout } = await execFile(candidate, ['--version'], { timeout: 3000, windowsHide: true, env: cliEnvironment(env) })
+      const { stdout } = await execFile(candidate, ['--version'], {
+        timeout: 3000,
+        windowsHide: true,
+        env: cliEnvironment(env, candidate, platform),
+      })
       const line = String(stdout || '').trim().split(/\r?\n/)[0] || ''
       const version = line.replace(/^codex(?:-cli)?\s+/i, '').trim() || line
-      if (version) return { binary: candidate, version }
+      if (version) {
+        const source =
+          binary ? 'custom' : explicit && candidate === explicit ? 'env' : privateBin && candidate === privateBin ? 'private' : 'system'
+        return { binary: candidate, version, source }
+      }
     } catch {}
   }
   return null
@@ -439,8 +474,12 @@ function validateImageDataUrl(image) {
 function validateAuthUrl(url) {
   try {
     const parsed = new URL(String(url || ''))
-    return parsed.origin === 'https://auth.openai.com' && parsed.protocol === 'https:' &&
-      !parsed.username && !parsed.password ? parsed.href : null
+    return ['https://auth.openai.com', 'https://chatgpt.com'].includes(parsed.origin) &&
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password
+      ? parsed.href
+      : null
   } catch {
     return null
   }
@@ -477,13 +516,13 @@ export class CodexAppServer {
   #killTimer = null
   #killTimeoutMs = 1500
 
-  constructor({ binary, args, cwd, spawn = spawnChild, env = process.env, killTimeoutMs = 1500 }) {
+  constructor({ binary, args, cwd, spawn = spawnChild, env = process.env, platform = process.platform, killTimeoutMs = 1500 }) {
     this.#cwd = cwd
     this.#killTimeoutMs = killTimeoutMs
     activeServers.add(this)
     this.#child = spawn(binary, args, {
       cwd,
-      env: cliEnvironment(env),
+      env: cliEnvironment(env, binary, platform),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
@@ -699,7 +738,7 @@ export function closeAllCodexServers() {
   for (const server of [...activeServers]) server.close()
 }
 
-async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, signal, timeoutMs = 12000 } = {}) {
+async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, platform, signal, timeoutMs = 12000 } = {}) {
   const initParams = {
     clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: '0.6.2' },
     capabilities: { experimentalApi: false },
@@ -712,6 +751,7 @@ async function openIsolatedServer({ binary, spawn = spawnChild, env = process.en
       cwd: createIsolatedDir(),
       spawn,
       env,
+      platform,
     })
     try {
       await server.request('initialize', initParams, { signal, timeoutMs })
@@ -767,17 +807,19 @@ async function readChatGptAccount(server, options) {
 // Unified bootstrap shared by planning, status checks and probes.
 async function bootstrapCodexSession({
   binary,
+  userDataDir = configuredUserDataDir,
   spawn = spawnChild,
   execFile = execFileAsync,
+  exists = existsSync,
   env = process.env,
   platform = process.platform,
   signal,
   timeoutMs = 12000,
   requireAuth = true,
 } = {}) {
-  const cli = binary ? { binary, version: 'custom' } : await detectCodexCli({ env, platform, execFile })
+  const cli = binary ? { binary, version: 'custom', source: 'custom' } : await detectCodexCli({ userDataDir, env, platform, execFile, exists })
   if (!cli) throw codedError('codexMissing')
-  const server = await openIsolatedServer({ binary: cli.binary, spawn, env, signal, timeoutMs })
+  const server = await openIsolatedServer({ binary: cli.binary, spawn, env, platform, signal, timeoutMs })
   try {
     const account = await readChatGptAccount(server, { signal, timeoutMs })
     const loggedIn = Boolean(account)
@@ -988,8 +1030,10 @@ async function runIsolatedTurn(
 
 export function createCodexRuntime({
   binary,
+  userDataDir,
   spawn = spawnChild,
   execFile = execFileAsync,
+  exists = existsSync,
   env = process.env,
   platform = process.platform,
 } = {}) {
@@ -1015,7 +1059,16 @@ export function createCodexRuntime({
     if (starting) return starting
     const myGen = generation
     initController = new AbortController()
-    starting = bootstrapCodexSession({ binary, spawn, execFile, env, platform, signal: initController.signal })
+    starting = bootstrapCodexSession({
+      binary,
+      userDataDir: userDataDir ?? configuredUserDataDir,
+      spawn,
+      execFile,
+      exists,
+      env,
+      platform,
+      signal: initController.signal,
+    })
       .then((session) => {
         if (myGen !== generation) {
           session.server.close()
@@ -1096,6 +1149,9 @@ export function planCodex(provider, task, image, signal) {
 
 // The CLI loads its profile. Checking status never starts an interactive login.
 export async function readCodexStatus(options = {}) {
+  const platform = options.platform || process.platform
+  const arch = options.arch || process.arch
+  const asset = codexAssetInfo(platform, arch)
   let session
   try {
     session = await bootstrapCodexSession({ ...options, requireAuth: false })
@@ -1114,12 +1170,14 @@ export async function readCodexStatus(options = {}) {
       code: session.loggedIn ? 'ready' : 'codexUnauthenticated',
       installed: true,
       cliVersion: session.cli.version,
+      binarySource: session.cli.source || null,
       isolated: true,
       loggedIn: session.loggedIn,
       accountType: session.accountType,
       planType: session.planType,
       models,
       defaultModel,
+      asset,
     }
   } catch (err) {
     const code = classifyCodexError(err)
@@ -1129,12 +1187,14 @@ export async function readCodexStatus(options = {}) {
       code,
       installed: Boolean(cli),
       cliVersion: cli?.version || '',
+      binarySource: cli?.source || null,
       isolated: false,
       loggedIn: false,
       accountType: null,
       planType: null,
       models: [],
       defaultModel: '',
+      asset,
     }
   } finally {
     session?.server?.close()
@@ -1189,8 +1249,10 @@ export function cancelCodexLogin() {
 export async function startCodexLogin({
   onAuthUrl,
   binary,
+  userDataDir = configuredUserDataDir,
   spawn = spawnChild,
   execFile = execFileAsync,
+  exists = existsSync,
   env = process.env,
   platform = process.platform,
   signal,
@@ -1217,10 +1279,10 @@ export async function startCodexLogin({
   activeLogin = { cancel }
 
   try {
-    const cli = binary ? { binary } : await detectCodexCli({ env, platform, execFile })
+    const cli = binary ? { binary } : await detectCodexCli({ userDataDir, env, platform, execFile, exists })
     combined.throwIfAborted()
     if (!cli) return { ok: false, code: 'codexMissing' }
-    server = await openIsolatedServer({ binary: cli.binary, spawn, env, signal: combined, timeoutMs: 12000 })
+    server = await openIsolatedServer({ binary: cli.binary, spawn, env, platform, signal: combined, timeoutMs: 12000 })
     const outcome = await new Promise((resolve, reject) => {
       const finish = (fn, value) => {
         if (settled) return

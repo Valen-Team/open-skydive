@@ -129,6 +129,9 @@ test('openX11 windowBounds maps physical window geometry to DIPs across mixed-DP
     api,
   )
   assert.deepEqual(right.windowBounds(42), { x: 250, y: 150, width: 200, height: 100 })
+  api.windowAt = ({ x, y }, id) => x === 2420 && y === 300 ? id : null
+  assert.equal(right.trialWindowAt({ x: 250, y: 150 }, 42), 42)
+  assert.equal(right.trialWindowAt({ x: 249, y: 150 }, 42), null)
   assert.deepEqual(driver.windowBounds(42), { x: 500, y: 300, width: 400, height: 200 })
   api.windowRect = () => ({ x: 1800, y: 500, width: 400, height: 400 })
   assert.deepEqual(right.windowBounds(42), { x: -60, y: 250, width: 200, height: 200 })

@@ -5,6 +5,14 @@ async function loadDefaultBackend(platform = process.platform) {
     const { createMacAxReader } = await import('./ax-macos.mjs')
     return createMacAxReader()
   }
+  if (platform === 'linux') {
+    const { createLinuxAxReader } = await import('./ax-linux.mjs')
+    return createLinuxAxReader()
+  }
+  if (platform === 'win32') {
+    const { createWindowsAxReader } = await import('./ax-windows.mjs')
+    return createWindowsAxReader()
+  }
   return null
 }
 

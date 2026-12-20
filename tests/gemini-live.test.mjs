@@ -1568,9 +1568,9 @@ test('desktop/main.mjs guards idle takeover and local-mode cloud Live screen sha
   const mainSrc = readFileSync(new URL('../desktop/main.mjs', import.meta.url), 'utf8')
   assert.match(
     mainSrc,
-    /const liveActiveAction = Boolean\(\(session\.controller && session\.task\?\.live\) \|\| geminiLive\?\.pendingCalls\.size > 0\)/,
+    /const liveActiveAction = Boolean\(\(session\.controller && session\.task\?\.live\) \|\| (?:geminiLive|live)\?\.pendingCalls\.size > 0\)/,
   )
-  assert.match(mainSrc, /if \(!onPanel && liveActiveAction\) geminiLive\?\.interrupt\('takeover'\)/)
+  assert.match(mainSrc, /if \(!onPanel && liveActiveAction\) (?:geminiLive|live)\?\.interrupt\('takeover'\)/)
   assert.match(mainSrc, /if \(session\.config\.mode === 'local' && !session\.config\.guide\)/)
   assert.match(mainSrc, /if \(hasInput && task\.config\.mode === 'local'\)/)
 })
