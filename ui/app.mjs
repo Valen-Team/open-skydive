@@ -2723,7 +2723,7 @@ if (native) {
 export { openKeylessTrial }
 refreshModels()
 if (native) {
-  if (caps.macOnboarding && !caps.settings.desktop) launch.startMac()
+  if (caps.macOnboarding && !caps.settings.desktop) await launch.startMac(true)
   else launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')
   if (caps.settings.mode !== 'local' || caps.settings.desktop) configure(caps.settings)
   $('openaiModel').prepend(

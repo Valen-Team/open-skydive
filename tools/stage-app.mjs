@@ -60,6 +60,7 @@ const sources = {
     'global-ptt.mjs',
     'goal-check.mjs',
     'incremental.mjs',
+    'mac-permissions.mjs',
     'macos.mjs',
     'main.mjs',
     'ocr-comparison.mjs',

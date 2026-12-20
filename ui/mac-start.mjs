@@ -1,5 +1,5 @@
 import { formatAccelerator } from '../src/shortcuts.mjs'
-import { pick, t } from './language.mjs'
+import { lang, pick, t } from './language.mjs'
 import { paint } from './art.mjs'
 
 const $ = (id) => document.getElementById(id)
@@ -15,56 +15,84 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
   const mic = $('macMicPermission')
   const shortcut = () => formatAccelerator(getCaps().hotkey, 'darwin') || 'Dock'
   const finished = () => localStorage.getItem(progressKey) === 'done'
-  const start = () => show(true, finished() ? 'bar' : 'intro')
+  const tried = new Set()
+  let checking = 0
+  let requesting = false
+  let restoring = false
+  async function start(boot = false) {
+    if (boot && finished()) {
+      const access = await call('permissions')
+      restoring = !access.accessibility || !access.screen
+    }
+    show(true, finished() && !restoring ? 'bar' : 'intro')
+  }
   const notice = (text) => {
     $('macNotice').textContent = text
     $('macNotice').hidden = !text
   }
 
+  const rows = [
+    ['accessibility', $('macAccessibility'), $('macRepairControl'), $('macControlHint')],
+    ['screen', $('macScreen'), $('macRepairScreen'), $('macScreenHint')],
+  ]
+  const repairText = pick('Already on? Request again', '已开启仍无效？重新授权', '¿Ya activado? Volver a solicitar')
+  const openSettings = pick('Open Settings', '打开设置', 'Abrir ajustes')
   async function check() {
+    const id = ++checking
     if (intro.hidden || !['access', 'voice'].includes(page)) return
     const access = await call('permissions')
-    if (intro.hidden || !access) return
+    if (id !== checking || intro.hidden || !access) return
     if (page === 'voice') {
       const allowed = access.microphone === 'granted'
       mic.hidden = allowed
-      mic.textContent = access.microphone === 'denied'
-        ? t('打开麦克风设置')
-        : pick('Allow microphone', '允许使用麦克风', 'Permitir micrófono')
+      if (access.microphone === 'denied') tried.add('microphone')
+      mic.textContent = tried.has('microphone') ? t('打开麦克风设置') : pick('Allow microphone', '允许使用麦克风', 'Permitir micrófono')
+      $('macRepairMic').hidden = allowed || !access.canReauthorize || !tried.has('microphone')
       next.textContent = allowed ? t('继续') : pick('Type instead', '先用键盘', 'Usar teclado')
       notice(allowed ? pick('Microphone ready · Currently off', '麦克风已授权，当前未收音', 'Micrófono listo y apagado') : '')
       return
     }
     if (page !== 'access') return
-    for (const [id, enabled] of [['macAccessibility', access.accessibility], ['macScreen', access.screen]]) {
-      $(id).textContent = enabled ? pick('✓ Allowed', '✓ 已允许', '✓ Permitido') : pick('Allow', '去授权', 'Permitir')
-      $(id).disabled = enabled
+    for (const [kind, button, repair, hint] of rows) {
+      const allowed = access[kind]
+      button.textContent = allowed ? pick('✓ Allowed', '✓ 已允许', '✓ Permitido')
+        : tried.has(kind) ? openSettings : pick('Allow', '允许', 'Permitir')
+      button.disabled = allowed
+      repair.hidden = allowed || !access.canReauthorize || !tried.has(kind)
+      hint.hidden = !repair.hidden
     }
     next.disabled = !access.accessibility || !access.screen
-    $('macReveal').hidden = !next.disabled || !access.canRevealApp
-    notice(next.disabled
-      ? pick('Enable Open Skydive in System Settings. If asked, quit and reopen to continue here.',
-          '在系统设置中开启 Open Skydive。若提示退出并重新打开，重启后会回到这里。',
-          'Activa Open Skydive en Ajustes. Si se solicita, reinicia la app para continuar aquí.')
+    notice(next.disabled && rows.some(([kind]) => !access[kind] && tried.has(kind))
+      ? pick('Turn on Open Skydive in System Settings. Restart the app if prompted.',
+          '请在系统设置中打开 Open Skydive 的开关。如提示重启，请选择「退出并重新打开」。',
+          'Activa Open Skydive en Ajustes del Sistema. Si se solicita, reinicia la app.')
       : '')
+  }
+  async function request(kind, reset = false) {
+    if (requesting) return
+    requesting = true
+    try {
+      if (!reset && tried.has(kind)) await call('openSettings', kind)
+      else if (await call(reset ? 'macReauthorize' : 'macRequestPermission', { kind, lang })) tried.add(kind)
+      requesting = false
+      await check()
+    } catch {
+      notice(pick('Could not request access. Quit Open Skydive and try again.',
+        '暂时无法申请权限，请退出并重新打开 Open Skydive 后重试。', 'No se pudo solicitar el permiso. Reinicia Open Skydive e inténtalo de nuevo.'))
+    } finally {
+      requesting = false
+    }
   }
   window.addEventListener('focus', check)
   $('macCheck').onclick = check
-  $('macAccessibility').onclick = () => call('openSettings', 'accessibility')
-  $('macScreen').onclick = () => call('openSettings', 'screen')
-  $('macReveal').onclick = () => call('revealMacApp')
-  mic.onclick = async () => {
-    mic.disabled = true
-    try {
-      const status = await call('permissions')
-      if (intro.hidden || page !== 'voice') return
-      if (status.microphone === 'denied') await call('openSettings', 'microphone')
-      else await call('macMicrophone')
-      await check()
-    } finally {
-      mic.disabled = false
-    }
+  for (const [kind, button, repair] of rows) {
+    button.onclick = () => request(kind)
+    repair.textContent = repairText
+    repair.onclick = () => request(kind, true)
   }
+  mic.onclick = () => request('microphone')
+  $('macRepairMic').textContent = repairText
+  $('macRepairMic').onclick = () => request('microphone', true)
 
   function display(i) {
     index = i
@@ -101,9 +129,10 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
     $('macKeyHint').textContent = pick('⌘ D for voice in the bar · Double Esc to exit control',
       '⌘ D 切换收音 · 双按 Esc 退出控制', '⌘ D para voz · Esc dos veces para salir del control')
     mic.hidden = page !== 'voice'
-    $('macBack').hidden = !i
-    $('macMore').hidden = i !== 0 && page !== 'ready'
-    $('macMore').textContent = i ? pick('Open now', '立即使用', 'Abrir ahora') : pick('More options', '其他使用方式', 'Más opciones')
+    $('macRepairMic').hidden = true
+    $('macBack').hidden = !i || restoring
+    $('macMore').hidden = i !== 0 && page !== 'ready' && page !== 'access'
+    $('macMore').textContent = page === 'access' ? pick('Set up later', '稍后设置', 'Configurar después') : i ? pick('Open now', '立即使用', 'Abrir ahora') : pick('More options', '其他使用方式', 'Más opciones')
     next.disabled = page === 'access'
     next.textContent = page === 'ready' ? pick('Done', '完成', 'Listo') : pick('Continue', '继续', 'Continuar')
     notice('')
@@ -118,7 +147,13 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
   }
   $('macBack').onclick = () => display(index - 1)
   $('macMore').onclick = () => page === 'ready' ? finish(false) : show(true, 'tools')
-  next.onclick = () => page === 'ready' ? finish(true) : display(index + 1)
+  next.onclick = () => {
+    if (restoring) {
+      restoring = false
+      show(true, 'bar')
+    } else if (page === 'ready') finish(true)
+    else display(index + 1)
+  }
   $('macHide').onclick = () => call('macHide')
   $('macMenu').onclick = () => show(true, 'tools')
   $('macPractice').onclick = $('macExample').onclick = (e) => {
@@ -151,7 +186,6 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
   $('macCommand').onsubmit = (e) => { e.preventDefault(); void local(false) }
   $('macSpeak').onclick = () => local(true)
   $('macHide').title = pick('Hide', '收起', 'Ocultar')
-  $('macReveal').textContent = pick('Show app in Finder', '在访达中显示当前应用', 'Mostrar app en Finder')
   $('macBack').title = pick('Back', '返回', 'Volver')
   $('macTrial').lastChild.textContent = pick('Try desktop control', '预演桌面操作', 'Probar control de escritorio')
   $('macMenu').lastChild.textContent = pick('Tools', '工具', 'Herramientas')
@@ -179,9 +213,10 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
           paint($('macSky'), 'sea')
           $('macSky').dataset.drawn = 'yes'
         }
-        display(Math.max(0, pages.indexOf(localStorage.getItem(progressKey))))
+        display(restoring ? pages.indexOf('access') : Math.max(0, pages.indexOf(localStorage.getItem(progressKey))))
       }
       if (!bar.hidden) {
+        restoring = false
         $('macText').value = ''
         $('macBarError').hidden = true
         $('macRun').disabled = true

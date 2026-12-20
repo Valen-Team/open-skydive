@@ -2649,14 +2649,19 @@ body:not(.desktop) #status {
 #macAccess i { width: 25px; height: 25px; color: var(--blue); }
 #macAccess span { flex: 1; }
 #macAccess small { display: block; color: #596884; margin-top: 3px; }
-#macAccess div button, #macMicPermission, #macNext {
+#macAccess div > button, #macMicPermission, #macNext {
   border-radius: 30px;
   padding: 9px 18px;
   color: white;
   background: var(--blue);
 }
-#macAccess div button:disabled { color: #067556; background: #e4f6ed; opacity: 1; }
-#macAccess > button { color: var(--blue); margin: 8px; font-size: 13px; }
+#macAccess div > button:disabled { color: #067556; background: #e4f6ed; opacity: 1; }
+#macAccess > button, #macAccess span button, #macRepairMic { color: var(--blue); font-size: 13px; }
+#macAccess span button { display: block; padding: 0; margin-top: 3px; text-align: left; }
+#macRepairMic { display: block; margin: 10px auto; }
+#macIntro[data-page="access"] #macBody { padding-top: 12px; }
+#macIntro[data-page="access"] #macGlyph { margin-top: 12px; }
+#macIntro[data-page="access"] #macGlyph i { margin-bottom: 10px; }
 #macBody #macNotice { font-size: 12px; margin-top: 5px; }
 #macKeys kbd {
   display: inline-block;

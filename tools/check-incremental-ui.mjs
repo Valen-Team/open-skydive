@@ -157,7 +157,12 @@ export async function checkIncrementalUI(browser, origin, lang) {
           window.phraseId = data.stop ? null : data.id
           return true
         }
-        if (op === 'permissions') return window.macPermissions ?? { accessibility: false, screen: true, canRevealApp: true }
+        if (op === 'permissions') return window.macPermissions ?? { accessibility: false, screen: true, canRevealApp: true, canReauthorize: true }
+        if (op === 'macRequestPermission' || op === 'macReauthorize') {
+          window.macRequests ??= []
+          window.macRequests.push([op, data.kind])
+          return op === 'macRequestPermission'
+        }
         if (op === 'doctor') {
           doctorLoads++
           if (doctorLoads > 1) {
@@ -670,8 +675,32 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await screenshot('mac-welcome')
   await $('macNext').click()
   await $('macAccess').waitFor()
+  await page.evaluate(() => { window.macPermissions = { accessibility: false, screen: false, canReauthorize: true } })
+  await $('macCheck').click()
+  assert(await $('macRepairScreen').isHidden())
+  assert(await $('macRepairControl').isHidden())
+  assert.equal(await page.evaluate(() => window.macRequests), undefined)
   await screenshot('mac-access')
   assert(await $('macNext').isDisabled())
+  await $('macScreen').click()
+  await $('macRepairScreen').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.openedSettings), [])
+  assert(await $('macRepairControl').isHidden())
+  await $('macScreen').click()
+  assert.deepEqual(await page.evaluate(() => window.openedSettings), ['screen'])
+  await $('macRepairScreen').click()
+  await $('macAccessibility').click()
+  await $('macRepairControl').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.macRequests), [
+    ['macRequestPermission', 'screen'], ['macReauthorize', 'screen'], ['macRequestPermission', 'accessibility'],
+  ])
+  assert(await $('macNext').isDisabled())
+  await screenshot('mac-repair')
+  assert(await $('macNext').evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight))
+  await $('macMore').click()
+  await $('macTools').waitFor()
+  await $('launchBack').click()
+  await $('macAccess').waitFor()
   await page.reload()
   await $('macAccess').waitFor()
   await page.evaluate(() => { window.macPermissions = { accessibility: true, screen: true } })
@@ -684,9 +713,17 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await screenshot('mac-ready')
   await $('macNext').click()
   assert(await page.evaluate(() => window.calls.includes('macHide') &&
-    !window.calls.some((op) => ['configure', 'mic', 'macMicrophone'].includes(op))))
-  await page.setViewportSize({ width: 510, height: 96 })
+    !window.calls.some((op) => ['configure', 'mic', 'macRequestPermission', 'macReauthorize'].includes(op))))
+  // Replacing an ad-hoc build can invalidate access after setup was completed.
   await page.reload()
+  await $('macAccess').waitFor()
+  assert.equal(await page.evaluate(() => window.macRequests), undefined)
+  await page.evaluate(() => {
+    window.macPermissions = { accessibility: true, screen: true }
+    window.dispatchEvent(new Event('focus'))
+  })
+  await $('macNext').click()
+  await page.setViewportSize({ width: 510, height: 96 })
   await $('macText').waitFor()
   await screenshot('mac-bar')
   await emit('voiceToggle', { fromTray: true })

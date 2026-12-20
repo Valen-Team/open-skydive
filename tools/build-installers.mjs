@@ -166,6 +166,7 @@ async function runCli() {
       CFBundleShortVersionString: version,
       CFBundleVersion: version,
       NSMicrophoneUsageDescription: 'Transcribe your spoken instructions when you turn on the microphone.',
+      NSScreenCaptureUsageDescription: 'Open Skydive looks at your screen to help you use your Mac.',
     }))
       exec('plutil', ['-replace', k, '-string', v, plist])
     for (const key of [

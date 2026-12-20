@@ -84,6 +84,7 @@ import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { macScreenLocked } from './macos.mjs'
+import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
 import { extractWorkflowDraft, parseWorkflowTrigger } from '../src/workflows.mjs'
@@ -2554,7 +2555,14 @@ function setShortcutRecording(active) {
 }
 
 function register() {
-  const macBundle = process.platform === 'darwin' && app.isPackaged ? resolveMacBundlePath(process.execPath) : null
+  // Our DMG retains the Electron executable name, so isPackaged alone misses it.
+  const macBundle = process.platform === 'darwin' && !process.defaultApp && root === join(process.resourcesPath, 'app')
+    ? resolveMacBundlePath(process.execPath) : null
+  const requestMacPermission = createMacPermissionRequest({
+    systemPreferences, dialog, win, bundle: macBundle,
+    available: () => process.platform === 'darwin' && !win.isDestroyed() && win.isVisible() &&
+      !trayController.captureBlocked() && !control && !selecting && !session.controller,
+  })
   let probing = false
   let verifiedLocal = null
   // Bind a successful image test to this exact connection without retaining the key.
@@ -2622,10 +2630,9 @@ function register() {
         case 'macHide':
           if (process.platform === 'darwin') trayController.hideToTray('mac-hide')
           break
-        case 'macMicrophone':
-          if (process.platform === 'darwin' && win.isVisible() && !trayController.captureBlocked())
-            return await systemPreferences.askForMediaAccess('microphone')
-          break
+        case 'macRequestPermission':
+        case 'macReauthorize':
+          return await requestMacPermission(data?.kind, op === 'macReauthorize', data?.lang)
         case 'testMic':
           // The volume meter runs locally. Keep the PCM / speech planner gate closed.
           if (data === true) stopSpeaking('test-mic')
@@ -2685,6 +2692,7 @@ function register() {
             screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
             microphone: systemPreferences.getMediaAccessStatus('microphone'),
             canRevealApp: Boolean(macBundle),
+            canReauthorize: Boolean(macBundle),
           }
           break
         case 'doctor':
