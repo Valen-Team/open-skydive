@@ -10,6 +10,30 @@ export const es = lang === 'es'
 export const pick = (english, chinese, spanish = english) => (lang === 'zh' ? chinese : lang === 'es' ? spanish : english)
 
 const translations = {
+  '后台检索超时，已停止。': 'Background search timed out.',
+  '未找到匹配的搜索结果。': 'No matching results found.',
+  '页面正文与查询无关。': 'The page content does not match the query.',
+  "后台检索请求无效，请提供目标域名和查询词。": "Specify the domain and query for the background search.",
+  "请明确指定要检索的目标域名或 HTTPS 网址和查询词，已停止。": "Enter a domain or HTTPS URL and a search query.",
+  "后台浏览器仅允许访问已批准的 HTTPS 域名，已拦截非常规协议。": "Only approved HTTPS domains are allowed.",
+  "目标域名格式无效，请指定明确的 HTTPS 域名或网址，已停止。": "Enter a valid domain or HTTPS URL.",
+  "目标网址无效，请指定明确的 HTTPS 域名或网址，已停止。": "Enter a valid HTTPS URL.",
+  "后台浏览器禁止在网址中包含账号或密码凭据，已停止。": "Remove credentials from the URL.",
+  "后台浏览器仅允许访问 HTTPS 域名（不接受明文 HTTP），已停止。": "Background search requires HTTPS.",
+  "请提供 1 到 300 个字符的明确查询词，已停止。": "Enter a query of 1 to 300 characters.",
+  "目标网址超出已批准的后台检索范围，已停止。": "The URL is outside the approved scope.",
+  "目标页面拒绝访问（HTTP 403），已安全停止后台检索。": "Access denied (HTTP 403).",
+  "目标站点触发频率限制（HTTP 429），已安全停止后台检索。": "Too many requests (HTTP 429).",
+  "检测到弹窗或新窗口请求，已拦截并停止后台检索。": "Blocked a popup and stopped the search.",
+  "目标站点证书校验失败，已安全停止后台检索。": "Site certificate validation failed.",
+  "后台检索因安全策略或站点限制已停止。": "A safety rule or site restriction stopped the search.",
+  "未能读取页面正文内容，已安全停止后台检索。": "Could not read the page content.",
+  "后台检索已结束": "Background search finished",
+  "后台只读检索": "Read-only background search",
+  "正在后台检索": "Searching in the background",
+  "正在后台加载": "Loading in the background",
+  "正在核验页面内容": "Verifying page content",
+  "正在打开范围内结果页": "Opening an approved result",
   '屏幕已锁定，请解锁后再开启桌面控制': 'The screen is locked. Unlock it before starting desktop control.',
   '无法确认屏幕状态，已暂停桌面控制': 'Unable to check the screen lock. Desktop control is paused.',
   移动控制条: 'Move panel',
@@ -940,6 +964,45 @@ const translations = {
     'Target control moved or changed. Action cancelled — say "show numbers" again.',
   '目标紧邻密码或敏感控件，需要你明确确认。':
     'Target is adjacent to a password or sensitive field and requires your confirmation.',
+  实验性后台浏览器检索: 'Experimental background browser search',
+  实验功能: 'Experimental',
+  '默认关闭。仅在独立无登录临时浏览器中执行只读查询，每次建连前需确认目标域名与查询词，不复用个人浏览器数据，失败时绝不回退到前台操作。':
+    'Off by default. Runs read-only queries in an isolated, signed-out temporary browser after you approve the target domain and query. Never reuses personal browser data or falls back to foreground input.',
+  目标域名: 'Target domain',
+  入口地址: 'Entry URL',
+  查询词: 'Query',
+  只读范围: 'Read-only scope',
+  '独立无登录临时浏览器 · 仅限当前批准域名 · 禁止提交、下载、弹窗和登录':
+    'Isolated signed-out temporary browser · Approved domain only · No form POSTs, downloads, popups, or logins',
+  确认后台检索: 'Approve background search',
+  已核验命中: 'Verified match',
+  无匹配结果: 'No results',
+  内容无关: 'Unrelated page',
+  已安全拦截: 'Safely blocked',
+  检索超时: 'Timed out',
+  已核验来源链接: 'Verified sources',
+  '实验性后台浏览器检索未开启，请在设置中启用后再试。已停止，未回退到前台操作。':
+    'Experimental background browser search is disabled. Enable it in Settings first. Stopped with no foreground fallback.',
+  '当前环境不支持后台浏览器检索，已停止，未回退到前台操作。':
+    'Background browser search is unavailable in this environment. Stopped with no foreground fallback.',
+  '后台检索已中断，请重新发起': 'Background search was interrupted. Start it again to retry.',
+  '将在独立无登录临时浏览器中只读检索。': 'Runs a read-only lookup in an isolated signed-out temporary browser.',
+  '检测到验证码或人机验证，已立即停止后台检索（未绕过或点击验证码）。':
+    'CAPTCHA or human verification detected. Stopped background search immediately without bypassing it.',
+  '目标页面需要登录或身份验证，已安全停止后台检索（不复用个人登录态）。':
+    'Target page requires sign-in or authentication. Stopped safely without reusing personal browser sessions.',
+  '检测到跳往未批准外部域名的重定向，已拦截并暂停后台检索。':
+    'Blocked a redirect to an unapproved external domain and stopped background search.',
+  '检测到超出已批准域名范围的导航请求，已拦截并暂停后台检索。':
+    'Blocked navigation outside the approved domain scope and stopped background search.',
+  '检测到外部协议跳转，已拦截并停止后台检索。':
+    'Blocked an external protocol navigation and stopped background search.',
+  '检测到文件下载请求，已自动取消并停止后台检索。':
+    'Cancelled a file download attempt and stopped background search.',
+  '检测到非只读表单或写入请求（如 POST），已拦截并停止后台检索。':
+    'Blocked a non-read-only form submission or write request and stopped background search.',
+  '后台浏览器禁止访问本机回环、内网或保留地址，已停止。':
+    'Background browser blocks loopback, private network, and reserved addresses. Stopped.',
   "无效的屏幕尺寸": "Invalid screen size.",
   "未配置兼容视觉模型名称": "No compatible vision model ID configured.",
   "模型没有完成响应": "The model did not finish responding.",
@@ -1039,6 +1102,57 @@ const translations = {
   "指令已更改，已暂停操作": "Instruction changed. Action paused.",
 }
 const spanishTranslations = {
+  'Background search timed out.': 'Se agotó el tiempo de la búsqueda en segundo plano.',
+  'No matching results found.': 'No se encontraron resultados coincidentes.',
+  'The page content does not match the query.': 'El contenido de la página no coincide con la consulta.',
+  "Experimental background browser search": "Búsqueda experimental en segundo plano",
+  "Experimental": "Experimental",
+  "Off by default. Runs read-only queries in an isolated, signed-out temporary browser after you approve the target domain and query. Never reuses personal browser data or falls back to foreground input.": "Desactivada por defecto. Aprueba el dominio y la consulta antes de iniciar una búsqueda de solo lectura en un navegador temporal aislado y sin sesión iniciada. No se usan tus datos de navegación ni se opera en primer plano.",
+  "Target domain": "Dominio de destino",
+  "Entry URL": "URL inicial",
+  "Query": "Consulta",
+  "Read-only scope": "Alcance de solo lectura",
+  "Isolated signed-out temporary browser · Approved domain only · No form POSTs, downloads, popups, or logins": "Navegador temporal aislado sin sesión iniciada · Solo el dominio aprobado · Sin envíos POST, descargas, ventanas emergentes ni inicios de sesión",
+  "Approve background search": "Aprobar búsqueda en segundo plano",
+  "Verified match": "Coincidencia verificada",
+  "No results": "Sin resultados",
+  "Unrelated page": "Página no relacionada",
+  "Safely blocked": "Bloqueado por seguridad",
+  "Timed out": "Tiempo agotado",
+  "Verified sources": "Fuentes verificadas",
+  "Experimental background browser search is disabled. Enable it in Settings first. Stopped with no foreground fallback.": "La búsqueda experimental en segundo plano está desactivada. Actívala en Ajustes. No se realizaron acciones en primer plano.",
+  "Background browser search is unavailable in this environment. Stopped with no foreground fallback.": "La búsqueda en segundo plano no está disponible aquí. No se realizaron acciones en primer plano.",
+  "Background search was interrupted. Start it again to retry.": "La búsqueda en segundo plano se interrumpió. Vuelve a iniciarla.",
+  "Runs a read-only lookup in an isolated signed-out temporary browser.": "Consulta de solo lectura en un navegador temporal aislado, sin sesión iniciada.",
+  "CAPTCHA or human verification detected. Stopped background search immediately without bypassing it.": "Se detectó un CAPTCHA o una verificación humana. Se detuvo la búsqueda sin interactuar con el desafío.",
+  "Target page requires sign-in or authentication. Stopped safely without reusing personal browser sessions.": "La página requiere autenticación. Se detuvo la búsqueda sin usar tu sesión personal.",
+  "Blocked a redirect to an unapproved external domain and stopped background search.": "Se bloqueó una redirección a un dominio no aprobado y se detuvo la búsqueda.",
+  "Blocked navigation outside the approved domain scope and stopped background search.": "Se bloqueó la navegación fuera del dominio aprobado y se detuvo la búsqueda.",
+  "Blocked an external protocol navigation and stopped background search.": "Se bloqueó un protocolo externo y se detuvo la búsqueda.",
+  "Cancelled a file download attempt and stopped background search.": "Se canceló una descarga y se detuvo la búsqueda.",
+  "Blocked a non-read-only form submission or write request and stopped background search.": "Se bloqueó una solicitud de escritura o un envío de formulario y se detuvo la búsqueda.",
+  "Background browser blocks loopback, private network, and reserved addresses. Stopped.": "El navegador en segundo plano bloquea las direcciones locales, privadas y reservadas.",
+  "Specify the domain and query for the background search.": "Indica el dominio y la consulta para buscar en segundo plano.",
+  "Enter a domain or HTTPS URL and a search query.": "Ingresa un dominio o una URL HTTPS y una consulta.",
+  "Only approved HTTPS domains are allowed.": "Solo se permiten dominios HTTPS aprobados.",
+  "Enter a valid domain or HTTPS URL.": "Ingresa un dominio o una URL HTTPS válidos.",
+  "Enter a valid HTTPS URL.": "Ingresa una URL HTTPS válida.",
+  "Remove credentials from the URL.": "Elimina las credenciales de la URL.",
+  "Background search requires HTTPS.": "La búsqueda en segundo plano requiere HTTPS.",
+  "Enter a query of 1 to 300 characters.": "Ingresa una consulta de 1 a 300 caracteres.",
+  "The URL is outside the approved scope.": "La URL está fuera del alcance aprobado.",
+  "Access denied (HTTP 403).": "Acceso denegado (HTTP 403).",
+  "Too many requests (HTTP 429).": "Demasiadas solicitudes (HTTP 429).",
+  "Blocked a popup and stopped the search.": "Se bloqueó una ventana emergente y se detuvo la búsqueda.",
+  "Site certificate validation failed.": "Falló la validación del certificado del sitio.",
+  "A safety rule or site restriction stopped the search.": "Una regla de seguridad o una restricción del sitio detuvo la búsqueda.",
+  "Could not read the page content.": "No se pudo leer el contenido de la página.",
+  "Background search finished": "Búsqueda en segundo plano finalizada",
+  "Read-only background search": "Búsqueda de solo lectura en segundo plano",
+  "Searching in the background": "Buscando en segundo plano",
+  "Loading in the background": "Cargando en segundo plano",
+  "Verifying page content": "Verificando el contenido de la página",
+  "Opening an approved result": "Abriendo un resultado autorizado",
   "1 · Offline speech pack": "1 · Paquete de voz sin conexión",
   "Speech language": "Idioma de reconocimiento",
   "Offline speech engine": "Motor de voz sin conexión",
@@ -2047,6 +2161,8 @@ function translateSpanish(text, english) {
 
 export function t(text) {
   if (lang === 'zh' || !text) return text
+  const background = /^(后台只读检索|正在后台检索|正在后台加载|正在核验页面内容|正在打开范围内结果页) · (.+)$/.exec(text)
+  if (background) return t(background[1]) + ' · ' + background[2]
   if (lang === 'es') {
     const english = Object.hasOwn(translations, text) ? translations[text] : text
     return translateSpanish(text, english)

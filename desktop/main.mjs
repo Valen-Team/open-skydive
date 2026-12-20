@@ -85,6 +85,8 @@ import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeO
 import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { createBackgroundBrowser } from './background-browser.mjs'
+import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 import { createGlobalPttController, createShortcutManager, detectGlobalPttCapability } from './global-ptt.mjs'
 
 const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
@@ -165,6 +167,7 @@ const tts = new LocalTts({
   },
 })
 const ocr = createOcrReader()
+const backgroundBrowser = createBackgroundBrowser(electron)
 let mic = false,
   liveMic = false,
   liveRun = 0,
@@ -754,6 +757,7 @@ const host = {
   timing,
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
+  backgroundSearch: (req, signal, onProgress) => backgroundBrowser.run(req, signal, onProgress),
   async openAddress({ url, edge }, signal) {
     if (session.config.dryRun) throw Error('预演模式下禁止打开外部链接或应用')
     signal.throwIfAborted()
@@ -1182,6 +1186,7 @@ const host = {
     }
   },
   cancel() {
+    backgroundBrowser.cancel()
     session.task?.flow?.cancel()
     const draft = turns.current?.draft
     if (draft && session.task?.activity === draft.activity) draft.cancel()
@@ -1832,6 +1837,7 @@ function supersedeSpeech() {
 function dispose({ keepSpeech = false } = {}) {
   pendingPortal?.abort()
   pendingPortal = null
+  backgroundBrowser.cancel()
   void globalPttController?.cancel('dispose')
   stopLive('dispose')
   audio.stopAll('dispose')
@@ -2103,7 +2109,7 @@ async function configure(options, notify = true) {
             !shouldTakeOver({
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
-              navigation: Boolean(session.task?.navigation),
+              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
               changedFocus,
@@ -2129,6 +2135,9 @@ async function configure(options, notify = true) {
       makePanel()
       if (!trayController?.isHidden()) bridge?.resumeDesktop?.()
     } else if (wasDesktop) makeStudio()
+    if (!app.isPackaged && process.env.SKYDIVE_BG_ALLOW_LOOPBACK === '1') {
+      effectiveSettings = { ...effectiveSettings, backgroundBrowserAllowLoopback: true }
+    }
     session.config = effectiveSettings
     controlNumbers.notifyLocalAxChanged(effectiveSettings.localAx === true)
     if (effectiveSettings.localAx || effectiveSettings.axTree) getAxCollector()?.warmup()
@@ -2368,6 +2377,7 @@ function capabilities() {
         : null,
     controlCapabilities: control?.capabilities ?? null,
     displays: listDisplays(screen),
+    backgroundBrowser: { supported: true, experimental: true },
     axTree: {
       supported: axSupported,
       disabledByEnv: process.env.SKYDIVE_AX_TREE === '0',
@@ -2712,6 +2722,17 @@ function register() {
           break
         case 'controlNumbers':
           return session.changeControlNumbers(data?.action)
+        case 'openVerifiedSource':
+          if (
+            typeof data === 'string' &&
+            isSafeVerifiedSourceUrl(data, {
+              allowLoopbackHttp: Boolean(session.config.backgroundBrowserAllowLoopback),
+            }) &&
+            session.state.backgroundResult?.sources?.some((s) => s.url === data)
+          ) {
+            await shell.openExternal(data)
+          }
+          break
         case 'trialRunScroll': {
           if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
             throw Error('请先开启真实桌面控制后再实际执行')
@@ -2876,7 +2897,7 @@ function register() {
 }
 
 function cancelExternalMcpTask() {
-  if (session.task?.external && !session.task.navigation) {
+  if (session.task?.external && !session.task.navigation && !session.task.backgroundBrowser) {
     session.stop()
     controlNumbers.invalidate('stopped')
     mark({ name: 'clearPreview' })

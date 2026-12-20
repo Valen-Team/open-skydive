@@ -403,6 +403,13 @@
         <label class="setting" for="axTree">共享可见控件信息（辅助功能）<input type="checkbox" id="axTree" autocomplete="off" aria-describedby="axNote"></label>
         <p id="axNote"></p>
       </div>
+      <div id="backgroundBrowserBox" hidden>
+        <label class="setting" for="backgroundBrowser">
+          <span class="settingTitle"><span>实验性后台浏览器检索</span><em class="expBadge">实验功能</em></span>
+          <input type="checkbox" id="backgroundBrowser" autocomplete="off" aria-describedby="backgroundBrowserNote">
+        </label>
+        <p id="backgroundBrowserNote">默认关闭。仅在独立无登录临时浏览器中执行只读查询，每次建连前需确认目标域名与查询词，不复用个人浏览器数据，失败时绝不回退到前台操作。</p>
+      </div>
       <details id="modelHelp" hidden>
         <summary>模型连接<span id="modelStatus"></span></summary>
         <button id="unlockConnection" class="outline" hidden>解锁已保存的连接</button>
@@ -671,9 +678,11 @@
         <button id="dismiss" class="icon" title="收起"><i data-icon="close"></i></button>
       </div>
       <div id="approvedApp" hidden></div>
+      <div id="backgroundResultCard" hidden></div>
       <details id="activity" hidden><summary id="runSummary"></summary><div id="workflow"></div></details>
       <div id="review" hidden>
         <div id="messageRecipient" hidden></div>
+        <div id="backgroundApprovalCard" hidden></div>
         <p id="why"></p>
         <button id="deny">取消</button><button id="allow" class="solid">确认执行</button>
       </div>

@@ -94,6 +94,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     displayId,
     region,
     moveTakeover: desktop && !dryRun && options.moveTakeover === true,
+    backgroundBrowser: options.backgroundBrowser === true,
     guide: !!options.guide,
     dryRun,
     quick: options.quick !== false,

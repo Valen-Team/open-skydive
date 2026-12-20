@@ -38,6 +38,7 @@ const sources = {
     'ax-windows.mjs',
     'ax-worker.mjs',
     'ax.mjs',
+    'background-browser.mjs',
     'bridge.mjs',
     'capture.mjs',
     'chat-vision.mjs',
@@ -100,6 +101,7 @@ const sources = {
   src: [
     'actions.mjs',
     'activity.mjs',
+    'background-browser.mjs',
     'canvas-state.mjs',
     'fast.mjs',
     'key-detect.mjs',

@@ -4,6 +4,7 @@ import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../sr
 import { downloadPoster } from './poster-file.mjs'
 import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
 import { defaults, Session } from '../src/session.mjs'
+import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 import { showReport } from './activity.mjs'
 import { icons } from './icons.mjs'
 import { ink } from './ink.mjs'
@@ -52,6 +53,7 @@ let caps = {},
   onSettingsCodexProgress = null,
   cfg = { ...defaults },
   phase = 'idle',
+  currentKind = '',
   reviewId,
   region = null,
   selectedDisplayId = null,
@@ -200,7 +202,7 @@ function refresh() {
           : '在这里试用语音或文字指令，操作仅作用于这张海报。',
   )
   $('home').disabled = active || micOn || $('mic').disabled
-  $('pause').hidden = !cfg.desktop || !['running', 'thinking'].includes(phase)
+  $('pause').hidden = !cfg.desktop || !['running', 'thinking'].includes(phase) || currentKind === 'background-browser'
   $('stop').hidden = !active
   $('stopTts').hidden = !native || !ttsState.speaking
   $('submit').hidden = active && !field.value.trim()
@@ -306,11 +308,109 @@ function refresh() {
   )
 }
 
+function renderBackgroundApproval(approval) {
+  const card = $('backgroundApprovalCard')
+  if (!card) return
+  if (!approval) {
+    card.hidden = true
+    card.replaceChildren()
+    return
+  }
+  card.hidden = false
+  card.replaceChildren()
+  const rows = [
+    [t('目标域名'), approval.domain],
+    [t('入口地址'), approval.entryUrl],
+    [t('查询词'), approval.query],
+    [t('只读范围'), t('独立无登录临时浏览器 · 仅限当前批准域名 · 禁止提交、下载、弹窗和登录')],
+  ]
+  for (const [label, value] of rows) {
+    const row = document.createElement('div')
+    row.className = 'bgRow'
+    const key = document.createElement('span')
+    key.className = 'bgKey'
+    key.textContent = label
+    const val = document.createElement('span')
+    val.className = 'bgVal'
+    val.textContent = String(value || '')
+    row.append(key, val)
+    card.append(row)
+  }
+}
+
+function renderBackgroundResult(result) {
+  const card = $('backgroundResultCard')
+  if (!card) return
+  if (!result) {
+    card.hidden = true
+    card.replaceChildren()
+    return
+  }
+  const labels = {
+    matched: t('已核验命中'),
+    no_results: t('无匹配结果'),
+    unrelated: t('内容无关'),
+    blocked: t('已安全拦截'),
+    timeout: t('检索超时'),
+  }
+  card.hidden = false
+  card.dataset.status = result.status || 'unknown'
+  card.replaceChildren()
+
+  const head = document.createElement('div')
+  head.className = 'bgResultHead'
+  const pill = document.createElement('span')
+  pill.className = 'bgStatusPill'
+  pill.dataset.status = result.status || 'unknown'
+  pill.textContent = labels[result.status] || String(result.status || '')
+  const meta = document.createElement('span')
+  meta.className = 'bgMeta'
+  meta.textContent = [result.domain, result.query].filter(Boolean).join(' · ')
+  meta.title = meta.textContent
+  head.append(pill, meta)
+  card.append(head)
+
+  if (Array.isArray(result.sources) && result.sources.length > 0) {
+    const allowLoopbackHttp = Boolean(cfg.backgroundBrowserAllowLoopback)
+    const safeSources = result.sources.filter(
+      (src) => src?.url && isSafeVerifiedSourceUrl(src.url, { allowLoopbackHttp }),
+    )
+    if (safeSources.length > 0) {
+      const list = document.createElement('div')
+      list.className = 'bgSources'
+      const label = document.createElement('div')
+      label.className = 'bgSourcesTitle'
+      label.textContent = t('已核验来源链接')
+      list.append(label)
+      for (const src of safeSources) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'bgSourceLink'
+        btn.title = src.url
+        const titleSpan = document.createElement('span')
+        titleSpan.className = 'bgSourceTitle'
+        titleSpan.textContent = src.title || src.url
+        const urlSpan = document.createElement('span')
+        urlSpan.className = 'bgSourceUrl'
+        urlSpan.textContent = src.url
+        btn.append(titleSpan, urlSpan)
+        btn.onclick = () => {
+          if (!isSafeVerifiedSourceUrl(src.url, { allowLoopbackHttp: Boolean(cfg.backgroundBrowserAllowLoopback) })) return
+          call('openVerifiedSource', src.url).catch(report)
+        }
+        list.append(btn)
+      }
+      card.append(list)
+    }
+  }
+}
+
 function render(state) {
   clearTimeout(hideTimer)
   clearInterval(countdownTimer)
   countdownTimer = null
   phase = state.phase
+  currentKind = state.kind || ''
   // The first fresh desktop frame must mask the same panel bounds as the
   // draft. Reserve any previous report's height before replacing its DOM.
   if (
@@ -335,7 +435,7 @@ function render(state) {
   }
   if (review || phase === 'error') clearVoiceHints()
   $('feedback').dataset.phase = phase
-  $('feedback').hidden = compactVoice || !state.text
+  $('feedback').hidden = compactVoice || (!state.text && !state.backgroundResult)
   if (state.text) {
     const prefix =
       (en
@@ -343,13 +443,13 @@ function render(state) {
             done: state.report?.requests.length ? 'Model reply  ·  ' : '',
             thinking: 'Observing  ·  ',
             review: 'Review  ·  ',
-            running: 'Acting  ·  ',
+            running: state.kind === 'background-browser' ? '' : 'Acting  ·  ',
           }
         : {
             done: state.report?.requests.length ? '模型回复  ·  ' : '',
             thinking: '正在观察  ·  ',
             review: '请确认  ·  ',
-            running: '执行中  ·  ',
+            running: state.kind === 'background-browser' ? '' : '执行中  ·  ',
           })[phase] || ''
     $('status').textContent = prefix + t(state.text)
     $('status').title = state.text
@@ -358,16 +458,30 @@ function render(state) {
   badge.hidden = !state.approvedApp
   badge.textContent = state.approvedApp ? t('已允许连续输入') + ' · ' + state.approvedApp : ''
   badge.title = badge.textContent
+  renderBackgroundResult(state.backgroundResult || null)
   $('review').hidden = !review
   $('messageRecipient').hidden = !review || !state.messageReview
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
+  renderBackgroundApproval(review ? state.backgroundApproval || null : null)
   $('resume').hidden = phase !== 'paused'
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
     const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
-    $('allow').textContent = t(state.messageReview ? '确认发送' : state.taskReview ? groupedLabel : ms ? '立即执行' : '确认执行')
-    if (state.messageReview) {
+    $('allow').textContent = t(
+      state.backgroundApproval
+        ? '确认后台检索'
+        : state.messageReview
+          ? '确认发送'
+          : state.taskReview
+            ? groupedLabel
+            : ms
+              ? '立即执行'
+              : '确认执行',
+    )
+    if (state.backgroundApproval) {
+      $('why').textContent = t(state.review || '将在独立无登录临时浏览器中只读检索。')
+    } else if (state.messageReview) {
       const { recipient, text } = state.messageReview
       $('messageRecipient').textContent = t('收件人') + ' · ' + recipient
       $('why').textContent = text
@@ -393,7 +507,7 @@ function render(state) {
   }
   reviewId = state.id
   if (review && launch?.isTrialActive()) feedback.scrollIntoView({ block: 'nearest' })
-  if (!state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
+  if (!state.backgroundResult && !state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
     hideTimer = setTimeout(() => {
       if (!$('activity').open) $('feedback').hidden = true
     }, 5000)
@@ -635,6 +749,7 @@ function notice() {
   $('axBox').hidden = !axPlatformReady
   if (!canAx) $('axTree').checked = false
   $('axTree').disabled = !canAx
+  $('backgroundBrowserBox').hidden = !native || !caps.backgroundBrowser?.supported
   const axEnabled = canAx && $('axTree').checked
   if (axEnabled) {
     $('prelocate').checked = false
@@ -800,6 +915,12 @@ function notice() {
         ? 'Pointer targets stay in the selection. Keyboard input still goes to the focused window.'
         : '仅在选区内定位指针。键盘输入仍由焦点窗口接收。',
     )
+  if (!$('backgroundBrowserBox').hidden && $('backgroundBrowser').checked)
+    parts.push(pick(
+      'Approve each background search before it connects. Try “Background search example.com for release notes”.',
+      '每次后台检索都会先询问你。示例：“后台搜索 example.com 版本说明”。',
+      'Aprueba cada búsqueda en segundo plano antes de conectarte. Prueba “Background search example.com for notas de versión”.',
+    ))
   $('notice').textContent = missingDisplay
     ? pick('Select a display to continue.', '请重新选择要共享的屏幕。', 'Selecciona una pantalla para continuar.')
     : parts.join(' ')
@@ -858,6 +979,7 @@ function showSettings(desktop = cfg.desktop) {
   $('continuous').checked = cfg.continuous === true && vision
   $('localAx').checked = cfg.localAx === true && desktop === cfg.desktop
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
+  $('backgroundBrowser').checked = cfg.backgroundBrowser === true
   notice()
   if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
@@ -3162,6 +3284,7 @@ $('apply').onclick = async () => {
       displayId: selectedDisplayId,
       region,
       moveTakeover: !$('moveTakeoverBox').hidden && $('moveTakeover').checked,
+      backgroundBrowser: !$('backgroundBrowserBox').hidden && $('backgroundBrowser').checked,
       localOcr: !$('ocrBox').hidden && $('localOcr').checked,
       quick: $('quick').checked,
       desktop: $('target').value === 'desktop',
@@ -3248,7 +3371,7 @@ $('brain').onchange = () => {
   }
   notice()
 }
-for (const id of ['askPolicy', 'verifyGoal', 'quick']) $(id).onchange = notice
+for (const id of ['askPolicy', 'verifyGoal', 'quick', 'backgroundBrowser']) $(id).onchange = notice
 $('instructions').oninput = notice
 $('guide').onchange = () => {
   $('continuous').checked = false
