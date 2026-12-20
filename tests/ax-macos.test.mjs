@@ -2,7 +2,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createMacAxReader, isSensitiveRole, sanitizeText } from '../desktop/ax-macos.mjs'
-import { createAxCollector } from '../desktop/ax.mjs'
+import {
+  canUseAxCollector,
+  captureDesktopSample,
+  createAxCollector,
+  createLocalAxAccess,
+  isEligibleAxPlan,
+  isLocalAxEnabled,
+  resolveAxFocusTarget,
+} from '../desktop/ax.mjs'
 import { runAxWorker } from '../desktop/ax-worker.mjs'
 import { makeFakeAxApi as makeFakeApi } from '../tools/ax-test-helpers.mjs'
 
@@ -404,19 +412,19 @@ test('hitTest verifies nativeId, parent context, window identity, occlusion and 
 })
 
 test('collector enforces single in-flight, skips when busy/stalled, drops late replies, recovers and closes cleanly', async () => {
-  // Non-darwin does not spawn a worker.
-  let linuxSpawns = 0
+  // Unsupported platform (e.g., freebsd) does not spawn a worker; darwin/win32/linux are supported.
+  let unsupportedSpawns = 0
   class NeverWorker extends EventEmitter {
     constructor() {
       super()
-      linuxSpawns++
+      unsupportedSpawns++
     }
   }
-  const nonMac = createAxCollector({ platform: 'linux', WorkerType: NeverWorker })
-  const rUnsupported = await nonMac.snapshot({ pid: 10 })
+  const unsupported = createAxCollector({ platform: 'freebsd', WorkerType: NeverWorker })
+  const rUnsupported = await unsupported.snapshot({ pid: 10 })
   assert.equal(rUnsupported.ok, false)
   assert.equal(rUnsupported.reason, 'unsupported_platform')
-  assert.equal(linuxSpawns, 0)
+  assert.equal(unsupportedSpawns, 0)
 
   // Single-worker stall & recovery test.
   let spawns = 0
@@ -1415,10 +1423,15 @@ test('collector warmup preloads worker once, applies cold-start grace only to un
     }
   }
 
-  // Linux never spawns on warmup.
-  const linux = createAxCollector({ platform: 'linux', WorkerType: WarmupWorker })
-  assert.equal(linux.warmup(), false)
+  // Unsupported platforms never spawn on warmup; win32 and linux do.
+  const freebsd = createAxCollector({ platform: 'freebsd', WorkerType: WarmupWorker })
+  assert.equal(freebsd.warmup(), false)
   assert.equal(spawns, 0)
+  for (const plat of ['win32', 'linux']) {
+    const c = createAxCollector({ platform: plat, WorkerType: WarmupWorker })
+    assert.equal(c.warmup(), true, plat)
+    await c.close()
+  }
 
   // Un-warmed cold-start snapshot receives defaultBudgetMs + coldStartGraceMs when request.budgetMs is omitted.
   const cold = createAxCollector({
@@ -1623,4 +1636,165 @@ test('focused AXSecureTextField sets sensitiveFocused and protectedRects.focused
   assert.equal(JSON.stringify(snap).includes(SECRET), false)
   assert.equal(api.reads.some(([id, attr]) => id === 'pwd' && (attr === 'AXTitle' || attr === 'AXValue')), false)
   assert.equal(api.activeRefs, 0)
+})
+
+test('localAx is strictly isolated from model sharing, works without a vision model, supports numbering/hitTest, and clears on disable', async () => {
+  const area = { x: 0, y: 0, width: 900, height: 600 }
+  const windows = [{ id: 901, pid: 5000, layer: 0, alpha: 1, rect: area }]
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { cgWinId: 901, AXRole: 'AXWindow', rect: area, children: ['btnSave', 'btnCancel'] }],
+    ['btnSave', { parent: 'win1', window: 'win1', AXRole: 'AXButton', AXTitle: 'Save', AXEnabled: true, rect: { x: 40, y: 40, width: 80, height: 30 } }],
+    ['btnCancel', { parent: 'win1', window: 'win1', AXRole: 'AXButton', AXTitle: 'Cancel', AXEnabled: true, rect: { x: 140, y: 40, width: 80, height: 30 } }],
+  ])
+  const api = makeFakeApi({ pid: 5000, windows, nodes, hitMap: new Map([['80,55', 'btnSave']]) })
+  const reader = createMacAxReader(api)
+
+  let cfg = { desktop: true, mode: 'local', brain: 'single', localAx: true, axTree: false, modelSlot: 'primary' }
+  assert.equal(isLocalAxEnabled(cfg, { platform: 'darwin', env: {} }), true)
+  assert.equal(canUseAxCollector(cfg, { platform: 'darwin', env: {} }), true)
+  assert.equal(isEligibleAxPlan({ config: cfg }, null), false)
+
+  // Even in single-brain vision mode, localAx=true + axTree=false MUST NOT attach observation to model sample.
+  const visionLocalOnly = { desktop: true, mode: 'vision', brain: 'single', modelSlot: 'primary', localAx: true, axTree: false }
+  assert.equal(isEligibleAxPlan({ config: visionLocalOnly }, { textOnly: false }), false)
+  let snapshotCalled = 0
+  const modelSample = await captureDesktopSample({
+    task: { config: visionLocalOnly },
+    provider: { textOnly: false },
+    signal: new AbortController().signal,
+    compact: false,
+    recentImage: async () => 'data:image/jpeg;base64,pure-vision',
+    captureWithMeta: async () => {
+      throw Error('should not capture AX metadata when axTree is false')
+    },
+    focusToken: () => 5000,
+    getPanelBounds: () => ({ x: 700, y: 10, width: 100, height: 40 }),
+    getArea: () => area,
+    getDisplay: () => ({ id: 1, bounds: area, scaleFactor: 1 }),
+    assertDisplay: () => {},
+    getAxCollector: () => ({
+      snapshot() {
+        snapshotCalled++
+        return { ok: true }
+      },
+    }),
+  })
+  assert.equal(modelSample, 'data:image/jpeg;base64,pure-vision')
+  assert.equal(snapshotCalled, 0)
+
+  // Local AX access reads snapshot, numbers controls, verifies hitTest by number, and clears when disabled.
+  const localAx = createLocalAxAccess({
+    getConfig: () => cfg,
+    hasControl: () => true,
+    getFocusToken: () => 5000,
+    getArea: () => area,
+    getPanels: () => [{ x: 700, y: 10, width: 100, height: 40 }],
+    getDisplay: () => ({ id: 1, bounds: area, scaleFactor: 1 }),
+    getCollector: () => ({
+      snapshot: (req) => Promise.resolve(reader.snapshot(req)),
+      hitTest: (req) => Promise.resolve(reader.hitTest(req)),
+    }),
+    runtime: { platform: 'darwin', env: {} },
+  })
+
+  const snap = await localAx.snapshot()
+  assert.equal(snap.ok, true)
+  assert.equal(snap.numbered.length, 2)
+  assert.deepEqual(
+    snap.numbered.map((n) => [n.number, n.id, n.name]),
+    [
+      [1, 'c1', 'Save'],
+      [2, 'c2', 'Cancel'],
+    ],
+  )
+  assert.equal(localAx.getCached().numbered.length, 2)
+
+  const hit = await localAx.hitTest({ number: 1 })
+  assert.equal(hit.ok, true)
+  assert.equal(hit.matched, true)
+
+  // Disabling localAx immediately invalidates cached state and refuses further reads with local command hint.
+  cfg = { ...cfg, localAx: false }
+  assert.equal(localAx.getCached(), null)
+  const blocked = await localAx.snapshot()
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.reason, 'local_ax_disabled')
+  assert.match(blocked.hint, /本地命令/)
+  assert.equal(api.activeRefs, 0)
+})
+
+test('local AX rejects stale reads, stale bindings and late hit tests after scope changes', async () => {
+  let focus = process.pid + 1
+  let locked = false
+  const area = { x: 0, y: 0, width: 900, height: 600 }
+  const panel = { x: 700, y: 10, width: 100, height: 40 }
+  const binding = { id: 'c1', pid: focus, rawRect: { x: 10, y: 20, width: 60, height: 30 } }
+  const result = { ok: true, observation: { candidates: [{ id: 'c1', name: 'Open' }], bindings: { c1: binding } } }
+  const read = Promise.withResolvers()
+  const hit = Promise.withResolvers()
+  const access = createLocalAxAccess({
+    getConfig: () => ({ desktop: true, localAx: true }),
+    hasControl: () => true,
+    assertAuthorized() {
+      if (locked) throw Error('locked')
+    },
+    getFocusToken: () => focus,
+    getArea: () => area,
+    getPanels: () => [panel],
+    getCollector: () => ({ snapshot: () => read.promise, hitTest: () => hit.promise }),
+    runtime: { platform: 'darwin', env: {} },
+  })
+  const pending = access.snapshot()
+  access.clear()
+  read.resolve(result)
+  assert.equal((await pending).reason, 'scope_changed')
+  assert.equal(access.getCached(), null)
+
+  const second = access.snapshot()
+  access.observeFocus(focus)
+  assert.equal((await second).ok, true)
+  assert.equal(access.getCached().numbered.length, 1)
+  const checking = access.hitTest({ number: 1 })
+  locked = true
+  hit.resolve({ ok: true, matched: true })
+  assert.equal((await checking).reason, 'scope_changed')
+  assert.equal(access.getCached(), null)
+  locked = false
+  assert.equal((await access.hitTest({ binding })).ok, false)
+
+  for (const change of [
+    () => { focus++ },
+    () => { panel.x++ },
+    () => { area.width-- },
+    () => { locked = true },
+  ]) {
+    assert.equal((await access.snapshot()).ok, true)
+    change()
+    assert.equal(access.getCached(), null)
+  }
+  locked = false
+  const switching = access.snapshot()
+  access.observeFocus(focus + 1)
+  access.observeFocus(focus)
+  assert.equal((await switching).reason, 'scope_changed')
+  const closing = access.snapshot()
+  access.close()
+  assert.equal((await closing).ok, false)
+  assert.equal(access.getCached(), null)
+})
+
+test('resolveAxFocusTarget normalizes focus tokens across darwin, win32, linux X11, and Wayland', () => {
+  assert.deepEqual(resolveAxFocusTarget(4242, { platform: 'darwin', excludePid: 1 }), { pid: 4242 })
+  assert.equal(resolveAxFocusTarget(1, { platform: 'darwin', excludePid: 1 }), null)
+  assert.deepEqual(resolveAxFocusTarget('131072:4242', { platform: 'win32', excludePid: 1 }), { pid: 4242, hwnd: '131072' })
+  assert.equal(resolveAxFocusTarget('bad', { platform: 'win32', excludePid: 1 }), null)
+  assert.deepEqual(
+    resolveAxFocusTarget(0x4000012, { platform: 'linux', resolvePid: (xid) => (xid === 0x4000012 ? 4242 : null), excludePid: 1 }),
+    { pid: 4242, xid: 0x4000012 },
+  )
+  assert.deepEqual(
+    resolveAxFocusTarget(null, { platform: 'linux', sessionType: 'wayland', excludePid: 1 }),
+    { pid: null, allowActiveDiscovery: true, sessionType: 'wayland' },
+  )
 })

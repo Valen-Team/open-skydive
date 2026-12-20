@@ -314,6 +314,13 @@ export function assessSafetyFloor(a, ctx = {}) {
   }
   if (a.review) return { blocked: true, reason: 'explicit-review', message: a.review }
   if (ctx.protectedHit) return { blocked: true, reason: 'protected-rect', message: FLOOR_MESSAGES['protected-rect'] }
+  if (ctx.nearProtected) {
+    return {
+      blocked: true,
+      reason: 'sensitive-field',
+      message: '目标紧邻密码或敏感控件，需要你明确确认。',
+    }
+  }
   if (a.name === 'type' && hasMultilineText(a.text)) {
     return { blocked: true, reason: 'multiline-type', message: FLOOR_MESSAGES['multiline-type'] }
   }
@@ -419,7 +426,7 @@ export function evaluateApproval(a, config, ctx = {}) {
         ? 'smart'
         : 'always')
 
-  if (!config.desktop || visible) {
+  if (!config.desktop || visible || config.dryRun === true) {
     return {
       policy,
       requiresReview: false,
@@ -445,6 +452,7 @@ export function evaluateApproval(a, config, ctx = {}) {
     !ctx.local &&
     !ctx.external &&
     !ctx.voice &&
+    !ctx.live &&
     !ctx.flow
 
   // Stage ②: Unwaivable safety floor across all three policies.

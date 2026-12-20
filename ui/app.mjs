@@ -2,8 +2,9 @@ import { installStudio } from './studio.mjs'
 import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { downloadPoster } from './poster-file.mjs'
-import { en, t, localize, connectionMessage, probeMessage } from './language.mjs'
+import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
 import { defaults, Session } from '../src/session.mjs'
+import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 import { showReport } from './activity.mjs'
 import { icons } from './icons.mjs'
 import { ink } from './ink.mjs'
@@ -13,10 +14,17 @@ import {
   askPolicyPreference,
   axDisclosure,
   axSlotSupported,
+  codexPrepareErrorMessage,
+  confirmCodexLogin,
   createLaunch,
   displayShortName,
   dualDisclosure,
+  formatCodexAssetMeta,
+  formatCodexProgress,
+  hasValidCustomBaseUrl as isValidCustomBaseUrl,
   LAUNCH_MODELS,
+  localAxDisclosure,
+  openKeylessTrial,
   preferredAskPolicy,
   preferredBrain,
   preferredMoveTakeover,
@@ -27,15 +35,26 @@ import {
 import { LiveAudioPlayer } from './live-audio.mjs'
 import { openMic, endMic, listMicrophones } from './media.mjs'
 import { createPttController } from './ptt.mjs'
+import {
+  SHORTCUT_SLOTS,
+  VISIBLE_SHORTCUT_SLOTS,
+  acceleratorFromKeyEvent,
+  defaultShortcuts,
+  formatAccelerator,
+  validateShortcut,
+  validateShortcutMap,
+} from '../src/shortcuts.mjs'
 
 const $ = (id) => document.getElementById(id)
 const field = $('prompt')
 const native = window.sky
 const practiceHint = $('hint').textContent
 let caps = {},
+  onSettingsCodexProgress = null,
   cfg = { ...defaults },
   phase = 'idle',
   walkthroughState = null,
+  currentKind = '',
   reviewId,
   region = null,
   selectedDisplayId = null,
@@ -79,6 +98,10 @@ let acting,
   micDeviceId = native ? readSavedMicDeviceId() : '',
   voiceTriggerMode = native ? readSavedVoiceTriggerMode() : 'toggle',
   pttState = 'idle',
+  globalPttState = 'idle',
+  activeGlobalPttId = null,
+  recordingShortcutSlot = null,
+  shortcutErrorText = '',
   settingsReturnFocus = null,
   micListRun = 0,
   voiceReady = false,
@@ -89,10 +112,16 @@ let acting,
   desktopFromLaunch = false,
   probeVersion = 0,
   voiceState = 'idle',
+  voiceProgress = '',
+  voiceError = '',
+  speechPack = 'zh-en',
+  speechLanguage = en ? 'en' : 'zh',
   speechWarmup = true,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
-  liveState = { state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false },
+  liveState = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false },
+  liveProviderChoice = '',
+  liveVoiceTouched = false,
   liveBusy = false,
   blockedAudioTurn = '',
   mcpBridgeState = null,
@@ -174,20 +203,30 @@ function refresh() {
           : '在这里试用语音或文字指令，操作仅作用于这张海报。',
   )
   $('home').disabled = active || micOn || $('mic').disabled
-  $('pause').hidden = !(cfg.desktop || walkthroughState?.active) || !['running', 'thinking'].includes(phase)
+  $('pause').hidden = !(cfg.desktop || walkthroughState?.active) || !['running', 'thinking'].includes(phase) || currentKind === 'background-browser'
   $('stop').hidden = !active
   $('stopTts').hidden = !native || !ttsState.speaking
   $('submit').hidden = active && !field.value.trim()
   $('submit').disabled = !field.value.trim()
   const isPtt = native && voiceTriggerMode === 'ptt'
   const pttActive = pttState !== 'idle'
-  const toggleActiveInPtt = isPtt && micOn && !pttActive
-  const listeningNow = micOn || pttActive
+  const globalPttActive = globalPttState !== 'idle'
+  const toggleActiveInPtt = isPtt && micOn && !pttActive && !globalPttActive
+  const listeningNow = micOn || pttActive || globalPttActive
   $('mic').dataset.voiceMode = isPtt ? 'ptt' : 'toggle'
-  $('mic').dataset.ptt = pttState
+  $('mic').dataset.ptt = globalPttActive ? globalPttState : pttState
   $('mic').setAttribute('aria-pressed', String(listeningNow))
   // The recognizer can take seconds to load. Audio queues meanwhile, so say so.
-  $('mic').setAttribute('aria-busy', String((micOn && !voiceReady) || pttState === 'arming' || pttState === 'committing'))
+  $('mic').setAttribute(
+    'aria-busy',
+    String(
+      (micOn && !voiceReady) ||
+        pttState === 'arming' ||
+        pttState === 'committing' ||
+        globalPttState === 'starting' ||
+        globalPttState === 'committing',
+    ),
+  )
   $('mic').title = isPtt
     ? toggleActiveInPtt
       ? t('断开语音')
@@ -215,6 +254,15 @@ function refresh() {
     if (ttsState.speaking) {
       audioText = t('播报中')
       audioKind = 'speaking'
+    } else if (globalPttState === 'holding') {
+      audioText = t('全局按住说话中…')
+      audioKind = 'global-ptt'
+    } else if (globalPttState === 'starting') {
+      audioText = t('准备全局语音…')
+      audioKind = 'preparing'
+    } else if (globalPttState === 'committing') {
+      audioText = t('处理语音…')
+      audioKind = 'global-ptt'
     } else if (pttState === 'holding') {
       audioText = t('按住说话中…')
       audioKind = 'ptt'
@@ -237,24 +285,125 @@ function refresh() {
     $('voiceStage').hidden = !!field.value
   } else if (field.value) $('voiceStage').hidden = true
   field.placeholder = retryHint || t(
-    pttState === 'holding'
-      ? '按住说话中…'
-      : pttState === 'committing'
+    globalPttState === 'holding'
+      ? '全局按住说话中…'
+      : globalPttState === 'committing'
         ? '处理语音…'
-        : micOn
-          ? voiceReady
-            ? '正在聆听…'
-            : '正在准备语音…'
-          : active
-            ? '输入新的指令以调整…'
-            : cfg.desktop && cfg.mode === 'local' && cfg.guide
-              ? '试试“圈出 500,500 中心”'
-              : native
-                ? '说出或输入你想做的事…'
-                : en
-                  ? 'Type a command…'
-                  : '输入你想做的事…',
+        : pttState === 'holding'
+          ? '按住说话中…'
+          : pttState === 'committing'
+            ? '处理语音…'
+            : micOn
+              ? voiceReady
+                ? '正在聆听…'
+                : '正在准备语音…'
+              : active
+                ? '输入新的指令以调整…'
+                : cfg.desktop && cfg.mode === 'local' && cfg.guide
+                  ? '试试“圈出 500,500 中心”'
+                  : native
+                    ? '说出或输入你想做的事…'
+                    : en
+                      ? 'Type a command…'
+                      : '输入你想做的事…',
   )
+}
+
+function renderBackgroundApproval(approval) {
+  const card = $('backgroundApprovalCard')
+  if (!card) return
+  if (!approval) {
+    card.hidden = true
+    card.replaceChildren()
+    return
+  }
+  card.hidden = false
+  card.replaceChildren()
+  const rows = [
+    [t('目标域名'), approval.domain],
+    [t('入口地址'), approval.entryUrl],
+    [t('查询词'), approval.query],
+    [t('只读范围'), t('独立无登录临时浏览器 · 仅限当前批准域名 · 禁止提交、下载、弹窗和登录')],
+  ]
+  for (const [label, value] of rows) {
+    const row = document.createElement('div')
+    row.className = 'bgRow'
+    const key = document.createElement('span')
+    key.className = 'bgKey'
+    key.textContent = label
+    const val = document.createElement('span')
+    val.className = 'bgVal'
+    val.textContent = String(value || '')
+    row.append(key, val)
+    card.append(row)
+  }
+}
+
+function renderBackgroundResult(result) {
+  const card = $('backgroundResultCard')
+  if (!card) return
+  if (!result) {
+    card.hidden = true
+    card.replaceChildren()
+    return
+  }
+  const labels = {
+    matched: t('已核验命中'),
+    no_results: t('无匹配结果'),
+    unrelated: t('内容无关'),
+    blocked: t('已安全拦截'),
+    timeout: t('检索超时'),
+  }
+  card.hidden = false
+  card.dataset.status = result.status || 'unknown'
+  card.replaceChildren()
+
+  const head = document.createElement('div')
+  head.className = 'bgResultHead'
+  const pill = document.createElement('span')
+  pill.className = 'bgStatusPill'
+  pill.dataset.status = result.status || 'unknown'
+  pill.textContent = labels[result.status] || String(result.status || '')
+  const meta = document.createElement('span')
+  meta.className = 'bgMeta'
+  meta.textContent = [result.domain, result.query].filter(Boolean).join(' · ')
+  meta.title = meta.textContent
+  head.append(pill, meta)
+  card.append(head)
+
+  if (Array.isArray(result.sources) && result.sources.length > 0) {
+    const allowLoopbackHttp = Boolean(cfg.backgroundBrowserAllowLoopback)
+    const safeSources = result.sources.filter(
+      (src) => src?.url && isSafeVerifiedSourceUrl(src.url, { allowLoopbackHttp }),
+    )
+    if (safeSources.length > 0) {
+      const list = document.createElement('div')
+      list.className = 'bgSources'
+      const label = document.createElement('div')
+      label.className = 'bgSourcesTitle'
+      label.textContent = t('已核验来源链接')
+      list.append(label)
+      for (const src of safeSources) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'bgSourceLink'
+        btn.title = src.url
+        const titleSpan = document.createElement('span')
+        titleSpan.className = 'bgSourceTitle'
+        titleSpan.textContent = src.title || src.url
+        const urlSpan = document.createElement('span')
+        urlSpan.className = 'bgSourceUrl'
+        urlSpan.textContent = src.url
+        btn.append(titleSpan, urlSpan)
+        btn.onclick = () => {
+          if (!isSafeVerifiedSourceUrl(src.url, { allowLoopbackHttp: Boolean(cfg.backgroundBrowserAllowLoopback) })) return
+          call('openVerifiedSource', src.url).catch(report)
+        }
+        list.append(btn)
+      }
+      card.append(list)
+    }
+  }
 }
 
 function render(state) {
@@ -263,6 +412,7 @@ function render(state) {
   countdownTimer = null
   phase = state.phase
   walkthroughState = state.walkthrough?.active ? state.walkthrough : null
+  currentKind = state.kind || ''
   // The first fresh desktop frame must mask the same panel bounds as the
   // draft. Reserve any previous report's height before replacing its DOM.
   if (
@@ -277,22 +427,30 @@ function render(state) {
   } else if (compactVoice) clearVoiceHints()
   showReport(state.report)
   const review = phase === 'review'
+  // The launch pane hides the dock. Keep the same review details, IDs and
+  // approval handlers in view while a trial command awaits a decision.
+  const feedback = $('feedback')
+  if (review && launch?.isTrialActive()) {
+    $('trialStatus').before(feedback)
+  } else if (feedback.parentElement === $('launchTrial')) {
+    $('panel').before(feedback)
+  }
   if (review || phase === 'error') clearVoiceHints()
   $('feedback').dataset.phase = phase
   $('feedback').dataset.walkthrough = state.walkthrough?.status || ''
-  $('feedback').hidden = compactVoice || !state.text
+  $('feedback').hidden = compactVoice || (!state.text && !state.backgroundResult)
   if (state.text) {
     const wt = state.walkthrough
     let prefix = ''
     if (wt?.status === 'guiding') {
       const stepNum = Number.isInteger(wt.stepNumber) && wt.stepNumber > 0 ? wt.stepNumber : 1
-      prefix = en ? `Step ${stepNum}  ·  ` : `第 ${stepNum} 步  ·  `
+      prefix = pick(`Step ${stepNum}  ·  `, `第 ${stepNum} 步  ·  `, `Paso ${stepNum}  ·  `)
     } else if (wt?.status === 'observing') {
-      prefix = en ? 'Guide  ·  ' : '引导观察  ·  '
+      prefix = pick('Guide  ·  ', '引导观察  ·  ', 'Guía  ·  ')
     } else if (wt?.status === 'paused') {
-      prefix = en ? 'Guide paused  ·  ' : '引导已暂停  ·  '
+      prefix = pick('Guide paused  ·  ', '引导已暂停  ·  ', 'Guía en pausa  ·  ')
     } else if (wt?.status === 'complete') {
-      prefix = en ? 'Guide complete  ·  ' : '引导完成  ·  '
+      prefix = pick('Guide complete  ·  ', '引导完成  ·  ', 'Guía completada  ·  ')
     } else {
       prefix =
         (en
@@ -300,13 +458,13 @@ function render(state) {
               done: state.report?.requests.length ? 'Model reply  ·  ' : '',
               thinking: 'Observing  ·  ',
               review: 'Review  ·  ',
-              running: 'Acting  ·  ',
+              running: state.kind === 'background-browser' ? '' : 'Acting  ·  ',
             }
           : {
               done: state.report?.requests.length ? '模型回复  ·  ' : '',
               thinking: '正在观察  ·  ',
               review: '请确认  ·  ',
-              running: '执行中  ·  ',
+              running: state.kind === 'background-browser' ? '' : '执行中  ·  ',
             })[phase] || ''
     }
     $('status').textContent = prefix + t(state.text)
@@ -334,9 +492,11 @@ function render(state) {
   badge.hidden = !state.approvedApp
   badge.textContent = state.approvedApp ? t('已允许连续输入') + ' · ' + state.approvedApp : ''
   badge.title = badge.textContent
+  renderBackgroundResult(state.backgroundResult || null)
   $('review').hidden = !review
   $('messageRecipient').hidden = !review || !state.messageReview
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
+  renderBackgroundApproval(review ? state.backgroundApproval || null : null)
   $('resume').hidden = phase !== 'paused'
   const resumeLabel = $('resumeLabel')
   if (resumeLabel) resumeLabel.textContent = t(walkthroughState?.active ? '继续引导' : '继续执行')
@@ -344,8 +504,20 @@ function render(state) {
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
     const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
-    $('allow').textContent = t(state.messageReview ? '确认发送' : state.taskReview ? groupedLabel : ms ? '立即执行' : '确认执行')
-    if (state.messageReview) {
+    $('allow').textContent = t(
+      state.backgroundApproval
+        ? '确认后台检索'
+        : state.messageReview
+          ? '确认发送'
+          : state.taskReview
+            ? groupedLabel
+            : ms
+              ? '立即执行'
+              : '确认执行',
+    )
+    if (state.backgroundApproval) {
+      $('why').textContent = t(state.review || '将在独立无登录临时浏览器中只读检索。')
+    } else if (state.messageReview) {
       const { recipient, text } = state.messageReview
       $('messageRecipient').textContent = t('收件人') + ' · ' + recipient
       $('why').textContent = text
@@ -370,10 +542,12 @@ function render(state) {
     }
   }
   reviewId = state.id
-  if (!state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
+  if (review && launch?.isTrialActive()) feedback.scrollIntoView({ block: 'nearest' })
+  if (!state.backgroundResult && !state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
     hideTimer = setTimeout(() => {
       if (!$('activity').open) $('feedback').hidden = true
     }, 5000)
+  launch?.onTrialState?.(state)
   refresh()
 }
 
@@ -461,7 +635,7 @@ function clearAxDockReservation() {
 // Reserve enough height in the floating dock for review controls before the
 // first AX capture so review/checking/running never resize or shift the panel.
 function reserveAxDock() {
-  if (!cfg.desktop || !cfg.axTree || settingsOpen) {
+  if (!cfg.desktop || !(cfg.axTree || cfg.localAx) || settingsOpen) {
     clearAxDockReservation()
     return
   }
@@ -491,7 +665,7 @@ function reserveAxDock() {
   dismiss.hidden = true
   resume.hidden = true
   activity.hidden = true
-  status.textContent = en ? 'Review  ·  Click (500, 500)' : '请确认  ·  点击 (500, 500)'
+  status.textContent = pick('Review  ·  Click (500, 500)', '请确认  ·  点击 (500, 500)', 'Revisar  ·  Clic (500, 500)')
   why.textContent = t('请检查执行目标和内容。')
   const fbHeight = Math.ceil(feedback.getBoundingClientRect().height)
   const dockHeight = Math.ceil(dock.getBoundingClientRect().height)
@@ -537,16 +711,19 @@ function configure(settings) {
     (cfg.region ? screenName + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height : screenName) +
     '  ·  ' +
     $('model').textContent +
-    (cfg.axTree ? '  ·  AX' : '') +
-    (cfg.guide ? (en ? '  ·  Guide only' : '  ·  仅标注') : '')
+    (cfg.axTree ? '  ·  AX' : cfg.localAx ? pick('  ·  Local AX', '  ·  本地 AX', '  ·  AX local') : '') +
+    (cfg.dryRun ? pick('  ·  Dry-run', '  ·  预演', '  ·  Previsualización') : '') +
+    (cfg.guide ? pick('  ·  Guide only', '  ·  仅标注', '  ·  Solo guía') : '')
   $('scope').title = $('scope').textContent
   $('prompt').value = ''
   $('ink').replaceChildren()
   closeSettings()
   render({ phase: 'idle' })
   refreshLive()
-  if (cfg.desktop && cfg.axTree) reserveAxDock()
-  if (cfg.desktop || leaving) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
+  if (cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
+  launch?.onTrialConfigured?.(cfg)
+  const inTrial = Boolean(launch?.isTrialActive?.())
+  if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
   if ($('launch').hidden) field.focus({ preventScroll: true })
 }
 
@@ -558,7 +735,7 @@ function notice() {
   const missingDisplay = desktop && selectedDisplayId === ''
   if (missingDisplay) {
     region = null
-    revokeScopeConsent($('axTree'), $('askPolicy'), $('prelocate'))
+    revokeScopeConsent($('axTree'), $('askPolicy'), $('prelocate'), $('localAx'))
   }
   $('apply').disabled = $('askPolicy').disabled = missingDisplay
   const screenName = displayShortName(caps.displays, selectedDisplayId)
@@ -582,13 +759,14 @@ function notice() {
       '按住麦克风按钮，或聚焦麦克风按钮后按住空格键说话，松开后提交；失焦、按 Esc 或断开麦克风会立即取消且不发送残缺语句。全局快捷键仍保持切换模式。',
     )
   }
+  refreshShortcuts()
   refreshSpeechPrefs()
   $('voiceNote').hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   $('ocrBox').hidden = !desktop || mode !== 'local'
   $('displayBox').hidden = !desktop || !Array.isArray(caps.displays)
   $('regionBox').hidden = !desktop || missingDisplay
   $('fullScreen').hidden = !region
-  $('regionLabel').textContent = region ? region.width + ' × ' + region.height : en ? `Full ${screenName}` : `整个${screenName}`
+  $('regionLabel').textContent = region ? region.width + ' × ' + region.height : pick(`Full ${screenName}`, `整个${screenName}`, `Toda ${screenName}`)
   $('moveTakeoverBox').hidden = !desktop || $('guide').checked
   $('preferences').hidden = mode === 'local'
   $('verifyGoalBox').hidden = !native || !model?.textOnly || !caps.goalVerifier || $('guide').checked
@@ -596,11 +774,18 @@ function notice() {
   $('advancedMode').textContent = $('continuous').checked ? t('语音分步执行') : ''
   const dual = !$('brainBox').hidden && $('brain').value === 'dual'
   const slot = mode === 'vision' ? 'primary' : mode
+  const localAxPlatformReady = !!caps.axTree?.supported && desktop
+  const canLocalAx = localAxPlatformReady && !missingDisplay
+  $('localAxBox').hidden = !localAxPlatformReady
+  if (!canLocalAx) $('localAx').checked = false
+  $('localAx').disabled = !canLocalAx
+  $('localAxNote').textContent = localAxPlatformReady ? localAxDisclosure(caps, { area }) : ''
   const axPlatformReady = !!caps.axTree?.supported && desktop && axSlotSupported(slot, model)
   const canAx = axPlatformReady && !dual && !missingDisplay
   $('axBox').hidden = !axPlatformReady
   if (!canAx) $('axTree').checked = false
   $('axTree').disabled = !canAx
+  $('backgroundBrowserBox').hidden = !native || !caps.backgroundBrowser?.supported
   const axEnabled = canAx && $('axTree').checked
   if (axEnabled) {
     $('prelocate').checked = false
@@ -653,7 +838,7 @@ function notice() {
             : mode === 'valen'
               ? 'Valen-Decision (' + endpoint + ')'
               : mode === 'codex'
-                ? en ? 'OpenAI (Codex CLI)' : 'OpenAI（Codex CLI）'
+                ? pick('OpenAI (Codex CLI)', 'OpenAI（Codex CLI）', 'OpenAI (Codex CLI)')
                 : model.ollamaCloud ? 'Ollama Cloud (' + endpoint + ')' : endpoint
     if (model.textOnly) {
       const data = desktop
@@ -675,12 +860,12 @@ function notice() {
               recipient +
               ') receives screenshots of ' +
               area +
-              ', instructions and recent actions. Speech is transcribed locally. Failures never fall back to cloud services.'
+              ', locally transcribed instruction text and recent actions. Microphone audio stays local and is never uploaded. Failures never fall back to cloud services.'
           : '本机服务（' +
               recipient +
               '）接收' +
               area +
-              '的截图、指令和近期操作。语音在本机转写。失败时不回退到云端。',
+              '的截图、本机转写后的指令文字和近期操作；麦克风音频留在本机，永不外发。失败时不回退到云端。',
       )
       parts.push(t('请确认该服务在本机推理，服务本身可能转发数据。'))
       if (axEnabled) parts.push(axDisclosure(caps, { modelName: model.model, endpoint: recipient, area }))
@@ -689,10 +874,14 @@ function notice() {
         en
           ? 'Each step sends a screenshot of ' +
               area +
-              ', instructions and recent actions to ' +
+              ', locally transcribed instruction text and recent actions to ' +
               recipient +
-              '. Speech is transcribed locally.'
-          : '每轮会向 ' + recipient + ' 发送' + area + '的截图、指令和近期操作。语音在本机转写。',
+              '. Microphone audio stays local and is never uploaded.'
+          : '每轮会向 ' +
+              recipient +
+              ' 发送' +
+              area +
+              '的截图、本机转写后的指令文字和近期操作；麦克风音频留在本机，永不外发。',
       )
       if (axEnabled) parts.push(axDisclosure(caps, { modelName: model.model, endpoint: recipient, area }))
     }
@@ -762,8 +951,14 @@ function notice() {
         ? 'Pointer targets stay in the selection. Keyboard input still goes to the focused window.'
         : '仅在选区内定位指针。键盘输入仍由焦点窗口接收。',
     )
+  if (!$('backgroundBrowserBox').hidden && $('backgroundBrowser').checked)
+    parts.push(pick(
+      'Approve each background search before it connects. Try “Background search example.com for release notes”.',
+      '每次后台检索都会先询问你。示例：“后台搜索 example.com 版本说明”。',
+      'Aprueba cada búsqueda en segundo plano antes de conectarte. Prueba “Background search example.com for notas de versión”.',
+    ))
   $('notice').textContent = missingDisplay
-    ? (en ? 'Select a display to continue.' : '请重新选择要共享的屏幕。')
+    ? pick('Select a display to continue.', '请重新选择要共享的屏幕。', 'Selecciona una pantalla para continuar.')
     : parts.join(' ')
   $('apply').textContent =
     model && !model.textOnly
@@ -805,6 +1000,7 @@ function showSettings(desktop = cfg.desktop) {
   $('localOcr').checked = !!cfg.localOcr
   $('quick').checked = cfg.quick !== false
   $('modelHelp').hidden = !native || cfg.desktop
+  if ($('reopenLaunchBox')) $('reopenLaunchBox').hidden = !native
   $('settings').scrollTop = 0
   const sameDesktop = desktop === cfg.desktop
   const currentPolicy =
@@ -817,12 +1013,17 @@ function showSettings(desktop = cfg.desktop) {
   $('verifyGoal').checked = cfg.verifyGoal === true
   $('incremental').checked = cfg.incremental === true && (vision || desktop === cfg.desktop)
   $('continuous').checked = cfg.continuous === true && vision
+  $('localAx').checked = cfg.localAx === true && desktop === cfg.desktop
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
+  $('backgroundBrowser').checked = cfg.backgroundBrowser === true
   notice()
+  if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
 }
 function closeSettings(restoreFocus = false) {
   settingsOpen = false
+  setRecordingSlot(null)
+  shortcutErrorText = ''
   $('launch').inert = false
   resetProbe()
   $('modelHelp').open = false
@@ -832,7 +1033,7 @@ function closeSettings(restoreFocus = false) {
   $('providerKeyDetect').replaceChildren()
   $('connectionError').hidden = true
   $('settings').hidden = true
-  if (cfg.desktop && cfg.axTree) reserveAxDock()
+  if (cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
   if (restoreFocus && settingsReturnFocus && !settingsReturnFocus.hidden && document.contains(settingsReturnFocus)) {
     settingsReturnFocus.focus({ preventScroll: true })
   }
@@ -893,7 +1094,7 @@ function openSpeechSetup() {
 
 const pttController = createPttController({
   async onStart(pttId) {
-    if (settingsOpen || !$('launch').hidden || !native || studio.active) return false
+    if (settingsOpen || !$('launch').hidden || !native || studio.active || globalPttState !== 'idle') return false
     if (!caps.voice) {
       if (studio.active) studio.close()
       openSpeechSetup()
@@ -962,7 +1163,7 @@ const pttController = createPttController({
 })
 
 async function listen() {
-  if (settingsOpen || !$('launch').hidden || $('mic').disabled) return
+  if (settingsOpen || !$('launch').hidden || $('mic').disabled || globalPttState !== 'idle') return
   if (!native) return report('浏览器练习页只接收文字。桌面版支持本地中英语音输入。')
   if (micOn) return call('mic', false)
   if (!caps.voice) {
@@ -1012,6 +1213,7 @@ async function reply({ id, op, value }) {
     let result
     if (op === 'bounds') result = bounds()
     else if (op === 'controls') result = canvasControls()
+    else if (op === 'stopLiveAudio') result = liveAudio.stopPlayback(value)
     else if (op === 'perform') {
       acting = new AbortController()
       await perform(value.action, value, acting.signal)
@@ -1050,21 +1252,104 @@ function event(op, data) {
       cancelLab()
       break
     case 'endMic':
+      activeGlobalPttId = null
       launch?.stopCheck()
-      endListening({ keepRetryHint: pttState === 'committing' })
+      endListening({ keepRetryHint: pttState === 'committing' || globalPttState === 'committing' })
+      break
+    case 'globalPttStart': {
+      const pttId = data?.pttId
+      const sampleRate = data?.sampleRate
+      if (!native || !pttId || !sampleRate) break
+      if (settingsOpen || !$('launch').hidden || studio.active) {
+        void call('globalPttEvent', { action: 'cancel', pttId, reason: 'screen-unavailable' }).catch(() => {})
+        break
+      }
+      if (pttController.isActive()) void pttController.cancel('global-ptt')
+      activeGlobalPttId = pttId
+      voiceReady = false
+      retryHint = ''
+      openMic(sampleRate, {
+        deviceId: micDeviceId,
+        onFallback() {
+          micDeviceId = ''
+          saveMicDeviceId('')
+          $('micDevice').value = ''
+        },
+        onEnded() {
+          if (activeGlobalPttId === pttId) {
+            void call('globalPttEvent', { action: 'mic-lost', pttId, reason: 'mic-lost' }).catch(() => {})
+          }
+        },
+      })
+        .then((opened) => {
+          if (activeGlobalPttId !== pttId) return
+          if (!opened) {
+            void call('globalPttEvent', { action: 'mic-error', pttId, reason: 'mic-open-failed' }).catch(() => {})
+            return
+          }
+          micOn = true
+          refreshMicDevices()
+          refresh()
+        })
+        .catch((e) => {
+          if (activeGlobalPttId !== pttId) return
+          activeGlobalPttId = null
+          endMic()
+          const reason = e?.name === 'NotAllowedError' ? 'mic-permission-denied' : 'mic-error'
+          void call('globalPttEvent', { action: 'mic-error', pttId, reason }).catch(() => {})
+          report(e?.name === 'NotAllowedError' ? '请允许使用麦克风并重试' : e?.message || '麦克风打开失败')
+        })
+      break
+    }
+    case 'globalPttState': {
+      globalPttState = data?.state || 'idle'
+      if (globalPttState === 'committing') {
+        activeGlobalPttId = null
+        endMic()
+      } else if (globalPttState === 'idle') {
+        activeGlobalPttId = null
+        endListening({ keepRetryHint: data?.reason === 'committed' })
+      }
+      refresh()
+      break
+    }
+    case 'globalPttBlocked': {
+      const blockedMessages = {
+        'voice-pack-missing': '未安装离线语音包，请先在设置中下载中英语音包（文字输入不受影响）',
+        'realtime-active': '实时语音通话进行中，已暂停全局按住说话以避免双重收音',
+        'wayland-no-key-state': 'Wayland 会话不支持全局松键检测，已自动降级为面板内按住说话或快捷键点按切换',
+        'screen-locked': '屏幕已锁定，已取消全局语音输入',
+        'key-state-error': '系统键态读取异常，已安全停止全局收音',
+        'capture-blocked': '应用已暂停，请先唤出窗口后再使用语音',
+      }
+      const message = blockedMessages[data?.reason]
+      if (message) report(message)
+      break
+    }
+    case 'shortcutsUpdated':
+      syncShortcutsPayload(data)
       break
     case 'powerSuspend':
       launch?.stopCheck()
       if (pttController.isActive()) void pttController.cancel('power-suspend')
+      globalPttState = 'idle'
+      activeGlobalPttId = null
       endListening()
       break
     case 'trayStatus':
       caps.tray = data
       refreshTray()
-      launch?.refresh(caps, voiceState)
+      launch?.refresh(caps)
       break
     case 'voiceProgress':
-      if (voiceState === 'loading') $('launchVoiceState').textContent = $('voiceNote').textContent = t('已下载') + ' ' + data
+      if (voiceState === 'loading') {
+        voiceProgress = data
+        showVoiceProgress()
+      }
+      break
+    case 'codexProgress':
+      launch?.codexProgress(data)
+      onSettingsCodexProgress?.(data)
       break
     case 'voiceReady':
       voiceReady = true
@@ -1122,6 +1407,10 @@ function event(op, data) {
       break
     }
     case 'voiceToggle':
+      if (globalPttState === 'starting' || globalPttState === 'holding') {
+        void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'voice-hotkey' }).catch(() => {})
+        break
+      }
       if (pttController.isActive()) return pttController.cancel('voice-hotkey')
       if (data?.fromTray && !$('launch').hidden && !cfg.desktop && !settingsOpen) $('launchPractice').click()
       if (native && $('launch').hidden && !$('mic').disabled) {
@@ -1140,7 +1429,7 @@ function event(op, data) {
       refreshUpdate(data)
       break
     case 'liveState':
-      liveState = data || { state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
+      liveState = data || { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
       if (!liveState.ready) {
         blockedAudioTurn = ''
         liveAudio.stop()
@@ -1157,7 +1446,10 @@ function event(op, data) {
         data.turnId === liveState.turnId &&
         `${data.sessionId || ''}:${data.turnId || ''}` !== blockedAudioTurn
       ) {
-        liveAudio.enqueue(data)
+        if (!liveAudio.enqueue(data) && data.playbackSeq != null) {
+          const { sessionId, turnId, playbackSeq } = data
+          call('livePlaybackEnded', { sessionId, turnId, playbackSeq }).catch(report)
+        }
       }
       break
     case 'liveAudioStop':
@@ -1168,7 +1460,8 @@ function event(op, data) {
       break
     case 'liveTranscript':
       if (liveState.ready && data?.text && phase !== 'review') {
-        const prefix = data.role === 'user' ? (en ? 'Live you · ' : '实时语音 · ') : (en ? 'Live · ' : 'Gemini Live · ')
+        const engineName = (data.provider || liveState.provider) === 'openai' ? 'OpenAI Realtime' : 'Gemini Live'
+        const prefix = data.role === 'user' ? pick('Live you · ', '实时语音 · ', 'Live tú · ') : `${engineName} · `
         $('feedback').hidden = false
         $('feedback').dataset.phase = phase === 'idle' ? 'done' : phase
         $('status').textContent = prefix + data.text
@@ -1178,7 +1471,7 @@ function event(op, data) {
       caps.displays = Array.isArray(data) ? data : []
       refreshLive()
       if (settingsOpen) notice()
-      launch?.refresh(caps, voiceState)
+      launch?.refresh(caps)
       break
   }
 }
@@ -1202,45 +1495,57 @@ if (native) {
   document.body.classList.add('native', 'starting')
   document.querySelector('.traffic').hidden = false
   native.listen(event)
-  caps = await call('boot', en ? 'en' : 'zh')
+  caps = await call('boot', lang)
   speechWarmup = caps.speechWarmup !== false && !caps.speechWarmupDisabledByEnv
+  if (caps.speechPack) speechPack = caps.speechPack
+  if (caps.speechLanguage) speechLanguage = caps.speechLanguage
   if (caps.tts) ttsState = { ...ttsState, ...caps.tts }
   const savedTts = localStorage.getItem('ttsEnabled') === 'on'
   const savedHeadphones = localStorage.getItem('ttsHeadphones') === 'on'
   const savedWarmupOff = localStorage.getItem('speechWarmup') === 'off'
-  if (savedTts || savedHeadphones || savedWarmupOff) {
+  const savedSpeechPack = localStorage.getItem('speechPack')
+  const savedSpeechLang = localStorage.getItem('speechLanguage')
+  const bootSpeechPack = caps.speechPack || 'zh-en'
+  const bootSpeechLang = caps.speechLanguage || (en ? 'en' : 'zh')
+  if (savedSpeechPack === 'zh-en' || savedSpeechPack === 'multilingual') speechPack = savedSpeechPack
+  if (['zh', 'en', 'bn', 'hi', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
+  if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+  if (
+    savedTts ||
+    savedHeadphones ||
+    savedWarmupOff ||
+    speechPack !== bootSpeechPack ||
+    speechLanguage !== bootSpeechLang
+  ) {
     speechWarmup = !savedWarmupOff && !caps.speechWarmupDisabledByEnv
     const synced = await call('setSpeechPrefs', {
       speechWarmup,
       ttsEnabled: savedTts,
       ttsHeadphones: savedHeadphones,
-      language: en ? 'en' : 'zh',
+      speechPack,
+      speechLanguage,
+      language: lang,
     })
     if (synced?.tts) ttsState = { ...ttsState, ...synced.tts }
     if (typeof synced?.speechWarmup === 'boolean') speechWarmup = synced.speechWarmup
+    if (typeof synced?.voice === 'boolean') caps.voice = synced.voice
+    if ('voiceSource' in (synced ?? {})) caps.voiceSource = synced.voiceSource
+    if (synced?.speechPack) speechPack = caps.speechPack = synced.speechPack
+    if (synced?.speechLanguage) speechLanguage = caps.speechLanguage = synced.speechLanguage
+    if (Array.isArray(synced?.speechPacks)) caps.speechPacks = synced.speechPacks
   }
   updateState = caps.updater || null
   mcpBridgeState = caps.mcpBridge || null
-  const formatKey = (key) =>
-    caps.platform === 'darwin'
-      ? key.replaceAll('Alt+', '⌥ + ').replaceAll('Control+', '⌃ + ')
-      : key.replaceAll('+', ' + ')
-  const hints = []
-  if (caps.hotkey) hints.push(formatKey(caps.hotkey) + (en ? ' to toggle' : ' 唤出/收起'))
-  if (caps.voiceHotkey) {
-    hints.push(formatKey(caps.voiceHotkey) + (en ? ' to speak' : ' 一键语音'))
-    $('mic').title = t('开始说话') + ' (' + formatKey(caps.voiceHotkey) + ')'
-  }
-  hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
-  $('help').textContent = hints.join('   ·   ')
+  refreshHelpHints()
+  refreshShortcuts()
   new ResizeObserver(() => {
-    if (cfg.desktop) {
+    if (cfg.desktop && $('launch').hidden) {
       const h = axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
       call('layout', h)
     }
   }).observe($('dock'))
   new ResizeObserver(() => {
-    if (document.body.classList.contains('standby'))
+    if (document.body.classList.contains('standby') || document.body.classList.contains('trial-floating'))
       call('layout', document.querySelector('.launchPane').offsetHeight + document.querySelector('header').offsetHeight + 2)
   }).observe(document.querySelector('.launchContent'))
 } else {
@@ -1249,9 +1554,26 @@ if (native) {
   $('target').disabled = true
 }
 document.addEventListener('keydown', (e) => {
+  if (recordingShortcutSlot) return
+  if (e.key === 'Escape' && globalPttState !== 'idle') {
+    e.preventDefault()
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'escape' }).catch(() => {})
+    return
+  }
   if (e.key === 'Escape' && pttController.isActive()) {
     e.preventDefault()
     void pttController.cancel('escape')
+    return
+  }
+  if (
+    e.key === 'Escape' &&
+    !settingsOpen &&
+    !$('launch').hidden &&
+    launch?.isTrialActive?.() &&
+    cfg.desktop
+  ) {
+    e.preventDefault()
+    void launch.stopTrial()
     return
   }
   if (
@@ -1333,6 +1655,19 @@ function resetProbe() {
 }
 
 function refreshSpeechPrefs() {
+  $('speechLangBox').hidden = !native
+  $('speechPackBox').hidden = !native
+  $('speechPackNote').hidden = !native
+  if (native) {
+    $('speechLanguage').value = speechLanguage
+    $('speechPack').value = speechPack
+    const engine = speechPack === 'multilingual' ? 'Whisper Base + Silero VAD · 198 MB' : 'Zipformer · 134 MB'
+    $('speechPackNote').textContent = engine + ' · ' + (caps.voice ? t('已就绪') : pick('Not installed', '未安装', 'Sin instalar')) + '. ' + pick(
+      'The mic test and floating bar use the same language. Audio stays on this device. A remote planner may receive transcripts and screenshots.',
+      '麦克风测试和悬浮栏共用识别语言。音频留在本机，转写文字和画面可能发给已连接的远程模型。',
+      'La prueba de micrófono y la barra flotante usan el mismo idioma. El audio se queda en el dispositivo. El modelo remoto puede recibir transcripciones y capturas.',
+    )
+  }
   $('speechWarmupBox').hidden = !native || !caps.voice
   $('speechWarmup').disabled = !!caps.speechWarmupDisabledByEnv
   $('speechWarmup').checked = !!speechWarmup && !caps.speechWarmupDisabledByEnv
@@ -1356,28 +1691,49 @@ function refreshSpeechPrefs() {
   }
 }
 
+function showVoiceProgress() {
+  $('launchVoiceState').textContent = $('voiceNote').textContent = voiceProgress
+    ? t('已下载') + ' ' + voiceProgress
+    : t('正在后台下载语音包…')
+}
+
 function refreshVoice() {
+  refreshSpeechPrefs()
+  const isMulti = speechPack === 'multilingual'
+  caps.speechPack = speechPack
+  caps.speechLanguage = speechLanguage
   launch?.refresh(caps, voiceState)
-  const busy = voiceState === 'loading'
+  const busy = voiceState === 'loading' || voiceState === 'importing'
+  const failed = voiceState === 'failed' || voiceState === 'importFailed'
   $('voiceLabel').textContent = caps.voice
-    ? en
-      ? 'Offline speech · Ready'
-      : '离线语音 · 已就绪'
+    ? pick('Offline speech · Ready', '离线语音 · 已就绪', 'Voz sin conexión · Lista')
     : t('离线语音')
-  $('downloadVoice').hidden = caps.voice || !caps.canInstallVoice
-  $('downloadVoice').disabled = busy
-  $('downloadVoice').textContent = t(voiceState === 'failed' ? '重新下载' : '下载语音包')
+  $('downloadVoice').hidden = $('importVoice').hidden = caps.voice || !caps.canInstallVoice
+  $('downloadVoice').disabled = $('importVoice').disabled = busy
+  $('launchSpeechLang').disabled = $('launchSpeechPack').disabled = busy
+  $('speechLanguage').disabled = $('speechPack').disabled = busy
+  $('downloadVoice').textContent = t(voiceState === 'loading' ? '正在下载…' : voiceState === 'failed' ? '重新下载' : '下载语音包')
   const note = $('voiceNote')
-  note.dataset.error = voiceState === 'failed' ? 'yes' : 'no'
+  note.dataset.error = failed ? 'yes' : 'no'
   note.hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   if (caps.voice) note.textContent = t('关闭设置，点击麦克风开始说话。再次点击波形可停止收音。')
-  else if (busy) note.textContent = t('正在下载并校验语音包…')
-  else if (voiceState === 'failed') note.textContent = t('下载失败，请检查网络或镜像后重试')
+  else if (voiceState === 'importing') note.textContent = t('正在校验并导入离线语音包…')
+  else if (voiceState === 'loading') showVoiceProgress()
+  else if (failed)
+    $('launchVoiceState').textContent = note.textContent = t(voiceError || (voiceState === 'importFailed' ? '导入失败' : '下载失败，请检查网络或镜像后重试'))
   else if (!caps.canInstallVoice) note.textContent = t('请检查语音包路径')
+  else if (isMulti)
+    note.textContent = pick(
+      'Download 198 MB from GitHub or import the Whisper Base .tar.bz2 archive with silero_vad.onnx in the same folder.',
+      '从 GitHub 下载 198 MB，或离线导入 Whisper Base 的 .tar.bz2 归档和同目录下的 silero_vad.onnx。',
+      'Descarga 198 MB de GitHub o importa el archivo .tar.bz2 de Whisper Base con silero_vad.onnx en la misma carpeta.',
+    )
   else
-    note.textContent = en
-      ? 'Download 134 MB from GitHub to recognize Mandarin and English locally. Typing works without it.'
-      : '从 GitHub 下载 134 MB，在本机识别中文和英语。只打字可跳过。'
+    note.textContent = pick(
+      'Download 134 MB from GitHub or import a local .tar.bz2 archive to recognize Mandarin and English locally. Typing works without it.',
+      '从 GitHub 下载 134 MB，或导入本地 .tar.bz2 离线归档，在本机识别中文和英语。只打字可跳过。',
+      'Descarga 134 MB desde GitHub o importa un archivo local .tar.bz2 para voz sin conexión (chino e inglés). Puedes omitirlo si prefieres escribir.',
+    )
 }
 
 function refreshModels() {
@@ -1385,7 +1741,7 @@ function refreshModels() {
   $('mode').querySelector('[value=alternate]')?.remove()
   primary.disabled = !caps.vision
   if (!native) return
-  const label = (profile) => (profile.textOnly ? 'OCR · ' : en ? 'Vision · ' : '视觉 · ') + profile.model
+  const label = (profile) => (profile.textOnly ? 'OCR · ' : pick('Vision · ', '视觉 · ', 'Visión · ')) + profile.model
   primary.textContent = caps.vision ? label(caps) : t('视觉模型')
   if (caps.vision && caps.alternate) primary.after(new Option(label(caps.alternate), 'alternate'))
   for (const provider of ['valen', 'gemini', 'anthropic', 'chat', 'deepseek', 'codex']) {
@@ -1397,16 +1753,14 @@ function refreshModels() {
           ? 'Valen · ' +
             caps.valen.model +
             (caps.valen.endpoint === 'https://api.valen-team.workers.dev'
-              ? en
-                ? ' (Free)'
-                : '（免费）'
+              ? pick(' (Free)', '（免费）', ' (Gratis)')
               : '')
           : provider === 'gemini'
             ? 'Gemini · ' + caps.gemini.model
             : provider === 'anthropic'
               ? 'Claude · ' + caps.anthropic.model
               : provider === 'chat'
-                ? (caps.chat.local ? (en ? 'Local · ' : '本地 · ') : 'Chat · ') + caps.chat.model
+                ? (caps.chat.local ? pick('Local · ', '本地 · ', 'Local · ') : 'Chat · ') + caps.chat.model
                 : provider === 'codex'
                   ? caps.codex.model && caps.codex.model !== 'codex' ? 'Codex · ' + caps.codex.model : 'Codex'
                 : t('DeepSeek 视觉') + ' · ' + caps.deepseek.model
@@ -1440,13 +1794,14 @@ function refreshModels() {
   $('persist').checked = false
   $('persist').disabled = !canPersist
   $('clearConnection').hidden = source === 'default' && !unreadable
+  $('clearConnection').textContent = source === 'session' ? t('清除临时连接') : t('删除已保存连接')
   $('modelSetup').textContent = canPersist
     ? en
-      ? 'Unless remembered, the key lasts until you quit. Applying replaces any saved connection.'
-      : '默认仅本次运行有效。应用新连接会替换原有保存记录。'
+      ? 'Only remembering a connection replaces the saved one. Clearing a temporary connection restores the previous settings.'
+      : '仅勾选记住连接时才会替换已保存的连接。清除临时连接会恢复之前的设置。'
     : en
-      ? 'No secure storage available. Keys last until you quit. Applying replaces any saved connection.'
-      : '系统加密存储不可用，密钥仅本次有效。应用新连接会替换原有保存记录。'
+      ? 'Secure storage is unavailable. Temporary connections last until you quit and preserve any saved connection.'
+      : '系统加密存储不可用，临时连接仅本次有效，保留已保存的连接。'
   if (caps.platform === 'darwin')
     $('modelSetup').textContent += en
       ? ' Saving or unlocking may ask for Keychain access.'
@@ -1493,6 +1848,19 @@ function refreshMcpBridge(next = mcpBridgeState, errorMessage = '') {
   }
 }
 
+function selectedLiveProvider() {
+  if (
+    (liveState.ready || liveState.state === 'connecting') &&
+    (liveState.provider === 'openai' || liveState.provider === 'gemini')
+  ) {
+    return liveState.provider
+  }
+  if (liveProviderChoice === 'openai' || liveProviderChoice === 'gemini') return liveProviderChoice
+  if (caps.geminiLive?.configured) return 'gemini'
+  if (caps.openaiRealtime?.configured) return 'openai'
+  return 'gemini'
+}
+
 function refreshLive() {
   const box = $('liveBox')
   const pill = $('panelLive')
@@ -1501,20 +1869,66 @@ function refreshLive() {
     return
   }
   box.hidden = false
-  const info = caps.geminiLive || { configured: false, model: 'gemini-live-1', endpoint: 'https://generativelanguage.googleapis.com' }
+  const provider = selectedLiveProvider()
+  const isOpenAi = provider === 'openai'
+  const providerSelect = $('liveProvider')
+  if (providerSelect) {
+    providerSelect.value = provider
+    providerSelect.disabled = liveBusy
+  }
+  const info = isOpenAi
+    ? caps.openaiRealtime || {
+        configured: false,
+        model: 'gpt-realtime',
+        voice: 'alloy',
+        endpoint: 'https://api.openai.com',
+      }
+    : caps.geminiLive || {
+        configured: false,
+        model: 'gemini-live-1',
+        endpoint: 'https://generativelanguage.googleapis.com',
+      }
   const connected = liveState.ready === true
   const connecting = liveState.state === 'connecting'
   const sharing = connected && liveState.screenSharing === true
   const speaking = connected && liveState.speaking === true
+  const voiceRow = $('liveVoiceRow')
+  const voiceSelect = $('liveVoice')
+  if (voiceRow && voiceSelect) {
+    voiceRow.hidden = !isOpenAi
+    if (isOpenAi && !liveVoiceTouched && info.voice) {
+      if (![...voiceSelect.options].some((o) => o.value === info.voice)) {
+        const opt = document.createElement('option')
+        opt.value = info.voice
+        opt.textContent = info.voice
+        voiceSelect.appendChild(opt)
+      }
+      voiceSelect.value = info.voice
+    }
+    voiceSelect.disabled = liveBusy || connected || connecting
+  }
+  const keyStatus = $('liveKeyStatus')
+  if (keyStatus) {
+    keyStatus.dataset.ready = info.configured ? 'yes' : 'no'
+    keyStatus.textContent = isOpenAi
+      ? t(info.configured ? '官方 OpenAI 密钥已就绪' : '缺少官方 OpenAI 密钥')
+      : t(info.configured ? 'Gemini 密钥已就绪' : '缺少 Gemini 密钥')
+  }
   const displayId = cfg.displayId ?? cfg.region?.displayId
   const missing = displayId != null && !caps.displays?.some((d) => String(d.id) === String(displayId))
-  const screen = missing ? (en ? 'Display unavailable' : '屏幕不可用') : displayShortName(caps.displays, displayId)
+  const screen = missing ? pick('Display unavailable', '屏幕不可用', 'Pantalla no disponible') : displayShortName(caps.displays, displayId)
   const area = !cfg.desktop ? t('桌面选区') : cfg.region
     ? screen + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height
     : screen
-  $('liveDisclosure').textContent = en
-    ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
-    : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
+  $('liveDisclosure').textContent = isOpenAi
+    ? pick(
+        `Off by default. Starting OpenAI Realtime streams continuous 24 kHz microphone audio to OpenAI (${info.endpoint}, ${info.model}); real-time API charges may apply. Only an explicit official OpenAI API key is accepted (proxies, custom endpoints, ChatGPT sign-in, and third-party keys are excluded). Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Realtime is voice-only and never executes desktop input. Local mode never falls back to cloud Realtime.`,
+        `默认关闭。开启 OpenAI Realtime 后会向 OpenAI（${info.endpoint}，${info.model}）持续传输 24kHz 麦克风音频，可能产生实时 API 费用。仅使用明确配置的官方 OpenAI API 密钥（不包含代理、自定义端点、ChatGPT 登录或第三方密钥）。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。纯本地模式下绝不隐式外发画面或回退到云端实时语音。`,
+        `Desactivado de forma predeterminada. OpenAI Realtime transmite audio continuo del micrófono a 24 kHz a OpenAI (${info.endpoint}, ${info.model}). Pueden aplicarse cargos de API. Se requiere una clave de API oficial de OpenAI. No se admiten proxies, servidores personalizados, cuentas de ChatGPT ni claves de terceros. La pantalla de ${area} solo se comparte si lo activas por separado y el panel del asistente se oculta. Sin pantalla compartida solo se permite conversar por voz. El modo local nunca cambia automáticamente a la nube.`,
+      )
+    : en
+      ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
+      : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
   $('liveBadge').textContent = sharing
     ? t('已连接 · 画面共享')
     : connected
@@ -1527,7 +1941,7 @@ function refreshLive() {
     : connected
       ? t('实时语音已连接（仅语音）')
       : connecting
-        ? t('正在连接 Gemini Live…')
+        ? t(isOpenAi ? '正在连接 OpenAI Realtime…' : '正在连接 Gemini Live…')
         : t('未连接')
   const toggle = $('liveVoiceToggle')
   toggle.textContent = t(connected || connecting ? '关闭实时语音' : '开启实时语音')
@@ -1539,13 +1953,15 @@ function refreshLive() {
   screenToggle.disabled = liveBusy || !connected || (!sharing && !canShareScreen)
   const note = $('liveNote')
   if (!info.configured) {
-    note.textContent = t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
+    note.textContent = isOpenAi
+      ? t('请先在模型设置中配置官方 OpenAI API 密钥（不支持代理网关或 ChatGPT 订阅登录），再开启 OpenAI Realtime。')
+      : t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
   } else if (!connected) {
     note.textContent = t('开启实时语音后可语音对话；如需查看画面并执行受控桌面动作，请另行勾选画面共享。')
   } else if (!cfg.desktop) {
     note.textContent = t('当前未开启桌面控制或标注，仅允许语音对话，不会发送画面或执行桌面输入。')
   } else if (missing) {
-    note.textContent = en ? 'Select the display again before sharing.' : '请重新选择屏幕后再共享。'
+    note.textContent = pick('Select the display again before sharing.', '请重新选择屏幕后再共享。', 'Vuelve a elegir la pantalla antes de compartir.')
   } else if (!canShareScreen) {
     note.textContent = t('纯本地模式下禁止开启云端画面共享，请切换到视觉模式或开启仅标注模式。')
   } else if (!sharing) {
@@ -1585,6 +2001,9 @@ function refreshTray() {
   const conflictParts = []
   if (conflicts?.toggle) conflictParts.push(t('切换快捷键冲突'))
   if (conflicts?.voice) conflictParts.push(t('语音快捷键冲突'))
+  if (conflicts?.controlNumbers) conflictParts.push(t('控件编号快捷键冲突'))
+  if (conflicts?.globalPtt) conflictParts.push(t('全局按住说话快捷键冲突'))
+  if (conflicts?.emergencyStop) conflictParts.push(t('紧急停止快捷键冲突'))
   if (conflictParts.length) {
     hotkeyStatus.hidden = false
     hotkeyStatus.dataset.error = 'yes'
@@ -1594,6 +2013,116 @@ function refreshTray() {
     hotkeyStatus.dataset.error = 'no'
     hotkeyStatus.textContent = ''
   }
+}
+
+function currentShortcutsState() {
+  const platform = caps.platform || 'darwin'
+  const fallback = defaultShortcuts(platform)
+  const raw = caps.shortcuts && typeof caps.shortcuts === 'object' ? caps.shortcuts : null
+  const wayland = Boolean(caps.linuxSession?.wayland || caps.globalPtt?.reason === 'wayland-no-key-state')
+  const globalPttSupported = caps.globalPtt ? caps.globalPtt.supported === true : !wayland
+  return {
+    platform,
+    globalPttEnabled: globalPttSupported && raw?.globalPttEnabled === true,
+    values: { ...fallback, ...(raw?.values || {}) },
+    defaults: { ...fallback, ...(raw?.defaults || {}) },
+    registered: { ...(raw?.registered || {}) },
+    conflicts: { ...(raw?.conflicts || {}) },
+    globalPttSupported,
+    globalPttDegraded: caps.globalPtt?.degraded === true || wayland,
+    globalPttReason: caps.globalPtt?.reason || (wayland ? 'wayland-no-key-state' : 'ready'),
+    controlNumbersSupported: caps.controlNumbers === true || raw?.controlNumbersSupported === true,
+    saveError: raw?.saveError || '',
+  }
+}
+
+function syncShortcutsPayload(payload) {
+  if (!payload || typeof payload !== 'object') return
+  const nextShortcuts = payload.status || payload.shortcuts
+  if (nextShortcuts) caps.shortcuts = nextShortcuts
+  if (payload.globalPtt) caps.globalPtt = payload.globalPtt
+  if (typeof payload.hotkey === 'string') caps.hotkey = payload.hotkey
+  if (typeof payload.voiceHotkey === 'string') caps.voiceHotkey = payload.voiceHotkey
+  if (payload.shortcutConflicts) caps.shortcutConflicts = payload.shortcutConflicts
+  refreshShortcuts()
+  refreshTray()
+  refreshHelpHints()
+  refresh()
+}
+
+function setRecordingSlot(slot) {
+  const next = slot || null
+  const wasActive = Boolean(recordingShortcutSlot)
+  const nowActive = Boolean(next)
+  recordingShortcutSlot = next
+  if (native && wasActive !== nowActive) {
+    void call('setShortcutRecording', nowActive).catch(() => {})
+  }
+}
+
+function refreshHelpHints() {
+  if (!native) return
+  const platform = caps.platform || 'darwin'
+  const formatKey = (key) => formatAccelerator(key, platform) || key.replaceAll('+', ' + ')
+  const st = currentShortcutsState()
+  const hints = []
+  if (caps.hotkey) hints.push(formatKey(caps.hotkey) + (en ? ' to toggle' : ' 唤出/收起'))
+  if (st.globalPttEnabled && st.registered.globalPtt) {
+    hints.push(formatKey(st.registered.globalPtt) + (en ? ' global PTT' : ' 全局按住说话'))
+  }
+  if (caps.voiceHotkey) {
+    hints.push(formatKey(caps.voiceHotkey) + (en ? ' to speak' : ' 一键语音'))
+  }
+  hints.push(en ? 'Double Esc to exit' : '双按 Esc 退出')
+  $('help').textContent = hints.join('   ·   ')
+}
+
+function refreshShortcuts() {
+  const section = $('shortcutsSection')
+  if (!section) return
+  if (!native) {
+    section.hidden = true
+    return
+  }
+  section.hidden = false
+  const st = currentShortcutsState()
+  const toggle = $('globalPttEnabled')
+  toggle.checked = st.globalPttEnabled
+  toggle.disabled = !st.globalPttSupported
+  const note = $('globalPttNote')
+  if (st.globalPttSupported) {
+    note.textContent = t(
+      '按住全局快捷键即可在不切换当前窗口的情况下说话，松开后提交一次；按 Esc、锁屏、休眠或超过 60 秒会自动取消收音。',
+    )
+  } else if (st.globalPttReason === 'wayland-no-key-state') {
+    note.textContent = t(
+      'Wayland 会话不向后台应用提供可靠的全局松键状态，已自动降级：请使用面板内按住说话或快捷键点按切换收音，悬浮栏会实时显示收音状态。',
+    )
+  } else {
+    note.textContent = t('当前环境不支持全局松键检测，请使用面板内按住说话或快捷键点按切换收音。')
+  }
+  $('shortcutRowControlNumbers').hidden = !st.controlNumbersSupported
+
+  const slotButtons = [
+    ['globalPtt', $('recordGlobalPtt')],
+    ['voiceToggle', $('recordVoiceToggle')],
+    ['emergencyStop', $('recordEmergencyStop')],
+    ['controlNumbers', $('recordControlNumbers')],
+  ]
+  for (const [slot, btn] of slotButtons) {
+    if (!btn) continue
+    const recording = recordingShortcutSlot === slot
+    btn.dataset.recording = recording ? 'yes' : 'no'
+    btn.dataset.conflict = st.conflicts[slot] ? 'yes' : 'no'
+    const accelerator = st.registered[slot] || st.values[slot]
+    btn.dataset.accelerator = accelerator || ''
+    btn.textContent = recording ? t('请按下组合键…') : formatAccelerator(accelerator, st.platform) || '—'
+  }
+
+  const errEl = $('shortcutError')
+  const msg = shortcutErrorText || (st.saveError ? t(st.saveError) : '')
+  errEl.hidden = !msg
+  errEl.textContent = msg
 }
 
 function refreshUpdate(next = updateState) {
@@ -1608,7 +2137,7 @@ function refreshUpdate(next = updateState) {
   }
   box.hidden = autoBox.hidden = false
   $('autoUpdate').checked = next.autoCheck !== false
-  $('updateLabel').textContent = (en ? 'Updates · v' : '软件更新 · v') + next.currentVersion
+  $('updateLabel').textContent = pick('Updates · v', '软件更新 · v', 'Actualizaciones · v') + next.currentVersion
   const busy = next.phase === 'checking' || next.phase === 'downloading'
   $('checkUpdate').disabled = busy
   $('checkUpdate').textContent = t(next.phase === 'checking' ? '正在检查…' : '检查更新')
@@ -1618,22 +2147,30 @@ function refreshUpdate(next = updateState) {
   badge.hidden = !actionable || cfg.desktop
   badge.textContent =
     next.phase === 'ready'
-      ? (en ? 'Update v' : '更新 v') + next.latestVersion
-      : (en ? 'New v' : '新版本 v') + next.latestVersion
+      ? pick('Update v', '更新 v', 'Actualizar v') + next.latestVersion
+      : pick('New v', '新版本 v', 'Nueva v') + next.latestVersion
   note.dataset.error = next.phase === 'error' ? 'yes' : 'no'
   if (next.phase === 'downloading') {
     const pct = Number.isFinite(next.progress) ? ` (${next.progress}%)` : ''
-    note.textContent = (en ? `Downloading v${next.latestVersion} and verifying SHA-256…` : `正在下载并校验 v${next.latestVersion}…`) + pct
+    note.textContent = pick(
+      `Downloading v${next.latestVersion} and verifying SHA-256…`,
+      `正在下载并校验 v${next.latestVersion}…`,
+      `Descargando v${next.latestVersion} y verificando SHA-256…`,
+    ) + pct
     note.hidden = false
   } else if (next.phase === 'ready') {
-    note.textContent = en
-      ? `v${next.latestVersion} verified and ready. Restart to finish updating.`
-      : `v${next.latestVersion} 已校验就绪，点击「重启并更新」完成安装。`
+    note.textContent = pick(
+      `v${next.latestVersion} verified and ready. Restart to finish updating.`,
+      `v${next.latestVersion} 已校验就绪，点击「重启并更新」完成安装。`,
+      `v${next.latestVersion} verificada y lista. Reinicia para completar la actualización.`,
+    )
     note.hidden = false
   } else if (next.phase === 'available') {
-    note.textContent = en
-      ? `v${next.latestVersion} is available on GitHub Releases.`
-      : `发现新版本 v${next.latestVersion}，可前往发布页下载更新。`
+    note.textContent = pick(
+      `v${next.latestVersion} is available on GitHub Releases.`,
+      `发现新版本 v${next.latestVersion}，可前往发布页下载更新。`,
+      `v${next.latestVersion} disponible en GitHub Releases.`,
+    )
     note.hidden = false
   } else if (next.phase === 'up-to-date') {
     note.textContent = t('当前已是最新版本')
@@ -1648,7 +2185,10 @@ function refreshUpdate(next = updateState) {
 if (native) {
   launch = createLaunch({
     call,
+    refreshSettings: notice,
     micDevice: () => micDeviceId,
+    getCfg: () => cfg,
+    closeSettings,
     connected(next) {
       caps = next
       refreshModels()
@@ -1656,6 +2196,10 @@ if (native) {
     settings(slot, brain, provider) {
       if (settingsOpen) return closeSettings()
       showSettings(true)
+      if (!$('launchAudio').hidden && !caps.voice && voiceState !== 'idle') {
+        openSpeechSetup()
+        return
+      }
       $('brain').value = brain
       if (slot) {
         $('mode').value = slot === 'primary' ? 'vision' : slot
@@ -1687,10 +2231,23 @@ if (native) {
   $('home').onclick = async () => {
     if (settingsOpen) closeSettings()
     if (native && ttsState.speaking) call('stopTts').catch(() => {})
-    if (cfg.mode !== 'local' || cfg.guide) await call('configure', { ...defaults })
+    if (cfg.mode !== 'local' || cfg.guide || cfg.dryRun) await call('configure', { ...defaults })
     launch.show(true)
   }
+  if ($('reopenLaunch')) {
+    $('reopenLaunch').onclick = async () => {
+      closeSettings()
+      if (native && ttsState.speaking) call('stopTts').catch(() => {})
+      if (launch?.isTrialActive?.()) {
+        await launch.endTrial({ exitDesktop: true, notify: false })
+      } else if (cfg.desktop || cfg.mode !== 'local' || cfg.guide || cfg.dryRun) {
+        await call('configure', { ...defaults }).catch(report)
+      }
+      launch.show(true, 'welcome')
+    }
+  }
 }
+export { openKeylessTrial }
 refreshModels()
 if (native) {
   launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')
@@ -1708,6 +2265,12 @@ if (native) {
   let verifiedLocalVersion = null
   let confirmedSettingsKeyProvider = null
   let connectionLocked = false
+  let codexStatusVersion = 0
+  let codexLoggingIn = false
+  let codexPreparing = false
+  let codexPrepareFailed = false
+  let settingsCodexReady = false
+  let settingsCodexConfirmed = false
   const settingsProviderNames = {
     openai: 'OpenAI',
     deepseek: 'DeepSeek',
@@ -1717,20 +2280,12 @@ if (native) {
     nvidia: 'NVIDIA NIM',
     proxy: t('自定义服务'),
   }
-  function hasValidCustomBaseUrl() {
-    const raw = $('baseUrl').value.trim()
-    if (!raw || raw.length > 2048 || !/^https?:\/\/[^/\\?#@]+(?:\/|$)/i.test(raw) || /[?#\\\s\x00-\x1f\x7f]/.test(raw)) {
-      return false
-    }
-    try {
-      const u = new URL(raw)
-      return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && u.port !== '0' && !!u.hostname
-    } catch {
-      return false
-    }
-  }
+  const hasValidCustomBaseUrl = () => isValidCustomBaseUrl($('baseUrl').value)
   function settingsKeyNeedsConfirm() {
     const provider = $('provider').value
+    if (provider === 'codex') {
+      return !settingsCodexReady || !settingsCodexConfirmed || codexPreparing || codexLoggingIn
+    }
     if (localProvider(provider)) {
       return !!$('apiKey').value.trim() && (!hasValidCustomBaseUrl() || confirmedSettingsKeyProvider !== provider)
     }
@@ -1758,17 +2313,17 @@ if (native) {
         if (needsConfirm) {
           const button = document.createElement('button')
           button.type = 'button'
-          button.textContent = en ? `Send this key to ${endpoint}` : `确认将密钥发往 ${endpoint}`
+          button.textContent = pick(`Send this key to ${endpoint}`, `确认将密钥发往 ${endpoint}`, `Enviar esta clave a ${endpoint}`)
           button.onclick = () => {
             confirmedSettingsKeyProvider = provider
             renderSettingsKeyDetect()
           }
           box.append(button)
         } else {
-          box.textContent = en ? `Destination confirmed: ${endpoint}` : `已确认密钥接收地址：${endpoint}`
+          box.textContent = pick(`Destination confirmed: ${endpoint}`, `已确认密钥接收地址：${endpoint}`, `Destino confirmado: ${endpoint}`)
         }
       } else if (!box.hidden) {
-        box.textContent = en ? 'Enter a local endpoint first.' : '请先填写本机或内网服务地址。'
+        box.textContent = pick('Enter a local endpoint first.', '请先填写本机或内网服务地址。', 'Ingresa primero una dirección local.')
       }
       syncSettingsKeyLock()
       return
@@ -1906,95 +2461,200 @@ if (native) {
         !(provider === 'openai' || (custom && !customChat))
     const imageTest = ['openai', 'deepseek', 'gemini', 'nvidia'].includes(provider) || customChat
     $('testNote').textContent = codex
-      ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，消耗 Codex 账号额度。')
+      ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。')
       : imageTest
-        ? t('测试只发送内置图片和固定短文本，可能产生 API 费用。')
+        ? t('测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。')
         : localChat
-          ? t('请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。')
-          : t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。')
+          ? t('请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。兼容性测试通过只表示能处理测试请求。')
+          : t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。兼容性测试通过只表示能处理测试请求。')
     if (custom) $('testNote').textContent += ' ' + t('请先核对服务地址，测试会将密钥发给该服务。HTTP 为明文传输。')
     if (provider === 'deepseek' || provider === 'gemini' || provider === 'nvidia')
       $('testNote').textContent += ' ' + t('应用连接后，请先确认画面共享范围。')
   }
   $('apiProtocol').onchange = updateProtocol
   $('createProviderKey').onclick = () => call('openApiKeys', $('provider').value).catch(report)
-  let codexStatusVersion = 0
-  let codexLoggingIn = false
-  async function refreshCodexStatus() {
+  onSettingsCodexProgress = (progress) => {
+    if (!codexPreparing || $('provider').value !== 'codex') return
+    const el = $('codexProgress')
+    el.dataset.error = 'no'
+    el.textContent = formatCodexProgress(progress)
+    el.hidden = !el.textContent
+  }
+  async function refreshCodexStatus({ preserveConfirmed = false } = {}) {
     if ($('provider').value !== 'codex') return
     const version = ++codexStatusVersion
+    $('codexMirrorOption').hidden = true
     const statusText = $('codexStatusText')
+    settingsCodexReady = false
+    if (!preserveConfirmed) settingsCodexConfirmed = false
     statusText.dataset.error = 'no'
     statusText.textContent = t('正在检查本机 Codex CLI…')
     $('codexLogin').hidden = true
+    $('codexPrepBox').hidden = true
+    $('codexReuseBox').hidden = true
     $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
     try {
       const info = await call('codexStatus')
       if (version !== codexStatusVersion || $('provider').value !== 'codex') return
-      if (info?.isolated && info.code === 'codexUnauthenticated') {
-        statusText.dataset.error = 'yes'
+      const asset = info?.asset || null
+      $('codexAssetMeta').textContent = formatCodexAssetMeta(asset)
+      $('codexPrepare').textContent = codexPrepareFailed ? t('重试下载') : t('准备官方登录组件')
+      $('codexPrepare').disabled = codexPreparing || !asset
+      $('codexImport').disabled = codexPreparing || !asset
+      $('codexCancelPrepare').hidden = !codexPreparing
+      if (!info?.installed || info.code === 'codexMissing') {
+        statusText.dataset.error = 'no'
+        statusText.textContent = probeMessage('codexMissing', 'codex') + ' ' + t('也可以在下方下载或离线导入官方登录组件。')
+        $('codexPrepBox').hidden = false
+      } else if (info?.isolated && info.code === 'codexUnauthenticated') {
+        statusText.dataset.error = 'no'
         statusText.textContent =
-          (en ? `Codex CLI ${info.cliVersion} (isolated) · ` : `Codex CLI ${info.cliVersion}（隔离校验通过）· `) +
+          pick(`Codex CLI ${info.cliVersion} (isolated) · `, `Codex CLI ${info.cliVersion}（隔离校验通过）· `, `Codex CLI ${info.cliVersion} (aislado) · `) +
           probeMessage('codexUnauthenticated', 'codex')
         $('codexLogin').hidden = false
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       } else if (!info?.isolated || !info.loggedIn) {
         statusText.dataset.error = 'yes'
         statusText.textContent = probeMessage(info?.code || 'network', 'codex')
       } else {
+        settingsCodexReady = true
         const plan = info.planType ? ` (${info.planType})` : ''
-        const def = info.defaultModel ? (en ? `, default: ${info.defaultModel}` : `，默认模型：${info.defaultModel}`) : ''
-        statusText.dataset.error = 'no'
-        statusText.textContent = en
-          ? `Codex CLI ${info.cliVersion} · isolated · signed in${plan}${def} (verified CLI & account; no API key required)`
-          : `Codex CLI ${info.cliVersion} · 只读隔离已验证 · 已登录${plan}${def}（已验证版本与账号，无需填写 API 密钥）`
+        const def = info.defaultModel ? pick(`, default: ${info.defaultModel}`, `，默认模型：${info.defaultModel}`, `, modelo predeterminado: ${info.defaultModel}`) : ''
         if (!$('modelId').value && info.defaultModel) $('modelId').placeholder = info.defaultModel
+        if (!settingsCodexConfirmed) {
+          statusText.dataset.error = 'no'
+          statusText.textContent = en
+            ? `Codex CLI ${info.cliVersion} · isolated${plan}${def}`
+            : `Codex CLI ${info.cliVersion} · 只读隔离已验证${plan}${def}`
+          $('codexReuseText').textContent =
+            t('检测到本机已有 ChatGPT 登录状态，是否沿用？') + (plan ? ` ${plan}` : '')
+          $('codexReuseBox').hidden = false
+        } else {
+          statusText.dataset.error = 'no'
+          statusText.textContent = en
+            ? `Codex CLI ${info.cliVersion} · isolated · signed in${plan}${def} (verified CLI & account; no API key required)`
+            : `Codex CLI ${info.cliVersion} · 只读隔离已验证 · 已登录${plan}${def}（已验证版本与账号，无需填写 API 密钥）`
+        }
       }
     } catch {
       if (version !== codexStatusVersion || $('provider').value !== 'codex') return
       statusText.dataset.error = 'yes'
       statusText.textContent = probeMessage('network', 'codex')
     } finally {
-      if (version === codexStatusVersion) $('codexRefresh').disabled = false
+      if (version === codexStatusVersion) {
+        $('codexRefresh').disabled = false
+        syncSettingsKeyLock()
+      }
     }
   }
   $('codexRefresh').onclick = () => refreshCodexStatus()
-  $('codexLogin').onclick = async () => {
+  async function runSettingsCodexPrepare(source) {
+    if (codexPreparing || codexLoggingIn) return
+    const isImport = source === 'offline'
+    codexPreparing = true
+    codexPrepareFailed = false
+    $('codexMirrorOption').hidden = true
+    const progressEl = $('codexProgress')
+    progressEl.dataset.error = 'no'
+    progressEl.textContent = isImport ? t('正在验证 SHA-256 校验值…') : t('正在准备官方登录组件…')
+    progressEl.hidden = false
+    $('codexPrepare').disabled = true
+    $('codexImport').disabled = true
+    $('codexCancelPrepare').hidden = false
+    $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
+    try {
+      const res = await (isImport ? call('codexImportArchive') : call('codexPrepare', source))
+      if ($('provider').value !== 'codex') return
+      if (res?.ok) {
+        progressEl.dataset.error = 'no'
+        progressEl.textContent = t('官方登录组件已就绪。')
+        codexPreparing = false
+        await refreshCodexStatus()
+      } else {
+        codexPrepareFailed = res?.code !== 'cancelled'
+        $('codexMirrorOption').hidden = !res?.offerMirrors
+        progressEl.dataset.error = res?.code === 'cancelled' ? 'no' : 'yes'
+        progressEl.textContent = codexPrepareErrorMessage(res?.code)
+      }
+    } catch (e) {
+      if ($('provider').value === 'codex') {
+        codexPrepareFailed = true
+        progressEl.dataset.error = 'yes'
+        progressEl.textContent = connectionMessage(e.message)
+      }
+    } finally {
+      codexPreparing = false
+      $('codexPrepare').disabled = false
+      $('codexImport').disabled = false
+      $('codexCancelPrepare').hidden = true
+      $('codexRefresh').disabled = false
+      $('codexPrepare').textContent = codexPrepareFailed ? t('重试下载') : t('准备官方登录组件')
+      syncSettingsKeyLock()
+    }
+  }
+  $('codexPrepare').onclick = () => runSettingsCodexPrepare('direct')
+  $('codexMirrorRetry').onclick = () => runSettingsCodexPrepare('mirrors')
+  $('codexImport').onclick = () => runSettingsCodexPrepare('offline')
+  $('codexCancelPrepare').onclick = () => call('codexCancelPrepare').catch(() => {})
+  $('codexReuseConfirm').onclick = () => {
+    settingsCodexConfirmed = true
+    $('codexReuseBox').hidden = true
+    $('codexStatusText').dataset.error = 'no'
+    $('codexStatusText').textContent = t('已确认沿用本机 ChatGPT 登录状态。可先测试兼容性，或确认切换到此连接。')
+    syncSettingsKeyLock()
+  }
+  async function runSettingsCodexLogin() {
     if (codexLoggingIn) {
       await call('codexCancelLogin').catch(() => {})
       return
     }
+    if (codexPreparing || !confirmCodexLogin()) return
+    const version = codexStatusVersion
     codexLoggingIn = true
+    settingsCodexConfirmed = false
     const statusText = $('codexStatusText')
     statusText.dataset.error = 'no'
     statusText.textContent = t('正在等待浏览器完成 Codex 登录…')
+    $('codexReuseBox').hidden = true
+    $('codexLogin').hidden = false
     $('codexLogin').textContent = t('取消登录')
     $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
     try {
       const outcome = await call('codexLogin')
-      if ($('provider').value !== 'codex') return
+      if (version !== codexStatusVersion || $('provider').value !== 'codex') return
       if (outcome?.ok) {
-        await refreshCodexStatus()
+        settingsCodexConfirmed = true
+        await refreshCodexStatus({ preserveConfirmed: true })
       } else if (outcome?.code === 'cancelled') {
         statusText.dataset.error = 'no'
         statusText.textContent = t('已取消 Codex 登录。')
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       } else {
         statusText.dataset.error = 'yes'
         statusText.textContent = probeMessage(outcome?.code || 'codexUnauthenticated', 'codex')
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } catch (e) {
-      if ($('provider').value === 'codex') {
+      if (version === codexStatusVersion && $('provider').value === 'codex') {
         statusText.dataset.error = 'yes'
         statusText.textContent = connectionMessage(e.message)
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } finally {
       codexLoggingIn = false
+      if (version === codexStatusVersion && settingsCodexReady) {
+        $('codexReuseBox').hidden = false
+        $('codexLogin').hidden = true
+      }
       $('codexRefresh').disabled = false
+      syncSettingsKeyLock()
     }
   }
+  $('codexLogin').onclick = () => runSettingsCodexLogin()
+  $('codexRelogin').onclick = () => runSettingsCodexLogin()
   $('discoverLocal').onclick = async () => {
     const provider = $('provider').value
     const status = $('localDiscoverStatus')
@@ -2053,10 +2713,14 @@ if (native) {
     $('connectionError').hidden = true
   }
   $('provider').onchange = () => {
+    codexStatusVersion++
     const provider = $('provider').value
     const openai = provider === 'openai'
     const codex = provider === 'codex'
     if (!codex && codexLoggingIn) call('codexCancelLogin').catch(() => {})
+    if (!codex && codexPreparing) call('codexCancelPrepare').catch(() => {})
+    settingsCodexReady = false
+    settingsCodexConfirmed = false
     resetProbe()
     $('connectionError').hidden = true
     confirmedSettingsKeyProvider = null
@@ -2147,7 +2811,12 @@ if (native) {
   }
   $('modelHelp').ontoggle = () => {
     if (!$('modelHelp').open) {
+      codexStatusVersion++
+      $('codexRefresh').disabled = false
       if (codexLoggingIn) call('codexCancelLogin').catch(() => {})
+      if (codexPreparing) call('codexCancelPrepare').catch(() => {})
+      settingsCodexReady = false
+      settingsCodexConfirmed = false
       $('apiKey').value = ''
       confirmedSettingsKeyProvider = null
       resetProbe()
@@ -2234,7 +2903,10 @@ if (native) {
   $('testConnection').onclick = () => {
     if ($('providerForm').reportValidity()) updateConnection('testConnection')
   }
-  $('clearConnection').onclick = () => updateConnection('clearConnection')
+  $('clearConnection').onclick = () => {
+    if (caps.connection.source !== 'session' && !window.confirm(t('确定要从本机删除已保存的连接吗？'))) return
+    updateConnection('clearConnection')
+  }
   $('unlockConnection').onclick = () => updateConnection('unlockConnection')
   $('doctorBox').hidden = false
   async function loadDoctor() {
@@ -2306,6 +2978,27 @@ if (native) {
     $('updateBox').scrollIntoView({ block: 'center' })
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
+  $('liveProvider').onchange = async () => {
+    const nextProvider = $('liveProvider').value === 'openai' ? 'openai' : 'gemini'
+    liveProviderChoice = nextProvider
+    if (liveState.ready || liveState.state === 'connecting') {
+      liveBusy = true
+      refreshLive()
+      try {
+        liveAudio.stop()
+        endMic()
+        await call('liveStop')
+      } catch (e) {
+        report(e)
+      } finally {
+        liveBusy = false
+      }
+    }
+    refreshLive()
+  }
+  $('liveVoice').onchange = () => {
+    liveVoiceTouched = true
+  }
   $('liveVoiceToggle').onclick = async () => {
     if (liveBusy) return
     liveBusy = true
@@ -2316,7 +3009,12 @@ if (native) {
         endMic()
         await call('liveStop')
       } else {
-        const res = await call('liveStart', { consent: true })
+        const provider = selectedLiveProvider()
+        const res = await call('liveStart', {
+          provider,
+          consent: true,
+          ...(provider === 'openai' ? { voice: $('liveVoice').value || 'alloy' } : {}),
+        })
         if (res?.sampleRate) {
           await openMic(res.sampleRate, {
             deviceId: micDeviceId,
@@ -2358,15 +3056,17 @@ if (native) {
     }
   }
   $('liveInterrupt').onclick = () => {
+    const playedMs = liveAudio.playedMs()
     if (liveState.sessionId && liveState.turnId) blockedAudioTurn = `${liveState.sessionId}:${liveState.turnId}`
     liveAudio.stop()
-    call('liveInterrupt').catch(report)
+    call('liveInterrupt', { playedMs }).catch(report)
   }
   $('panelLive').onclick = () => {
     if (liveState.speaking) {
+      const playedMs = liveAudio.playedMs()
       if (liveState.sessionId && liveState.turnId) blockedAudioTurn = `${liveState.sessionId}:${liveState.turnId}`
       liveAudio.stop()
-      call('liveInterrupt').catch(report)
+      call('liveInterrupt', { playedMs }).catch(report)
       return
     }
     if (!settingsOpen) showSettings()
@@ -2384,15 +3084,100 @@ if (native) {
     saveVoiceTriggerMode(voiceTriggerMode)
     notice()
     refresh()
-    launch?.refresh(caps, voiceState)
+    launch?.refresh(caps)
   }
+  $('globalPttEnabled').onchange = () => {
+    shortcutErrorText = ''
+    call('setShortcuts', { globalPttEnabled: $('globalPttEnabled').checked })
+      .then((res) => {
+        syncShortcutsPayload(res)
+        if (res && res.ok === false && res.errors) {
+          const first = Object.values(res.errors)[0]
+          if (first?.message) {
+            shortcutErrorText = t(first.message)
+            refreshShortcuts()
+          }
+        }
+      })
+      .catch(report)
+  }
+  for (const btn of document.querySelectorAll('.shortcutBtn')) {
+    btn.onclick = () => {
+      const slot = btn.dataset.shortcutSlot
+      shortcutErrorText = ''
+      setRecordingSlot(recordingShortcutSlot === slot ? null : slot)
+      refreshShortcuts()
+    }
+  }
+  $('resetShortcuts').onclick = () => {
+    setRecordingSlot(null)
+    shortcutErrorText = ''
+    call('resetShortcuts')
+      .then((res) => syncShortcutsPayload(res))
+      .catch(report)
+  }
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!recordingShortcutSlot || !settingsOpen) return
+      e.preventDefault()
+      e.stopPropagation()
+      const slot = recordingShortcutSlot
+      const st = currentShortcutsState()
+      const { modifierOnly, accelerator } = acceleratorFromKeyEvent(e, st.platform)
+      if (modifierOnly) return
+      const single = validateShortcut(accelerator, { platform: st.platform, slot })
+      if (!single.ok) {
+        setRecordingSlot(null)
+        shortcutErrorText = t(single.message)
+        refreshShortcuts()
+        return
+      }
+      const nextMap = { ...st.values, [slot]: single.normalized }
+      const activeSlots = st.controlNumbersSupported ? SHORTCUT_SLOTS : VISIBLE_SHORTCUT_SLOTS
+      const mapCheck = validateShortcutMap(nextMap, {
+        platform: st.platform,
+        activeSlots,
+        globalPttEnabled: st.globalPttEnabled || slot === 'globalPtt',
+        reservedExternal: caps.hotkey ? [caps.hotkey] : [],
+      })
+      if (!mapCheck.ok) {
+        setRecordingSlot(null)
+        shortcutErrorText = t(mapCheck.errors[slot]?.message || '与其他快捷操作快捷键冲突，请选择不同按键组合')
+        refreshShortcuts()
+        return
+      }
+      setRecordingSlot(null)
+      shortcutErrorText = ''
+      call('setShortcuts', { shortcuts: { [slot]: single.normalized } })
+        .then((res) => {
+          syncShortcutsPayload(res)
+          if (res && res.ok === false) {
+            const first = res.errors?.[slot] || Object.values(res.errors || {})[0]
+            shortcutErrorText = t(first?.message || res.error || '与其他快捷操作快捷键冲突，请选择不同按键组合')
+            refreshShortcuts()
+          }
+        })
+        .catch((err) => {
+          shortcutErrorText = t(err?.message || String(err))
+          refreshShortcuts()
+        })
+    },
+    true,
+  )
+  document.addEventListener('pointerdown', (e) => {
+    if (recordingShortcutSlot && !(e.target instanceof Element && e.target.closest('.shortcutBtn'))) {
+      setRecordingSlot(null)
+      refreshShortcuts()
+    }
+  })
   const updateTrayPref = (patch) => {
     call('setTrayPreferences', patch)
       .then((next) => {
         if (next) {
           caps.tray = next
           refreshTray()
-          launch?.refresh(caps, voiceState)
+          launch?.refresh(caps)
         }
       })
       .catch(report)
@@ -2401,6 +3186,10 @@ if (native) {
   $('openAtLogin').onchange = () => updateTrayPref({ openAtLogin: $('openAtLogin').checked })
   $('listenOnReveal').onchange = () => updateTrayPref({ listenOnReveal: $('listenOnReveal').checked })
   window.addEventListener('blur', () => {
+    if (recordingShortcutSlot) {
+      setRecordingSlot(null)
+      refreshShortcuts()
+    }
     if (pttController.isActive()) void pttController.cancel('blur')
   })
   document.addEventListener('visibilitychange', () => {
@@ -2412,55 +3201,102 @@ if (native) {
   window.addEventListener('keyup', (e) => {
     if (pttController.triggerKind() === 'key') void pttController.release('key', e.code)
   })
-  async function syncSpeechPrefs() {
+  async function syncSpeechPrefs({ nextPack, nextLanguage } = {}) {
     speechWarmup = $('speechWarmup').checked && !caps.speechWarmupDisabledByEnv
     const ttsEnabled = $('ttsEnabled').checked
     const ttsHeadphones = ttsEnabled && $('ttsHeadphones').checked
+    if (nextLanguage !== undefined) {
+      speechLanguage = nextLanguage
+      if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+      else if (nextPack === undefined) speechPack = 'zh-en'
+    }
+    if (nextPack !== undefined) {
+      speechPack = nextPack
+      if (speechPack === 'zh-en' && ['bn', 'hi', 'auto'].includes(speechLanguage)) {
+        speechLanguage = en ? 'en' : 'zh'
+      }
+    }
+    if (nextPack !== undefined || nextLanguage !== undefined) {
+      launch?.stopCheck()
+      voiceError = ''
+      voiceState = 'idle'
+      $('launchMirrorOption').hidden = $('mirrorOption').hidden = true
+    }
     try {
       localStorage.setItem('speechWarmup', speechWarmup ? 'on' : 'off')
       localStorage.setItem('ttsEnabled', ttsEnabled ? 'on' : 'off')
       localStorage.setItem('ttsHeadphones', ttsHeadphones ? 'on' : 'off')
+      localStorage.setItem('speechPack', speechPack)
+      localStorage.setItem('speechLanguage', speechLanguage)
     } catch {}
     try {
       const updated = await call('setSpeechPrefs', {
         speechWarmup,
         ttsEnabled,
         ttsHeadphones,
-        language: en ? 'en' : 'zh',
+        speechPack,
+        speechLanguage,
+        language: lang,
       })
       if (updated?.tts) ttsState = { ...ttsState, ...updated.tts }
       if (typeof updated?.speechWarmup === 'boolean') speechWarmup = updated.speechWarmup
+      if (typeof updated?.voice === 'boolean') caps.voice = updated.voice
+      if (updated?.speechPack) speechPack = caps.speechPack = updated.speechPack
+      if (updated?.speechLanguage) speechLanguage = caps.speechLanguage = updated.speechLanguage
+      if (Array.isArray(updated?.speechPacks)) caps.speechPacks = updated.speechPacks
+      if ('voiceSource' in (updated ?? {})) caps.voiceSource = updated.voiceSource
+      if (nextPack !== undefined || nextLanguage !== undefined) voiceState = caps.voice ? 'ready' : 'idle'
     } catch (e) {
       report(e)
     } finally {
-      refreshSpeechPrefs()
+      refreshVoice()
       refresh()
     }
   }
-  $('speechWarmup').onchange = syncSpeechPrefs
-  $('ttsEnabled').onchange = syncSpeechPrefs
-  $('ttsHeadphones').onchange = syncSpeechPrefs
+  $('speechWarmup').onchange = () => syncSpeechPrefs()
+  $('ttsEnabled').onchange = () => syncSpeechPrefs()
+  $('ttsHeadphones').onchange = () => syncSpeechPrefs()
+  $('speechLanguage').onchange = () => syncSpeechPrefs({ nextLanguage: $('speechLanguage').value })
+  $('launchSpeechLang').onchange = () => syncSpeechPrefs({ nextLanguage: $('launchSpeechLang').value })
+  $('speechPack').onchange = () => syncSpeechPrefs({ nextPack: $('speechPack').value })
+  $('launchSpeechPack').onchange = () => syncSpeechPrefs({ nextPack: $('launchSpeechPack').value })
   $('advanced').ontoggle = () => {
     if ($('advanced').open) refreshMicDevices()
   }
   navigator.mediaDevices?.addEventListener?.('devicechange', refreshMicDevices)
   refreshMicDevices()
-  $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
-    voiceState = 'loading'
+  async function installVoice(mode) {
+    if (voiceState === 'loading' || voiceState === 'importing') return
+    const offline = mode === 'offline' || (mode === 'watch' && caps.voiceImporting)
+    voiceProgress = mode === 'watch' ? caps.voiceDownload : ''
+    voiceError = ''
+    $('launchMirrorOption').hidden = $('mirrorOption').hidden = true
+    voiceState = offline ? 'importing' : 'loading'
     refreshVoice()
-    $('voiceNote').scrollIntoView({ block: 'nearest' })
+    if (settingsOpen) $('voiceNote').scrollIntoView({ block: 'nearest' })
     try {
-      const info = await call('installVoice')
+      const info = await call(mode === 'offline' ? 'importVoice' : 'installVoice', { mode, pack: speechPack })
+      if (info.canceled) {
+        voiceState = 'idle'
+        return
+      }
       caps.voice = info.voice
+      if (info.speechPacks) caps.speechPacks = info.speechPacks
+      caps.voiceSource = info.voiceSource ?? caps.voiceSource
       voiceState = info.voice ? 'ready' : 'failed'
-    } catch {
-      voiceState = 'failed'
+      $('launchMirrorOption').hidden = $('mirrorOption').hidden = !info.offerMirrors
+    } catch (error) {
+      voiceError = error.message
+      voiceState = offline ? 'importFailed' : 'failed'
     } finally {
       refreshVoice()
       refresh()
-      if (settingsOpen && !$('voiceNote').hidden) $('voiceNote').scrollIntoView({ block: 'nearest' })
     }
   }
+  $('launchImportVoice').onclick = $('importVoice').onclick = () => installVoice('offline')
+  $('launchVoice').onclick = $('downloadVoice').onclick = () => installVoice()
+  $('launchMirrorRetry').onclick = $('mirrorRetry').onclick = () => installVoice('mirrors')
+  if (caps.voiceDownload != null || caps.voiceImporting) void installVoice('watch')
 }
 setupLab(
   () => {
@@ -2480,6 +3316,7 @@ $('apply').onclick = async () => {
   try {
     const choice = $('mode').value
     const verifyGoal = !$('verifyGoalBox').hidden && $('verifyGoal').checked
+    const localAx = !$('localAxBox').hidden && !$('localAx').disabled && $('localAx').checked
     const axTree = !$('axBox').hidden && !$('axTree').disabled && $('axTree').checked
     const continuous = !verifyGoal && canRunSteps() && $('continuous').checked
     const brain = $('brainBox').hidden ? 'single' : $('brain').value
@@ -2489,6 +3326,7 @@ $('apply').onclick = async () => {
       displayId: selectedDisplayId,
       region,
       moveTakeover: !$('moveTakeoverBox').hidden && $('moveTakeover').checked,
+      backgroundBrowser: !$('backgroundBrowserBox').hidden && $('backgroundBrowser').checked,
       localOcr: !$('ocrBox').hidden && $('localOcr').checked,
       quick: $('quick').checked,
       desktop: $('target').value === 'desktop',
@@ -2501,6 +3339,7 @@ $('apply').onclick = async () => {
       instructions: $('instructions').value,
       guide: $('guide').checked,
       askPolicy,
+      localAx,
       axTree,
       continuous,
       prelocate: !axTree && continuous && canPrelocate() && $('prelocate').checked,
@@ -2545,6 +3384,7 @@ $('fastVoice').onclick = () => {
   $('incremental').focus({ preventScroll: true })
   $('incrementalBox').scrollIntoView({ block: 'nearest' })
 }
+$('localAx').onchange = notice
 $('axTree').onchange = () => {
   if ($('axTree').checked) $('prelocate').checked = false
   notice()
@@ -2555,7 +3395,7 @@ for (const id of ['incremental', 'continuous']) {
 $('speed').onchange = notice
 function changeScope() {
   if (visionProfile($('mode').value)?.textOnly) $('incremental').checked = false
-  revokeScopeConsent($('axTree'), $('askPolicy'), $('prelocate'))
+  revokeScopeConsent($('axTree'), $('askPolicy'), $('prelocate'), $('localAx'))
   notice()
 }
 $('mode').onchange = changeRoute
@@ -2573,7 +3413,7 @@ $('brain').onchange = () => {
   }
   notice()
 }
-for (const id of ['askPolicy', 'verifyGoal', 'quick']) $(id).onchange = notice
+for (const id of ['askPolicy', 'verifyGoal', 'quick', 'backgroundBrowser']) $(id).onchange = notice
 $('instructions').oninput = notice
 $('guide').onchange = () => {
   $('continuous').checked = false
@@ -2609,7 +3449,7 @@ $('runDemo').onclick = () => {
   const sunset = document.querySelector('.poster').dataset.theme !== 'dusk'
   const theme = t(sunset ? '把配色换成日落' : '把配色换成森林')
   const title = t(sunset ? '把标题改成 Golden Hour' : '把标题改成 Pine Trails')
-  const prompt = [theme, title, t('圈出收藏按钮')].join(en ? ' then ' : '，然后')
+  const prompt = [theme, title, t('圈出收藏按钮')].join(pick(' then ', '，然后', ' y luego '))
   // Use the ordinary local planner and practice cursor. Leave any draft in the input intact.
   call('submit', prompt).catch(report)
 }
@@ -2619,7 +3459,7 @@ $('crop').onclick = async () => {
   try {
     const label = displayShortName(caps.displays, selectedDisplayId)
     const selected = await call('selectRegion', {
-      language: en ? 'en' : 'zh',
+      language: lang,
       displayId: selectedDisplayId,
       label,
     })
@@ -2671,6 +3511,10 @@ $('stopTts').onclick = () => call('stopTts').catch(report)
 $('erase').onclick = () => call('erase')
 $('resume').onclick = () => call('resume')
 $('mic').onclick = () => {
+  if (globalPttState === 'starting' || globalPttState === 'holding') {
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+    return
+  }
   if (native && voiceTriggerMode === 'ptt') {
     if (micOn && !pttController.isActive()) call('mic', false)
     return
@@ -2679,6 +3523,11 @@ $('mic').onclick = () => {
 }
 $('mic').addEventListener('pointerdown', (e) => {
   if (!native || voiceTriggerMode !== 'ptt' || e.button !== 0 || $('mic').disabled) return
+  if (globalPttState === 'starting' || globalPttState === 'holding') {
+    e.preventDefault()
+    void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+    return
+  }
   if (micOn && !pttController.isActive()) {
     e.preventDefault()
     call('mic', false)
@@ -2709,6 +3558,10 @@ $('mic').addEventListener('keydown', (e) => {
   if (!native || voiceTriggerMode !== 'ptt' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || $('mic').disabled) return
   if (e.code === 'Space' || e.code === 'Enter') {
     e.preventDefault()
+    if (globalPttState === 'starting' || globalPttState === 'holding') {
+      void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})
+      return
+    }
     if (micOn && !pttController.isActive()) {
       call('mic', false)
       return

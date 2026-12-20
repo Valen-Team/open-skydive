@@ -69,6 +69,101 @@ export function macScreenLocked() {
   return readLock()
 }
 
+// Lightweight read-only HID key-state query for Global PTT release detection.
+// Loads CoreGraphics symbols lazily on macOS only; never posts events or hooks keys.
+const HID_SYSTEM_STATE = 1
+let macHidApi
+function loadMacHidApi() {
+  if (process.platform !== 'darwin') throw Error('仅支持在 macOS 上读取 CoreGraphics 物理键态')
+  if (!macHidApi) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
+    const keyState = cg.func('bool CGEventSourceKeyState(int, uint16_t)')
+    const flagsState = cg.func('uint64_t CGEventSourceFlagsState(int)')
+    macHidApi = {
+      isKeyDown: (keyCode) => Boolean(keyState(HID_SYSTEM_STATE, keyCode)),
+      getFlags: () => BigInt(flagsState(HID_SYSTEM_STATE)),
+      screenLocked: macScreenLocked,
+    }
+  }
+  return macHidApi
+}
+
+export function createMacKeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const ensure = () => {
+    if (closed) throw Error('Mac key state reader closed')
+    if (!bound) bound = loadMacHidApi()
+    return bound
+  }
+  const isKeyDown = (keyCode) => Boolean(ensure().isKeyDown(keyCode))
+  const getFlags = () => {
+    const source = ensure()
+    return typeof source.getFlags === 'function' ? BigInt(source.getFlags()) : null
+  }
+  const isScreenLocked = () => {
+    const source = ensure()
+    return typeof source.screenLocked === 'function' ? Boolean(source.screenLocked()) : false
+  }
+  return {
+    isKeyDown,
+    getFlags,
+    isScreenLocked,
+    checkChord(descriptor, { skipLockCheck = false } = {}) {
+      if (!descriptor || typeof descriptor.keyCode !== 'number') {
+        throw Error('Invalid macOS shortcut descriptor')
+      }
+      if (!skipLockCheck && isScreenLocked()) return { held: false, escaped: false, locked: true }
+      if (isKeyDown(descriptor.escapeKeyCode ?? codes.escape)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      if (!isKeyDown(descriptor.keyCode)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      if (mods.length) {
+        const flags = getFlags()
+        for (const mod of mods) {
+          const heldByFlag = flags !== null && typeof mod.flagMask === 'number' && (flags & BigInt(mod.flagMask)) !== 0n
+          const heldByCode =
+            flags === null && Array.isArray(mod.keyCodes) && mod.keyCodes.some((code) => isKeyDown(code))
+          if (!heldByFlag && !heldByCode) {
+            return { held: false, escaped: false, locked: false }
+          }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      closed = true
+    },
+  }
+}
+
+function macWorkspace(koffi) {
+  koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit')
+  const objc = koffi.load('/usr/lib/libobjc.A.dylib')
+  const cls = objc.func('void *objc_getClass(const char *)')
+  const sel = objc.func('void *sel_registerName(const char *)')
+  const object = objc.func('objc_msgSend', 'void *', ['void *', 'void *'])
+  const pid = objc.func('objc_msgSend', 'int', ['void *', 'void *'])
+  const workspace = object(cls('NSWorkspace'), sel('sharedWorkspace'))
+  const frontSel = sel('frontmostApplication')
+  const pidSel = sel('processIdentifier')
+  function foreground() {
+    const current = workspace && object(workspace, frontSel)
+    const id = current && pid(current, pidSel)
+    return id && id !== process.pid ? id : null
+  }
+  return { objc, cls, sel, object, foreground }
+}
+
+export function openMacFocus() {
+  const { foreground } = macWorkspace(createRequire(import.meta.url)('koffi'))
+  return { foreground }
+}
+
 // Use private synthetic events at the session tap. The HID activity poll sees
 // only input presence, pointer position and Esc. No persistent global key hook.
 function macApi({ systemPreferences }) {
@@ -79,8 +174,7 @@ function macApi({ systemPreferences }) {
   const koffi = createRequire(import.meta.url)('koffi')
   const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
   const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-  koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit')
-  const objc = koffi.load('/usr/lib/libobjc.A.dylib')
+  const { objc, cls, sel, object, foreground } = macWorkspace(koffi)
   const point = koffi.struct({ x: 'double', y: 'double' })
   const release = cf.func('void CFRelease(void *)')
   const source = cg.func('void *CGEventSourceCreate(int)')(-1)
@@ -108,6 +202,7 @@ function macApi({ systemPreferences }) {
   const utf8Encoding = 0x08000100
   const kLayer = cfString(null, 'kCGWindowLayer', utf8Encoding)
   const kPid = cfString(null, 'kCGWindowOwnerPID', utf8Encoding)
+  const kNumber = cfString(null, 'kCGWindowNumber', utf8Encoding)
   const kOwner = cfString(null, 'kCGWindowOwnerName', utf8Encoding)
   const kBounds = cfString(null, 'kCGWindowBounds', utf8Encoding)
   const kAlpha = cfString(null, 'kCGWindowAlpha', utf8Encoding)
@@ -115,18 +210,11 @@ function macApi({ systemPreferences }) {
   const doubleBuf = Buffer.alloc(8)
   const rectBuf = Buffer.alloc(32)
   const strBuf = Buffer.alloc(256)
-  const cls = objc.func('void *objc_getClass(const char *)')
-  const sel = objc.func('void *sel_registerName(const char *)')
-  const object = objc.func('objc_msgSend', 'void *', ['void *', 'void *'])
   const utf8 = objc.func('objc_msgSend', 'str', ['void *', 'void *'])
-  const pid = objc.func('objc_msgSend', 'int', ['void *', 'void *'])
   const boolMsg = objc.func('objc_msgSend', 'bool', ['void *', 'void *'])
   const lookup = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'int'])
   const activate = objc.func('objc_msgSend', 'bool', ['void *', 'void *', 'unsigned long'])
-  const workspace = object(cls('NSWorkspace'), sel('sharedWorkspace'))
   const runningApp = cls('NSRunningApplication')
-  const frontSel = sel('frontmostApplication')
-  const pidSel = sel('processIdentifier')
   const terminatedSel = sel('isTerminated')
   const lookupSel = sel('runningApplicationWithProcessIdentifier:')
   const unhideSel = sel('unhide')
@@ -140,7 +228,7 @@ function macApi({ systemPreferences }) {
       release(event)
     }
   }
-  function findWindow(pos, target) {
+  function findWindow({ pos = null, target = null, area = null, minSize = 2, excludeSystemChrome = false, trial = false } = {}) {
     // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
     const list = copyWindowInfo(17, 0)
     if (!list) return null
@@ -150,7 +238,8 @@ function macApi({ systemPreferences }) {
         const dict = arrayValue(list, i)
         if (!dict) continue
         const layerRef = kLayer && dictValue(dict, kLayer)
-        if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
+        if (!layerRef || !cfNumber(layerRef, 3, intBuf)) continue
+        if (!trial && intBuf.readInt32LE(0) !== 0) continue
         const pidRef = kPid && dictValue(dict, kPid)
         if (!pidRef || !cfNumber(pidRef, 3, intBuf)) continue
         const ownerPid = intBuf.readInt32LE(0)
@@ -163,13 +252,24 @@ function macApi({ systemPreferences }) {
         const y = rectBuf.readDoubleLE(8)
         const w = rectBuf.readDoubleLE(16)
         const h = rectBuf.readDoubleLE(24)
-        if (w < 2 || h < 2) continue
+        if (w < minSize || h < minSize) continue
         if (pos && (pos.x < x || pos.x >= x + w || pos.y < y || pos.y >= y + h)) continue
+        if (area && (x + w <= area.x || x >= area.x + area.width || y + h <= area.y || y >= area.y + area.height)) continue
         const ownerRef = kOwner && dictValue(dict, kOwner)
         if (ownerRef && cfStringChars(ownerRef, strBuf, strBuf.length, utf8Encoding)) {
           const nul = strBuf.indexOf(0)
           const owner = strBuf.toString('utf8', 0, nul >= 0 ? nul : strBuf.length)
-          if (owner === 'WindowManager') continue
+          if (
+            owner === 'WindowManager' ||
+            (excludeSystemChrome &&
+              (owner === 'Dock' || owner === 'Control Center' || owner === 'Notification Center'))
+          ) {
+            continue
+          }
+        }
+        if (trial) {
+          const number = kNumber && dictValue(dict, kNumber)
+          return number && cfNumber(number, 3, intBuf) ? { ownerPid, windowId: intBuf.readUInt32LE(0) } : null
         }
         return { ownerPid, bounds: { x, y, width: w, height: h } }
       }
@@ -181,23 +281,28 @@ function macApi({ systemPreferences }) {
   return {
     close() {
       release(source)
-      for (const ref of [kLayer, kPid, kOwner, kBounds, kAlpha]) {
+      for (const ref of [kLayer, kPid, kNumber, kOwner, kBounds, kAlpha]) {
         if (ref) release(ref)
       }
     },
     screenLocked: macScreenLocked,
+    trialWindowAt(pos, id) {
+      const hit = findWindow({ pos, trial: true })
+      return hit?.ownerPid === id ? hit.windowId : null
+    },
     windowOwnerAt(pos) {
       if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null
-      return findWindow(pos)?.ownerPid ?? null
+      return findWindow({ pos })?.ownerPid ?? null
     },
     windowBounds(id) {
       if (!Number.isInteger(id) || id <= 0) return null
-      return findWindow(null, id)?.bounds ?? null
+      return findWindow({ target: id })?.bounds ?? null
     },
-    foreground() {
-      const current = workspace && object(workspace, frontSel)
-      return (current && pid(current, pidSel)) || 0
+    topWindowInArea(area) {
+      if (!area || !Number.isFinite(area.width) || !Number.isFinite(area.height)) return null
+      return findWindow({ area, minSize: 80, excludeSystemChrome: true })
     },
+    foreground,
     focusName(id) {
       const target = runningApp && lookup(runningApp, lookupSel, id)
       const name = target && !boolMsg(target, terminatedSel) && object(target, sel('localizedName'))
@@ -215,6 +320,8 @@ function macApi({ systemPreferences }) {
     },
     // Read physical key downs from HID, independently of the private event source above.
     counter: () => counter(1, 10),
+    // Read combined-session scroll wheel event count (kCGEventScrollWheel = 22).
+    wheelCounter: () => counter(0, 22),
     pressed: (code) => pressed(1, code),
     held: (btn) => held(1, btn),
     move(pos, type, btn) {
@@ -277,8 +384,10 @@ export function openMac(platform, _display, api = macApi(platform)) {
   return {
     foreground,
     screenLocked: () => !closed && Boolean(api.screenLocked?.()),
+    trialWindowAt: (pos, id) => closed ? null : api.trialWindowAt?.(pos, id),
     windowOwnerAt: (pos) => (!closed && typeof api.windowOwnerAt === 'function' ? api.windowOwnerAt(pos) : null),
     windowBounds: (id) => (!closed && typeof api.windowBounds === 'function' ? api.windowBounds(id) : null),
+    topWindowInArea: (area) => (!closed && typeof api.topWindowInArea === 'function' ? api.topWindowInArea(area) : null),
     focusName: (id) => !closed && api.focusName?.(id),
     activate(id) {
       assertScreenUnlocked(platform.powerMonitor, api.screenLocked)
@@ -300,11 +409,13 @@ export function openMac(platform, _display, api = macApi(platform)) {
       const n = api.counter()
       const typing = n !== keysCounter && !esc
       keysCounter = n
+      const wheelSeq = typeof api.wheelCounter === 'function' ? api.wheelCounter() : undefined
       return {
         ...pos,
         esc,
         typing,
         buttons: Number(Boolean(api.held(0))) | (Number(Boolean(api.held(1))) << 2),
+        ...(wheelSeq !== undefined ? { wheelSeq } : {}),
       }
     },
     move(pos, dragging) {
