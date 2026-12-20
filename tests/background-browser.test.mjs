@@ -47,10 +47,14 @@ test('parseBackgroundSearchRequest parses Chinese and English commands and rejec
   const enIn = parseBackgroundSearchRequest('search docs.example.com in background for memory partition')
   assert.equal(enIn.domain, 'docs.example.com')
   assert.equal(enIn.query, 'memory partition')
+  assert.equal(parseBackgroundSearchRequest('Please search docs.example.com for release notes in the background').query, 'release notes')
+  assert.equal(parseBackgroundSearchRequest('请帮我在后台搜索 docs.example.com 版本说明').query, '版本说明')
 
   // Non-background commands return null so normal desktop/local commands stay untouched.
   assert.equal(parseBackgroundSearchRequest('open https://example.com'), null)
   assert.equal(parseBackgroundSearchRequest('把配色换成日落'), null)
+  assert.equal(parseBackgroundSearchRequest('查看后台日志'), null)
+  assert.equal(parseBackgroundSearchRequest('查看后台运行的应用'), null)
 
   // Unclear target, non-HTTPS, credentials, or external protocol fail closed.
   assert.ok(parseBackgroundSearchRequest('后台搜索 只给查询词没有域名').error)
@@ -121,8 +125,7 @@ test('verifyBackgroundSnapshot distinguishes all 5 canonical states and blocks p
   )
   assert.equal(matched.status, 'matched')
   assert.equal(matched.verified, true)
-  assert.equal(matched.sources.length, 2)
-  assert.ok(matched.sources.every((s) => s.url.startsWith('https://docs.example.com/')))
+  assert.deepEqual(matched.sources, [{ title: 'Sandbox Isolation', url: 'https://docs.example.com/docs/sandbox' }])
   assert.deepEqual(req.policy.allowedHosts, ['docs.example.com'])
 
   // 2. no_results
@@ -221,6 +224,86 @@ test('verifyBackgroundSnapshot distinguishes all 5 canonical states and blocks p
     req.policy,
   )
   assert.equal(follow?.url, 'https://docs.example.com/docs/guide')
+})
+
+test('login walls, HTTP errors and empty pages take priority over keyword matches', () => {
+  const req = normalizeBackgroundSearchRequest({ url: 'https://docs.example.com/search', query: 'release notes' })
+  for (const [httpStatus, text, signals, status] of [
+    [200, 'Sign in to view release notes', {}, 'blocked'],
+    [200, 'Release notes for subscribers', { hasPasswordInput: true }, 'blocked'],
+    [503, 'Release notes are temporarily unavailable.', {}, 'blocked'],
+    [404, 'Release notes could not be found here.', {}, 'blocked'],
+    [200, 'No results found\nRelated searches: release notes for other products', {}, 'no_results'],
+    [200, 'Try searching for release notes again.', { hasNoResultsCue: true }, 'no_results'],
+    [200, '共找到 0 条结果\n其他人搜索过 release notes', {}, 'no_results'],
+  ]) {
+    const result = verifyBackgroundSnapshot({ url: req.entryUrl, text, signals }, req, { httpStatus })
+    assert.equal(result.status, status, text)
+    assert.deepEqual(result.sources, [])
+  }
+  const found = verifyBackgroundSnapshot({ url: req.entryUrl, text: '共找到 10 条结果\n最新 release notes 已发布' }, req)
+  assert.equal(found.status, 'matched')
+  assert.equal(found.sources[0].url, req.entryUrl)
+})
+
+test('background wording never reaches the desktop planner or sends a query in dry-run', async () => {
+  const calls = []
+  const session = new Session({
+    plan: () => calls.push('plan'),
+    perform: () => calls.push('perform'),
+    backgroundSearch: () => calls.push('background'),
+    openAddress: () => calls.push('open'),
+  }, () => {})
+  const commands = [
+    'Search example.com for release notes in the background',
+    '请帮我在后台搜索 example.com 版本说明',
+    'Please do a background search on example.com for release notes',
+    '请在后台帮我查一下 example.com 版本说明',
+  ]
+  for (const enabled of [false, true]) {
+    session.config = { ...defaults, mode: 'vision', desktop: true, backgroundBrowser: enabled }
+    for (const command of commands) {
+      const pending = session.submit(command)
+      assert.equal(session.state.phase, enabled ? 'review' : 'error')
+      if (enabled) {
+        assert.equal(session.state.backgroundApproval.domain, 'example.com')
+        session.review(session.state.id, false)
+      }
+      await pending
+    }
+    await session.submit('In the background please search for release notes')
+    assert.equal(session.state.phase, 'error')
+  }
+  session.config = { ...session.config, dryRun: true }
+  await session.submit(commands[0])
+  assert.equal(session.state.dryRun, true)
+  assert.equal(session.state.executed, false)
+  assert.deepEqual(calls, [])
+})
+
+test('spoken and typed background revisions stop foreground planning and require fresh approval', async () => {
+  const plans = []
+  const session = new Session({
+    plan(task, signal) {
+      plans.push({ goal: task.goal, signal })
+      return new Promise(() => {})
+    },
+    backgroundSearch: () => assert.fail('no request before approval'),
+  }, () => {})
+  session.config = { ...defaults, mode: 'vision', reviseGoal: true, backgroundBrowser: true }
+  for (const [command, options] of [
+    ['改口：后台搜索 example.com 版本说明', {}],
+    ['Background search example.com for release notes', { voice: true, route: 'revise' }],
+  ]) {
+    const first = session.submit('Find the document')
+    const pending = session.submit(command, options)
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.backgroundApproval.domain, 'example.com')
+    assert.ok(plans.at(-1).signal.aborted)
+    session.review(session.state.id, false)
+    await Promise.all([first, pending])
+  }
+  assert.deepEqual(plans.map((p) => p.goal), ['Find the document', 'Find the document'])
 })
 
 test('Session enforces pre-approval, fail-closed gating, zero foreground fallback, and Stop cancellation', async () => {
@@ -666,7 +749,7 @@ test('real Electron dual-window focus isolation, scope/side-effect blocking, 5 s
   assert.deepEqual(report.verifiedStates, ['matched', 'no_results', 'unrelated', 'blocked', 'timeout'])
 })
 
-test('Open Skydive desktop UI exposes default-off experimental toggle, pre-approval card, and verified source card', { timeout: 120000 }, async () => {
+test('Open Skydive desktop UI exposes default-off experimental toggle, pre-approval card, and verified source card', { timeout: 120000 }, async (t) => {
   const hits = []
   let port = 0
   const server = http.createServer((req, res) => {
@@ -696,11 +779,13 @@ test('Open Skydive desktop UI exposes default-off experimental toggle, pre-appro
     res.end('Not found')
   })
   server.listen(0, '127.0.0.1')
+  t.after(() => new Promise((resolve) => server.close(resolve)))
   await once(server, 'listening')
   port = server.address().port
   const origin = `http://127.0.0.1:${port}`
 
   const userData = await mkdtemp(join(tmpdir(), 'open-skydive-bg-ui-'))
+  t.after(() => rm(userData, { recursive: true, force: true }))
   const flags = [
     '--user-data-dir=' + userData,
     '--disable-gpu',
@@ -762,7 +847,5 @@ test('Open Skydive desktop UI exposes default-off experimental toggle, pre-appro
     assert.deepEqual(errors, [])
   } finally {
     await app.close()
-    await rm(userData, { recursive: true, force: true })
-    await new Promise((r) => server.close(r))
   }
 })

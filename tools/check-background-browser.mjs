@@ -17,8 +17,6 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
 export async function runElectronBackgroundBrowserCheck({ timeoutMs = 90000 } = {}) {
   const userData = await mkdtemp(join(tmpdir(), 'open-skydive-bg-check-'))
-  const electronPath =
-    process.env.SKYDIVE_TEST_EXECUTABLE || createRequire(import.meta.url)('electron')
   const runner = join(root, 'tools', 'background-browser-electron-runner.mjs')
   const flags = [
     '--user-data-dir=' + userData,
@@ -29,6 +27,7 @@ export async function runElectronBackgroundBrowserCheck({ timeoutMs = 90000 } = 
   if (process.env.SKYDIVE_TEST_NO_SANDBOX === '1') flags.push('--no-sandbox')
 
   try {
+    const electronPath = process.env.SKYDIVE_TEST_EXECUTABLE || createRequire(import.meta.url)('electron')
     const { stdout, stderr } = await execFileAsync(electronPath, [...flags, runner], {
       cwd: root,
       timeout: timeoutMs,

@@ -958,9 +958,14 @@ export class Session {
     const prev = this.task
     const correction =
       !live && this.config.reviseGoal ? (goalCorrection(text) ?? (route === 'revise' ? text : undefined)) : undefined
+    // A background lookup replaces a running foreground task, even on a spoken revision.
+    const bgGoal = correction ?? text
+    const bgRequest = !live && parseBackgroundSearchRequest(bgGoal, {
+      allowLoopbackHttp: Boolean(this.config.backgroundBrowserAllowLoopback),
+    })
     let goal = text
     let revisions
-    if (correction !== undefined) {
+    if (correction !== undefined && !bgRequest) {
       if (!correction || !prev || prev.local) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
       goal = prev.goal
       revisions = [...(prev.revisions ?? []), correction]
@@ -971,16 +976,9 @@ export class Session {
     if (prev && !revisions) this.remember(prev, '已被新指令打断')
     const previous = this.scroll
     this.scroll = null
-    // Experimental background browser requests are fail-closed: never fall back
-    // to foreground capture, pointer/keyboard input or external browser launches.
-    const bgRequest =
-      !live && !revisions && !flow?.started
-        ? parseBackgroundSearchRequest(goal, {
-            allowLoopbackHttp: Boolean(this.config.backgroundBrowserAllowLoopback),
-          })
-        : null
     if (bgRequest) {
-      return this.#startBackgroundSearch(bgRequest, goal, { voice })
+      flow?.cancel()
+      return this.#startBackgroundSearch(bgRequest, bgGoal, { voice })
     }
     // Direct URL commands are accepted only here, from a complete user request.
     // Model actions and MCP actions cannot dispatch browser launches.
@@ -1202,6 +1200,11 @@ export class Session {
     if (task.backgroundBrowser) {
       const bg = task.backgroundBrowser
       task.activity.route = 'background-browser'
+      if (cfg.dryRun) {
+        this.update('done', '预演：后台只读检索 · ' + bg.domain, { dryRun: true, executed: false })
+        this.controller = this.task = null
+        return
+      }
       const backgroundApproval = {
         domain: bg.domain,
         entryUrl: bg.entryUrl,
@@ -1214,7 +1217,7 @@ export class Session {
       await this.ask(
         {
           name: 'backgroundSearch',
-          review: `将在独立无登录临时浏览器中只读检索 ${bg.domain}（查询词：${bg.query}），仅限当前批准域名，禁止提交、下载、弹窗和登录，不干扰前台输入。`,
+          review: '将在独立无登录临时浏览器中只读检索。',
         },
         parent,
         {

@@ -39,10 +39,10 @@ const CAPTCHA_PATTERN =
   /\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|verify you are human|are you human|human verification|security check|bot verification|access denied.*bot|cf-challenge)\b|(?:人机验证|安全验证|行为验证|请输入验证码|完成验证码|滑动验证|点击验证|防机器人验证)/i
 
 const LOGIN_WALL_PATTERN =
-  /\b(?:sign in to continue|log in to continue|login required|sign in required|please log in|please sign in|authentication required|members only|create an account to view|enter your password)\b|(?:请先登录|登录后查看|登录后继续|需要登录|账号密码登录|请登录账号|身份验证|仅限登录用户)/i
+  /\b(?:(?:sign|log) in to (?:continue|view|read|access)|login required|sign in required|please log in|please sign in|authentication required|members only|create an account to view|enter your password)\b|(?:请先登录|登录后查看|登录后继续|需要登录|账号密码登录|请登录账号|身份验证|仅限登录用户)/i
 
 const NO_RESULTS_PATTERN =
-  /\b(?:no results(?: found)?|0 results|zero results|nothing found|no matching (?:results|items|pages|documents|articles)|did not match any|no entries found|couldn'?t find any(?:thing| results))\b|(?:没有找到(?:相关|匹配)?(?:结果|内容)?|未找到(?:相关|匹配)?(?:结果|内容)?|无匹配结果|暂无(?:相关)?(?:搜索)?结果|0\s*条(?:匹配)?结果|找不到与.+相关)/i
+  /\b(?:no results(?: found)?|0 results|zero results|nothing found|no matching (?:results|items|pages|documents|articles)|did not match any|no entries found|couldn'?t find any(?:thing| results))\b|(?:没有找到(?:相关|匹配)?(?:结果|内容)?|未找到(?:相关|匹配)?(?:结果|内容)?|无匹配结果|暂无(?:相关)?(?:搜索)?结果|(?<!\d)0\s*条(?:匹配)?结果|找不到与.+相关)/i
 
 const QUERY_ECHO_ONLY_PATTERN =
   /^(?:search(?:ing)?(?:\s+results)?\s+for|results?\s+for|showing\s+results\s+for|query|搜索(?:结果)?|检索(?:结果)?|查询(?:结果)?)\s*[:：\-–—]?\s*/i
@@ -367,44 +367,26 @@ export function parseBackgroundSearchRequest(text, options = {}) {
   const raw = text.trim().replace(/[。.!！]$/, '').trim()
   if (!raw) return null
 
-  let target = ''
-  let query = ''
-
-  // Chinese: 在 <target> 后台搜索/检索/查询/查 <query>
-  const zhInSite =
-    /^(?:请(?:帮我)?\s*)?在\s*(\S+)\s*(?:用)?后台(?:浏览器)?\s*(?:搜索|检索|查询|查找|查一下|查)\s*(.*)$/i.exec(raw)
-  // Chinese: 后台搜索/检索/查询/浏览器搜索 <target> <query>
-  const zhDirect =
-    !zhInSite &&
-    /^(?:请(?:帮我)?\s*)?(?:用)?后台(?:浏览器)?\s*(?:搜索|检索|查询|查找|查一下|查)\s*(.*)$/i.exec(raw)
-  // English: search <target> in (the) background (for) <query>
-  const enInBg =
-    !zhInSite &&
-    !zhDirect &&
-    /^(?:please\s+)?(?:search|look\s*up|check)\s+(\S+)\s+in\s+(?:the\s+)?background(?:\s+(?:for\s+)?(.*))?$/i.exec(raw)
-  // English: background search / bg search <target> (for) <query>
-  const enDirect =
-    !zhInSite &&
-    !zhDirect &&
-    !enInBg &&
-    /^(?:please\s+)?(?:background(?:\s+browser)?|bg)\s+(?:search|lookup|look\s+up|find|query)\s*(.*)$/i.exec(raw)
-
-  if (!zhInSite && !zhDirect && !enInBg && !enDirect) return null
-
-  if (zhInSite) {
-    target = zhInSite[1].trim()
-    query = zhInSite[2].trim()
-  } else if (enInBg) {
-    target = enInBg[1].trim()
-    query = (enInBg[2] || '').trim()
-  } else {
-    const rest = (zhDirect ? zhDirect[1] : enDirect[1]).trim()
-    const parts = splitTargetAndQuery(rest)
-    target = parts.target
-    query = parts.query
+  const command = raw.replace(/^(?:请\s*(?:帮我\s*)?|帮我\s*|(?:can|could|would) you\s+(?:please\s+)?|please\s+)/i, '')
+  const zh = /^(?:在\s*(\S*?)\s*)?(?:用)?后台(?:浏览器)?\s*(?:帮我\s*)?(?:搜索|检索|查询|查找|查一下|查(?!看))\s*(.*)$/.exec(command)
+  const direct = /^(?:(?:do|run|perform)\s+(?:a\s+)?)?(?:background(?:\s+browser)?|bg)\s+(?:search|look\s*up|find|query)\b(?:\s+on\b)?\s*(.*)$/i.exec(command)
+  const trailing = /^(?:search|look\s*up|check|find)\s+(.+?)\s+in\s+(?:the\s+)?background(?:\s+(?:for\s+)?(.*))?$/i.exec(command)
+  if (zh?.[1]) return normalizeBackgroundSearchRequest({ url: zh[1], query: zh[2] }, options)
+  if (zh || direct || trailing) {
+    const { target, query } = splitTargetAndQuery(zh?.[2] ?? direct?.[1] ?? trailing[1])
+    if (query && trailing?.[2]) return { error: '后台检索请求无效，请提供目标域名和查询词。' }
+    return normalizeBackgroundSearchRequest({ url: target, query: query || trailing?.[2] }, options)
   }
-
-  return normalizeBackgroundSearchRequest({ url: target, query }, options)
+  // An explicit background lookup with unclear scope must never enter desktop planning.
+  const unclearZh = /^(?:在|用|后台|搜索|检索|查询|查找|查一下)/.test(command) &&
+    /后台/.test(command) && /搜索|检索|查询|查找|查一下/.test(command)
+  const unclearEn =
+    /^(?:search|look\s*up|check|find|query|in|do|run|perform)\b/i.test(command) &&
+    /\b(?:in (?:the )?background|background (?:browser )?(?:search|lookup))\b/i.test(command) &&
+    /\b(?:search|look\s*up|check|find|query)\b/i.test(command)
+  if (unclearZh || unclearEn)
+    return { error: '后台检索请求无效，请提供目标域名和查询词。' }
+  return null
 }
 
 export function tokenizeQuery(query) {
@@ -455,7 +437,6 @@ function splitSubstantiveBlocks(text, normalizedQuery) {
   for (const line of rawLines) {
     if (line.length < 4) continue
     if (isEchoOnlyLine(line, normalizedQuery)) continue
-    if (NO_RESULTS_PATTERN.test(line)) continue
     blocks.push(line)
   }
   return blocks
@@ -500,7 +481,7 @@ export function selectFollowUpLink(snapshot, request, policy) {
   return best
 }
 
-function formatBlockSummary(blockCode, detail) {
+function formatBlockSummary(blockCode) {
   switch (blockCode) {
     case 'captcha':
       return '检测到验证码或人机验证，已立即停止后台检索（未绕过或点击验证码）。'
@@ -526,7 +507,7 @@ function formatBlockSummary(blockCode, detail) {
     case 'cert_error':
       return '目标站点证书校验失败，已安全停止后台检索。'
     default:
-      return detail ? `后台检索被安全策略拦截：${detail}` : '后台检索因安全策略或站点限制已停止。'
+      return '后台检索因安全策略或站点限制已停止。'
   }
 }
 
@@ -554,7 +535,7 @@ export function verifyBackgroundSnapshot(snapshot, request, networkState = {}) {
       status: 'timeout',
       verified: false,
       blockCode: null,
-      summary: `后台检索超时（${domain || entryUrl}），已停止并清理临时会话。`,
+      summary: '后台检索超时，已停止。',
       sources: [],
     }
   }
@@ -566,39 +547,20 @@ export function verifyBackgroundSnapshot(snapshot, request, networkState = {}) {
       status: 'blocked',
       verified: false,
       blockCode: code,
-      summary: formatBlockSummary(code, networkState.hardBlock.detail),
+      summary: formatBlockSummary(code),
       sources: [],
     }
   }
 
   const httpStatus = Number(networkState.httpStatus || 0)
-  if (httpStatus === 401 || httpStatus === 407) {
+  if (httpStatus && (httpStatus < 200 || httpStatus >= 300 || httpStatus === 204 || httpStatus === 205)) {
+    const blockCode = { 401: 'http_auth', 407: 'http_auth', 403: 'http_forbidden', 429: 'http_rate_limited' }[httpStatus] || 'http_error'
     return {
       ...base,
       status: 'blocked',
       verified: false,
-      blockCode: 'http_auth',
-      summary: formatBlockSummary('http_auth'),
-      sources: [],
-    }
-  }
-  if (httpStatus === 403) {
-    return {
-      ...base,
-      status: 'blocked',
-      verified: false,
-      blockCode: 'http_forbidden',
-      summary: formatBlockSummary('http_forbidden'),
-      sources: [],
-    }
-  }
-  if (httpStatus === 429) {
-    return {
-      ...base,
-      status: 'blocked',
-      verified: false,
-      blockCode: 'http_rate_limited',
-      summary: formatBlockSummary('http_rate_limited'),
+      blockCode,
+      summary: blockCode === 'http_error' ? 'HTTP ' + httpStatus : formatBlockSummary(blockCode),
       sources: [],
     }
   }
@@ -640,6 +602,28 @@ export function verifyBackgroundSnapshot(snapshot, request, networkState = {}) {
     }
   }
 
+  if (snapshot.signals?.hasPasswordInput || snapshot.signals?.hasLoginForm || LOGIN_WALL_PATTERN.test(fullText)) {
+    return {
+      ...base,
+      status: 'blocked',
+      verified: false,
+      blockCode: 'login_required',
+      summary: formatBlockSummary('login_required'),
+      sources: [],
+    }
+  }
+
+  if (snapshot.signals?.hasNoResultsCue || NO_RESULTS_PATTERN.test(fullText)) {
+    return {
+      ...base,
+      status: 'no_results',
+      verified: true,
+      blockCode: null,
+      summary: '未找到匹配的搜索结果。',
+      sources: [],
+    }
+  }
+
   const normalizedQuery = normalizeSpace(query).toLowerCase()
   const tokens = tokenizeQuery(query)
   const blocks = splitSubstantiveBlocks(snapshot.text, normalizedQuery)
@@ -666,56 +650,9 @@ export function verifyBackgroundSnapshot(snapshot, request, networkState = {}) {
   const isMatched =
     scoredBlocks.length > 0 && matchedTokenSet.size >= requiredDistinct && hasStrongBlock
 
-  const hasLoginWall = Boolean(snapshot.signals?.hasPasswordInput || snapshot.signals?.hasLoginForm || LOGIN_WALL_PATTERN.test(fullText))
-  if (hasLoginWall && !isMatched) {
-    return {
-      ...base,
-      status: 'blocked',
-      verified: false,
-      blockCode: 'login_required',
-      summary: formatBlockSummary('login_required'),
-      sources: [],
-    }
-  }
-
-  const hasNoResults = Boolean(snapshot.signals?.hasNoResultsCue || NO_RESULTS_PATTERN.test(fullText))
-  if (hasNoResults && !isMatched) {
-    return {
-      ...base,
-      status: 'no_results',
-      verified: true,
-      blockCode: null,
-      summary: `在 ${domain || finalCheck.host} 未找到与“${query}”匹配的结果。`,
-      sources: [],
-    }
-  }
-
   if (isMatched) {
-    const seenUrls = new Set()
-    const sources = []
-    const addSource = (title, rawUrl) => {
-      const check = isBackgroundUrlAllowed(rawUrl, policy)
-      if (!check.allowed || seenUrls.has(check.url)) return
-      seenUrls.add(check.url)
-      sources.push({
-        title: normalizeSpace(title || check.host).slice(0, 120),
-        url: check.url,
-      })
-    }
-    addSource(snapshot.title || domain, finalCheck.url)
-    if (Array.isArray(snapshot.links)) {
-      const rankedLinks = snapshot.links
-        .map((link) => ({
-          link,
-          score: scoreTextAgainstTokens(`${link.text || ''} ${link.snippet || ''}`, tokens, normalizedQuery),
-        }))
-        .filter((item) => item.score.hits > 0)
-        .sort((a, b) => Number(b.score.exact) - Number(a.score.exact) || b.score.hits - a.score.hits)
-      for (const item of rankedLinks) {
-        if (sources.length >= 4) break
-        addSource(item.link.text, item.link.href)
-      }
-    }
+    // Candidates are navigation hints. Only the page we read can substantiate this excerpt.
+    const sources = [{ title: normalizeSpace(snapshot.title || domain).slice(0, 120), url: finalCheck.url }]
     const excerptParts = []
     for (const item of scoredBlocks.slice(0, 2)) {
       if (excerptParts.join(' ').length > 220) break
@@ -741,7 +678,7 @@ export function verifyBackgroundSnapshot(snapshot, request, networkState = {}) {
     status: 'unrelated',
     verified: true,
     blockCode: null,
-    summary: `已核验 ${domain || finalCheck.host} 页面，但正文内容与“${query}”无关，未命中。`,
+    summary: '页面正文与查询无关。',
     sources: [],
   }
 }

@@ -443,13 +443,13 @@ function render(state) {
             done: state.report?.requests.length ? 'Model reply  ·  ' : '',
             thinking: 'Observing  ·  ',
             review: 'Review  ·  ',
-            running: state.kind === 'background-browser' ? 'Background  ·  ' : 'Acting  ·  ',
+            running: state.kind === 'background-browser' ? '' : 'Acting  ·  ',
           }
         : {
             done: state.report?.requests.length ? '模型回复  ·  ' : '',
             thinking: '正在观察  ·  ',
             review: '请确认  ·  ',
-            running: state.kind === 'background-browser' ? '后台检索  ·  ' : '执行中  ·  ',
+            running: state.kind === 'background-browser' ? '' : '执行中  ·  ',
           })[phase] || ''
     $('status').textContent = prefix + t(state.text)
     $('status').title = state.text
@@ -916,11 +916,11 @@ function notice() {
         : '仅在选区内定位指针。键盘输入仍由焦点窗口接收。',
     )
   if (!$('backgroundBrowserBox').hidden && $('backgroundBrowser').checked)
-    parts.push(
-      en
-        ? 'Experimental background browser is enabled: each read-only lookup still asks for domain and query approval, uses a signed-out temporary browser, and never falls back to foreground input.'
-        : '实验性后台浏览器检索已开启：每次建连前仍需你确认目标域名与查询词，仅在独立无登录临时浏览器中只读检索，失败时绝不回退到前台操作。',
-    )
+    parts.push(pick(
+      'Approve each background search before it connects. Try “Background search example.com for release notes”.',
+      '每次后台检索都会先询问你。示例：“后台搜索 example.com 版本说明”。',
+      'Aprueba cada búsqueda en segundo plano antes de conectarte. Prueba “Background search example.com for notas de versión”.',
+    ))
   $('notice').textContent = missingDisplay
     ? pick('Select a display to continue.', '请重新选择要共享的屏幕。', 'Selecciona una pantalla para continuar.')
     : parts.join(' ')

@@ -84,9 +84,9 @@ const EXTRACT_SNAPSHOT_SCRIPT = `(() => {
     ),
   )
 
-  const hasNoResultsCue = Boolean(
-    document.querySelector('[data-no-results], .no-results, .empty-results, #no-results'),
-  )
+  const hasNoResultsCue = [...document.querySelectorAll(
+    '[data-no-results], .no-results, .empty-results, #no-results',
+  )].some(isVisible)
 
   let getSearchForm = null
   for (const form of document.querySelectorAll('form')) {
@@ -94,7 +94,7 @@ const EXTRACT_SNAPSHOT_SCRIPT = `(() => {
     const method = String(form.getAttribute('method') || 'get').trim().toLowerCase()
     if (method !== 'get') continue
     const input = form.querySelector(
-      'input[type="search"], input[name="q"], input[name="query"], input[name="s"], input[name="search"], input[name="keyword"], input[type="text"]',
+      'input[type="search"], input[name="q"], input[name="query"], input[name="s"], input[name="search"], input[name="keyword"]',
     )
     if (!input || !isVisible(input)) continue
     const name = String(input.getAttribute('name') || '').trim()
@@ -643,7 +643,7 @@ export function createBackgroundBrowser(electron, options = {}) {
 
       if (firstLoad.timedOut) return buildResult(null, { timedOut: true })
       if (firstLoad.blocked || hardBlock) return buildResult(null)
-      if (firstLoad.failed && !httpStatus) {
+      if (firstLoad.failed) {
         return buildResult(null, {
           hardBlock: { code: 'load_failed', detail: firstLoad.errorDescription || '' },
         })
@@ -675,6 +675,7 @@ export function createBackgroundBrowser(electron, options = {}) {
             if (isStale()) throw abortError(signal.reason)
             if (searchLoad.timedOut) return buildResult(null, { timedOut: true })
             if (searchLoad.blocked || hardBlock) return buildResult(null)
+            if (searchLoad.failed) return buildResult(null, { hardBlock: { code: 'load_failed' } })
             await emitStage('verifying', { url: wc.getURL?.() || searchUrl })
             const searchExtract = await extractSnapshot()
             if (searchExtract.timedOut) return buildResult(null, { timedOut: true })
