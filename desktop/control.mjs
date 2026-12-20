@@ -1,4 +1,4 @@
-import { delay, isAxClick, ocrTarget, toPoint, tween, visibleOnly } from '../src/actions.mjs'
+import { delay, describe, isAxClick, ocrTarget, toPoint, tween, visibleOnly } from '../src/actions.mjs'
 import { untilAbort } from '../src/planning-turn.mjs'
 import { verifyOcrClick } from './ocr.mjs'
 import { clearPanelPosition, panelCornerPosition, panelPointsFor, rectsOverlap, validRect, viewport } from '../src/viewport.mjs'
@@ -60,9 +60,12 @@ export function normalizeCapabilities(raw) {
   const windowActivation = Boolean(focusTracking && raw.windowActivation !== false)
   let mode = raw.mode ?? 'full'
   if (!emergencyStop && mode !== 'unavailable') mode = 'guide-only'
-  const pointerInject = mode === 'guide-only' || mode === 'unavailable' ? false : raw.pointerInject !== false
+  const pointerInject =
+    mode === 'guide-only' || mode === 'unavailable' || mode === 'dry-run' ? false : raw.pointerInject !== false
   const keyboardInject =
-    mode === 'guide-only' || mode === 'unavailable' || !focusTracking ? false : raw.keyboardInject !== false
+    mode === 'guide-only' || mode === 'unavailable' || mode === 'dry-run' || !focusTracking
+      ? false
+      : raw.keyboardInject !== false
   if (mode === 'full' && (!keyboardInject || !focusTracking)) mode = pointerInject ? 'pointer-only' : 'guide-only'
   return Object.freeze({
     ...DEFAULT_DRIVER_CAPABILITIES,
@@ -72,18 +75,95 @@ export function normalizeCapabilities(raw) {
     pointerButtons,
     keyState,
     emergencyStop,
-    takeoverDetection: Boolean(pointerSample && keyState && raw.takeoverDetection !== false),
-    pointerBorrowReturn,
+    takeoverDetection:
+      mode === 'dry-run' ? false : Boolean(pointerSample && keyState && raw.takeoverDetection !== false),
+    pointerBorrowReturn: mode === 'dry-run' ? false : pointerBorrowReturn,
     focusTracking,
-    windowActivation,
+    windowActivation: mode === 'dry-run' ? false : windowActivation,
     pointerInject,
     keyboardInject,
     warnings: Object.freeze(Array.isArray(raw.warnings) ? [...raw.warnings] : []),
   })
 }
 
+export function createDryRunDriver(platform, display) {
+  let closed = false
+  const refuse = () => {
+    throw Error('预演模式下禁止真实系统输入')
+  }
+  const center = display?.bounds
+    ? {
+        x: Math.round(display.bounds.x + display.bounds.width / 2),
+        y: Math.round(display.bounds.y + display.bounds.height / 2),
+      }
+    : { x: 0, y: 0 }
+  const canSample = typeof platform?.screen?.getCursorScreenPoint === 'function'
+  return {
+    display,
+    capabilities: {
+      backend: 'dry-run',
+      mode: 'dry-run',
+      captureSource: 'none',
+      pointerSample: canSample,
+      pointerButtons: false,
+      keyState: false,
+      emergencyStop: true,
+      takeoverDetection: false,
+      pointerBorrowReturn: false,
+      focusTracking: false,
+      windowActivation: false,
+      pointerInject: false,
+      keyboardInject: false,
+      warnings: [],
+    },
+    sample() {
+      if (closed) throw Error('预演会话已关闭')
+      const pos = canSample ? platform.screen.getCursorScreenPoint() : center
+      return {
+        x: Number.isFinite(pos?.x) ? pos.x : center.x,
+        y: Number.isFinite(pos?.y) ? pos.y : center.y,
+        esc: false,
+        typing: false,
+        buttons: 0,
+      }
+    },
+    foreground: () => null,
+    windowBounds: () => null,
+    focusName: () => '',
+    activate: refuse,
+    move: refuse,
+    button: refuse,
+    wheel: refuse,
+    key: refuse,
+    type: refuse,
+    close() {
+      closed = true
+    },
+  }
+}
+
 export function applyControlCapabilitiesToSettings(settings, capabilities) {
-  if (!settings || capabilities?.mode !== 'guide-only') return settings
+  if (!settings) return settings
+  if (capabilities?.mode === 'dry-run') {
+    return {
+      ...settings,
+      dryRun: true,
+      askPolicy: 'always',
+      fastDecision: false,
+      taskReview: false,
+      verifyGoal: false,
+      reviseGoal: false,
+      prelocate: false,
+      countdown: false,
+      moveTakeover: false,
+      fastClicks: false,
+      autoOrdinary: false,
+      turbo: false,
+      turboAutoSend: false,
+      continuous: false,
+    }
+  }
+  if (capabilities?.mode !== 'guide-only') return settings
   return {
     ...settings,
     guide: true,
@@ -107,6 +187,7 @@ export class Control {
     this.panel = panel
     this.events = callbacks
     this.os = os
+    this.dryRun = Boolean(callbacks?.dryRun)
     this.screen = platform.screen
     this.powerMonitor = platform.powerMonitor
     const resolved = resolveDisplay(platform.screen, callbacks.displayId ?? callbacks.region?.displayId ?? null)
@@ -125,10 +206,21 @@ export class Control {
     this.lastBorrowMetrics = null
     this.reviewTargets = new WeakMap()
     this.abortController = new AbortController()
-    const open = adapter ?? { darwin: openMac, linux: openX11, win32: openWindows }[os]
+    const open = adapter ?? (this.dryRun ? createDryRunDriver : { darwin: openMac, linux: openX11, win32: openWindows }[os])
     if (!open) throw Error('此系统暂不支持控制桌面')
     this.driver = open(platform, this.display)
-    this.capabilities = normalizeCapabilities(this.driver.capabilities)
+    this.capabilities = normalizeCapabilities(
+      this.dryRun && !this.driver.capabilities
+        ? {
+            mode: 'dry-run',
+            pointerInject: false,
+            keyboardInject: false,
+            windowActivation: false,
+            pointerBorrowReturn: false,
+            takeoverDetection: false,
+          }
+        : this.driver.capabilities,
+    )
     if (this.driver.display?.bounds) {
       this.display = this.driver.display
       this.area = viewport(this.display.bounds, callbacks.region)
@@ -236,6 +328,133 @@ export class Control {
     }
   }
 
+  // Strictly verify that the target display is unlocked/valid and the active
+  // target window overlaps the shared area, returning a safe normalized point
+  // inside that overlap outside the floating panel bounds.
+  verifyTargetInArea() {
+    this.assertUnlocked()
+    this.driver.assertActive?.()
+    if (!this.isDisplayValid()) throw Error('显示器已变化，请重新打开电脑控制')
+    if (!this.capabilities.focusTracking || !this.capabilities.pointerSample || !this.driver.trialWindowAt)
+      throw Error('当前会话无法核对目标窗口，请继续预演模式')
+    const focused = this.panel.isFocused()
+    let id = focused ? this.target : this.driver.foreground()
+    let bounds = this.targetWindowBounds(id)
+    if (!bounds && focused) {
+      const top = this.driver.topWindowInArea?.(this.area)
+      if (top?.ownerPid && validRect(top.bounds)) {
+        this.target = id = top.ownerPid
+        bounds = { ...top.bounds }
+      }
+    }
+    if (!id || !bounds) throw Error('请先点击共享区域内一个可滚动的普通窗口，然后再实际执行')
+    if (!rectsOverlap(bounds, this.area)) {
+      if (this.lostTarget !== id) {
+        this.lostTarget = id
+        this.events.displayLost?.(TARGET_OUTSIDE_AREA_MESSAGE)
+      }
+      throw Error(TARGET_OUTSIDE_AREA_MESSAGE)
+    }
+    this.inAreaTarget = id
+    this.lostTarget = null
+    const left = Math.max(this.area.x, bounds.x)
+    const top = Math.max(this.area.y, bounds.y)
+    const right = Math.min(this.area.x + this.area.width, bounds.x + bounds.width)
+    const bottom = Math.min(this.area.y + this.area.height, bounds.y + bounds.height)
+    const overlap = { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
+    const panel = this.panel?.getBounds?.() ?? null
+    const candidates = [
+      { x: Math.round(overlap.x + overlap.width * 0.5), y: Math.round(overlap.y + overlap.height * 0.5) },
+      { x: Math.round(overlap.x + overlap.width * 0.5), y: Math.round(overlap.y + overlap.height * 0.72) },
+      { x: Math.round(overlap.x + overlap.width * 0.3), y: Math.round(overlap.y + overlap.height * 0.5) },
+      { x: Math.round(overlap.x + overlap.width * 0.75), y: Math.round(overlap.y + overlap.height * 0.5) },
+      { x: Math.round(overlap.x + overlap.width * 0.5), y: Math.round(overlap.y + overlap.height * 0.25) },
+      { x: Math.round(overlap.x + overlap.width * 0.25), y: Math.round(overlap.y + overlap.height * 0.75) },
+      { x: Math.round(overlap.x + overlap.width * 0.75), y: Math.round(overlap.y + overlap.height * 0.75) },
+      { x: Math.round(overlap.x + overlap.width * 0.25), y: Math.round(overlap.y + overlap.height * 0.25) },
+    ]
+    if (panel) {
+      candidates.push(
+        { x: Math.round(overlap.x + overlap.width * 0.5), y: Math.min(bottom - 12, panel.y + panel.height + 24) },
+        { x: Math.max(left + 12, panel.x - 24), y: Math.round(overlap.y + overlap.height * 0.5) },
+      )
+    }
+    // Hit-test the actual rounded destination of the normalized action.
+    let covered = true
+    for (const pt of candidates) {
+      if (!contains(overlap, pt)) continue
+      const point = {
+        x: Math.round(((pt.x - this.area.x) / Math.max(1, this.area.width - 1)) * 1000),
+        y: Math.round(((pt.y - this.area.y) / Math.max(1, this.area.height - 1)) * 1000),
+      }
+      const screenPoint = toPoint(point, this.area)
+      if (!contains(overlap, screenPoint) || contains(panel, screenPoint)) continue
+      covered = false
+      const windowId = this.driver.trialWindowAt(screenPoint, id)
+      if (windowId == null) continue
+      const targetName = String(this.driver.focusName?.(id) || '').trim()
+      return { ok: true, targetId: id, windowId, targetName, bounds, overlap, point, screenPoint }
+    }
+    if (covered) throw Error('目标窗口被控制条遮挡，请移动窗口或重新框选区域')
+    throw Error('目标窗口被其他窗口遮挡，请先将目标窗口置于最前或重新框选区域')
+  }
+
+  assertTrialTarget(target, position = target.screenPoint) {
+    this.assertDisplay({ id: target.targetId, bounds: target.bounds })
+    if (!contains(target.overlap, position) || contains(this.panel.getBounds(), position) ||
+        this.driver.trialWindowAt(position, target.targetId) !== target.windowId)
+      throw Error('目标已变化，请重新下令')
+  }
+
+  previewDryRunAction(a, signal) {
+    signal?.throwIfAborted()
+    const summary = '预演：' + describe(a)
+    const cx = a.x != null ? Math.max(0, Math.min(1000, Math.round(a.x))) : 500
+    const cy = a.y != null ? Math.max(0, Math.min(1000, Math.round(a.y))) : 500
+    const emit = (payload) => {
+      signal?.throwIfAborted()
+      this.events.overlay?.(payload)
+    }
+    if (CLICK_ACTIONS.has(a.name)) {
+      emit({ name: 'pointer', state: 'aim', x: cx, y: cy, preview: true })
+      emit({ name: 'mark', x: cx, y: cy, shape: 'circle', width: 56, height: 56, color: 'blue', label: summary, preview: true })
+      emit({
+        name: 'pointer',
+        state: 'click',
+        x: cx,
+        y: cy,
+        button: a.name === 'rightClick' ? 'right' : 'left',
+        count: a.name === 'doubleClick' ? 2 : 1,
+        preview: true,
+      })
+    } else if (a.name === 'move') {
+      emit({ name: 'pointer', state: 'aim', x: cx, y: cy, preview: true })
+      emit({ name: 'mark', x: cx, y: cy, shape: 'circle', width: 38, height: 38, color: 'blue', label: summary, preview: true })
+    } else if (a.name === 'drag') {
+      const ex = Math.max(0, Math.min(1000, Math.round(a.x2 ?? cx)))
+      const ey = Math.max(0, Math.min(1000, Math.round(a.y2 ?? cy)))
+      emit({ name: 'pointer', state: 'aim', x: cx, y: cy, preview: true })
+      emit({ name: 'arrow', x: cx, y: cy, x2: ex, y2: ey, color: 'blue', label: summary, preview: true })
+      emit({ name: 'pointer', state: 'aim', x: ex, y: ey, preview: true })
+    } else if (a.name === 'scroll') {
+      const dy = Number(a.dy ?? 0)
+      const dx = Number(a.dx ?? 0)
+      const span = 90
+      const startX = dx ? Math.max(80, Math.min(920, cx - Math.sign(dx) * span)) : cx
+      const endX = dx ? Math.max(80, Math.min(920, cx + Math.sign(dx) * span)) : cx
+      const startY = dy ? Math.max(80, Math.min(920, cy - Math.sign(dy) * span)) : cy
+      const endY = dy ? Math.max(80, Math.min(920, cy + Math.sign(dy) * span)) : cy
+      emit({ name: 'pointer', state: 'aim', x: startX, y: startY, preview: true })
+      emit({ name: 'mark', x: cx, y: cy, shape: 'circle', width: 68, height: 68, color: 'blue', preview: true })
+      emit({ name: 'arrow', x: startX, y: startY, x2: endX, y2: endY, color: 'blue', label: summary, preview: true })
+      emit({ name: 'pointer', state: 'aim', x: endX, y: endY, preview: true })
+    } else {
+      emit({ name: 'pointer', state: 'aim', x: cx, y: cy, preview: true })
+      emit({ name: 'mark', x: cx, y: cy, shape: 'label', color: 'blue', label: summary, preview: true })
+    }
+    return { dryRun: true, action: a.name, summary }
+  }
+
   // Tie the approval to the window under the proposed point, without treating
   // a deliberate click into another app as a click in the foreground window.
   rememberTarget(a) {
@@ -336,7 +555,7 @@ export class Control {
   }
 
   async dodgePanelFor(a, signal, padding = 10) {
-    if (isAxClick(a) || this.panel.isDestroyed()) return
+    if (this.dryRun || isAxClick(a) || this.panel.isDestroyed()) return
     if (a.name === 'scroll' && a.x == null) this.observe()
     const points = panelPointsFor(a, this.area, this.sample)
     if (!points.length && a.name !== 'movePanel') return
@@ -355,13 +574,19 @@ export class Control {
   async perform(a, cfg, parentSignal, assertFocus, beforePress, verifyAx) {
     const signal = parentSignal ? AbortSignal.any([parentSignal, this.abortController.signal]) : this.abortController.signal
     signal.throwIfAborted()
+    const isDryRun = Boolean(this.dryRun || cfg?.dryRun)
     const keyboard = a.name === 'key' || a.name === 'type'
-    const initial = this.assertDisplay(this.reviewTargets.get(a), keyboard)
+    const initial = isDryRun
+      ? (this.assertUnlocked(), this.isDisplayValid() ? null : (() => { throw Error('显示器已变化，请重新打开电脑控制') })())
+      : this.assertDisplay(this.reviewTargets.get(a), keyboard)
     if (visibleOnly.has(a.name)) {
       if (['mark', 'arrow', 'draw', 'clear'].includes(a.name)) this.events.overlay(a)
       return
     }
-    if (cfg.guide) throw Error('仅标注模式不能控制鼠标和键盘')
+    if (cfg?.guide) throw Error('仅标注模式不能控制鼠标和键盘')
+    if (isDryRun) {
+      return this.previewDryRunAction(a, signal)
+    }
     if (this.capabilities.mode === 'guide-only') {
       throw Error('当前 Wayland 会话无法保证紧急停止或输入接管，已降级为仅标注模式，禁止鼠标和键盘控制')
     }
@@ -715,7 +940,7 @@ export class Control {
         signal.throwIfAborted()
         this.assertDisplay()
         guard(this.sample)
-        assertFocus?.()
+        assertFocus?.(this.sample)
         return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
       }
       // drag
@@ -751,8 +976,10 @@ export class Control {
     this.activePointerInput = false
     clearInterval(this.timer)
     try {
-      this.release()
-      if (borrow) this.returnBorrowedCursor(borrow)
+      if (!this.dryRun) {
+        this.release()
+        if (borrow) this.returnBorrowedCursor(borrow)
+      }
     } finally {
       this.closed = true
       this.driver.close()

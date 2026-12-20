@@ -362,8 +362,10 @@ test('an independent reviewer can distinguish the latest correction from the ori
   await review(click, signal)
 })
 
-test('executionSettings enforces macOS single-brain vision opt-in for axTree while allowing streaming and disabling prelocate', () => {
+test('executionSettings supports cross-platform axTree and isolates localAx from model sharing', () => {
   const darwin = { platform: 'darwin', env: {} }
+  const win32 = { platform: 'win32', env: {} }
+  const linux = { platform: 'linux', env: {} }
   const visionCfg = loadConfig('/missing', {
     OPENAI_API_KEY: 'key-openai',
     SKYDIVE_MODEL: 'gpt-6.1-terra',
@@ -378,35 +380,67 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree whi
   // Default off unless explicitly requested.
   const def = executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary' }, visionCfg, false, false, darwin)
   assert.equal(def.axTree, false)
+  assert.equal(def.localAx, false)
   assert.equal(def.incremental, true)
   assert.equal(def.continuous, true)
 
-  // Enabled on all 6 supported single-brain macOS desktop vision slots; coexists with incremental/continuous and disables conflicting landmarks prelocate.
-  for (const modelSlot of ['primary', 'alternate', 'deepseek', 'gemini', 'anthropic', 'chat']) {
-    const s = executionSettings(
-      {
-        desktop: true,
-        mode: 'vision',
-        modelSlot,
-        brain: 'single',
-        speed: 'fast',
-        axTree: true,
-        incremental: true,
-        continuous: true,
-        prelocate: true,
-        askPolicy: 'smart',
-      },
+  // Cross-platform support on darwin, win32, and linux for single-brain vision axTree.
+  for (const rt of [darwin, win32, linux]) {
+    for (const modelSlot of ['primary', 'alternate', 'deepseek', 'gemini', 'anthropic', 'chat']) {
+      const s = executionSettings(
+        {
+          desktop: true,
+          mode: 'vision',
+          modelSlot,
+          brain: 'single',
+          speed: 'fast',
+          axTree: true,
+          incremental: true,
+          continuous: true,
+          prelocate: true,
+          askPolicy: 'smart',
+        },
+        visionCfg,
+        false,
+        false,
+        rt,
+      )
+      assert.equal(s.axTree, true, `${rt.platform}/${modelSlot}`)
+      assert.equal(s.localAx, false, `${rt.platform}/${modelSlot}`)
+      assert.equal(s.incremental, true, modelSlot)
+      assert.equal(s.continuous, true, modelSlot)
+      assert.equal(s.prelocate, false, modelSlot)
+      assert.equal(s.speed, 'fast', modelSlot)
+      assert.equal(s.askPolicy, 'smart', modelSlot)
+    }
+  }
+
+  // localAx works in keyless local mode, dual-brain, and single-brain vision, and NEVER auto-enables axTree.
+  const keylessCfg = loadConfig('/missing', {})
+  for (const rt of [darwin, win32, linux]) {
+    const localOnly = executionSettings({ desktop: true, mode: 'local', localAx: true }, keylessCfg, false, false, rt)
+    assert.equal(localOnly.localAx, true, rt.platform)
+    assert.equal(localOnly.axTree, false, rt.platform)
+
+    const visionLocalOnly = executionSettings(
+      { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', localAx: true },
       visionCfg,
       false,
       false,
-      darwin,
+      rt,
     )
-    assert.equal(s.axTree, true, modelSlot)
-    assert.equal(s.incremental, true, modelSlot)
-    assert.equal(s.continuous, true, modelSlot)
-    assert.equal(s.prelocate, false, modelSlot)
-    assert.equal(s.speed, 'fast', modelSlot)
-    assert.equal(s.askPolicy, 'smart', modelSlot)
+    assert.equal(visionLocalOnly.localAx, true, rt.platform)
+    assert.equal(visionLocalOnly.axTree, false, rt.platform)
+
+    const dualLocal = executionSettings(
+      { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', localAx: true, axTree: true },
+      visionCfg,
+      false,
+      false,
+      rt,
+    )
+    assert.equal(dualLocal.localAx, true, rt.platform)
+    assert.equal(dualLocal.axTree, false, rt.platform)
   }
 
   // Guide mode is allowed with axTree for read-only mark.
@@ -420,13 +454,14 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree whi
   assert.equal(guideAx.axTree, true)
   assert.equal(guideAx.guide, true)
 
-  // Rejected / forced false for env override, non-macOS, canvas, local, dual, valen, and textOnly OCR.
+  // Rejected / forced false for env override, unsupported platform, canvas, local, dual, valen, and textOnly OCR.
   const textCfg = loadConfig('/missing', { BASE_URL: 'https://proxy.invalid', AUTH_TOKEN: 'tok', SKYDIVE_MODEL: 'deepseek-v4.1-flash' })
   for (const [label, opts, cfg, rt] of [
-    ['env-disabled', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'darwin', env: { SKYDIVE_AX_TREE: '0' } }],
-    ['win32', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'win32', env: {} }],
-    ['linux', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, { platform: 'linux', env: {} }],
-    ['canvas', { desktop: false, mode: 'vision', modelSlot: 'primary', axTree: true }, visionCfg, darwin],
+    ['env-disabled-darwin', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true, localAx: true }, visionCfg, { platform: 'darwin', env: { SKYDIVE_AX_TREE: '0' } }],
+    ['env-disabled-win32', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true, localAx: true }, visionCfg, { platform: 'win32', env: { SKYDIVE_AX_TREE: '0' } }],
+    ['env-disabled-linux', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true, localAx: true }, visionCfg, { platform: 'linux', env: { SKYDIVE_AX_TREE: '0' } }],
+    ['unsupported-os', { desktop: true, mode: 'vision', modelSlot: 'primary', axTree: true, localAx: true }, visionCfg, { platform: 'freebsd', env: {} }],
+    ['canvas', { desktop: false, mode: 'vision', modelSlot: 'primary', axTree: true, localAx: true }, visionCfg, darwin],
     ['local', { desktop: true, mode: 'local', axTree: true }, visionCfg, darwin],
     ['dual', { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual', axTree: true }, visionCfg, darwin],
     ['valen', { desktop: true, mode: 'vision', modelSlot: 'valen', axTree: true }, visionCfg, darwin],
@@ -434,6 +469,9 @@ test('executionSettings enforces macOS single-brain vision opt-in for axTree whi
   ]) {
     const out = executionSettings(opts, cfg, false, false, rt)
     assert.equal(out.axTree, false, label)
+    if (['env-disabled-darwin', 'env-disabled-win32', 'env-disabled-linux', 'unsupported-os', 'canvas'].includes(label)) {
+      assert.equal(out.localAx, false, label)
+    }
   }
 })
 

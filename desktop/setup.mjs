@@ -223,12 +223,19 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
     }
   }
 
+  const hasSaved = () => {
+    try {
+      return lstatSync(file, { throwIfNoEntry: false })?.isFile() === true
+    } catch {
+      return false
+    }
+  }
+
   function save(input) {
     const settings = connection(input)
     const next = draftConfig(settings, base)
     const persist = input.persist === true
     if (persist) store(settings)
-    else forgetFile()
     config = next
     source = persist ? 'saved' : 'session'
     unreadable = false
@@ -236,13 +243,16 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
 
   function clear() {
-    forgetFile()
+    const sessionOnly = source === 'session'
+    if (!sessionOnly) forgetFile()
     config = base
     source = 'default'
     unreadable = false
+    // Ending a temporary override follows the same unlock policy as startup.
+    if (sessionOnly) restore(false)
     return status()
   }
 
   // Non-enumerable so spreading or serializing the controller cannot leak secrets.
-  return Object.defineProperty({ status, save, clear, unlock }, 'config', { get: () => config })
+  return Object.defineProperty({ status, hasSaved, save, clear, unlock }, 'config', { get: () => config })
 }

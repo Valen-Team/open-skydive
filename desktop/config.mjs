@@ -165,7 +165,8 @@ export function loadConfig(file, env = process.env) {
     decisionModel: opts.DECISION_MODEL?.trim() || '',
     jevModel: opts.JEV_MODEL?.trim() || 'jev-latest',
     typesafeKey: opts.TYPESAFE_API_KEY?.trim() || opts.JEV_API_KEY?.trim() || '',
-    voicePath: opts.SKYDIVE_ASR_DIR,
+    voicePath: opts.SKYDIVE_ASR_DIR?.trim() || undefined,
+    customVoiceSource: Boolean(opts.SKYDIVE_VOICE_URL || opts.SKYDIVE_GITHUB_MIRRORS),
   }
 }
 

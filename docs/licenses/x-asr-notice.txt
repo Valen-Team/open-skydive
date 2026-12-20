@@ -1,0 +1,26 @@
+Bundled Offline Speech Model Notice (X-ASR / Sherpa-ONNX)
+=========================================================
+
+Model package:
+  sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05
+
+Upstream model source:
+  Gilgamesh-J/X-ASR
+  https://github.com/Gilgamesh-J/X-ASR
+  License: Apache License, Version 2.0
+
+Sherpa-ONNX converted release archive:
+  k2-fsa/sherpa-onnx (asr-models)
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2
+  License: Apache License, Version 2.0
+  Pinned SHA-256: 8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399
+
+Bundled runtime contents:
+  Only inference-required model artifacts (tokens.txt, encoder.int8.onnx,
+  decoder.onnx, joiner.int8.onnx, and bpe.model) together with this attribution
+  notice and the Apache License 2.0 text (LICENSE-x-asr-model.txt) are bundled
+  in Open Skydive installers. Upstream test scripts (test_onnx.py) and sample
+  audio (test_wavs/) are omitted.
+
+You may obtain a copy of the Apache License, Version 2.0 at:
+  http://www.apache.org/licenses/LICENSE-2.0

@@ -1,4 +1,4 @@
-import { en, t } from './language.mjs'
+import { lang, pick, t } from './language.mjs'
 const $ = (id) => document.getElementById(id)
 const time = (ms) => (ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s')
 export function showReport(report) {
@@ -8,14 +8,14 @@ export function showReport(report) {
   $('workflow').replaceChildren()
   if (!report) return
   const { actions, elapsedMs, reported, requests, tokens } = report
-  const number = (val) => val.toLocaleString(en ? 'en' : 'zh-CN')
-  const parts = [actions + (en ? (actions === 1 ? ' action' : ' actions') : ' 步'), time(elapsedMs)]
-  if (report.route === 'local') parts.unshift(en ? 'Local' : '本地执行')
+  const number = (val) => val.toLocaleString(lang === 'zh' ? 'zh-CN' : lang === 'es' ? 'es-419' : 'en')
+  const parts = [actions + pick(actions === 1 ? ' action' : ' actions', ' 步', actions === 1 ? ' acción' : ' acciones'), time(elapsedMs)]
+  if (report.route === 'local') parts.unshift(pick('Local', '本地执行', 'Local'))
   if (requests.length)
     parts.push(
       (tokens ? number(tokens.total) : '—') +
         ' tokens' +
-        (reported === requests.length ? '' : en ? ' (partial)' : '（未完整上报）'),
+        (reported === requests.length ? '' : pick(' (partial)', '（未完整上报）', ' (parcial)')),
     )
   $('runSummary').textContent = parts.join('   ·   ')
   function row(name, value, ms) {
@@ -31,7 +31,11 @@ export function showReport(report) {
   }
   if (requests.length) {
     const label =
-      (en ? 'Model calls ' : '模型调用 ') + reported + ' / ' + requests.length + (en ? ' metered' : ' 有用量')
+      pick('Model calls ', '模型调用 ', 'Llamadas al modelo ') +
+      reported +
+      ' / ' +
+      requests.length +
+      pick(' metered', ' 有用量', ' medidas')
     row(label, tokens ? '↑ ' + number(tokens.input) + '  ↓ ' + number(tokens.output) : '—', 0)
   }
   const name = (kind) =>
@@ -50,10 +54,13 @@ export function showReport(report) {
       wait: '等待',
       scroll: '滚动',
     })[kind]
-  const phases = en
-    ? { thinking: 'Observe', paused: 'Paused', review: 'Review' }
-    : { thinking: '观察与规划', paused: '暂停', review: '等待确认' }
+  const phases =
+    lang === 'zh'
+      ? { thinking: '观察与规划', paused: '暂停', review: '等待确认' }
+      : lang === 'es'
+        ? { thinking: 'Observar', paused: 'En pausa', review: 'Revisar' }
+        : { thinking: 'Observe', paused: 'Paused', review: 'Review' }
   for (const step of report.steps) {
-    row(phases[step.phase] ?? t(name(step.kind)) ?? (en ? 'Act' : '执行'), time(step.ms), step.ms)
+    row(phases[step.phase] ?? t(name(step.kind)) ?? pick('Act', '执行', 'Ejecutar'), time(step.ms), step.ms)
   }
 }

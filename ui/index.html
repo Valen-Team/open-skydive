@@ -38,20 +38,114 @@
       <section id="welcome">
         <h1 id="launchTitle">欢迎使用<br>Open Skydive</h1>
         <p class="lead">说一句话，或输入一条指令，让电脑跟上你的想法。</p>
-        <button id="launchDemo" class="solid" aria-describedby="launchPracticeHint"><i data-icon="play"></i>一键体验</button>
-        <p id="launchPracticeHint">试着换配色、改标题、圈出收藏。无需密钥或桌面权限。</p>
+        <button id="welcomeTrial" class="solid" aria-describedby="launchTrialHint"><i data-icon="display"></i>无需账号，试用真实桌面</button>
+        <p id="launchTrialHint">60 秒内先在真实屏幕预演，再执行一次可逆滚动。无需密钥或联网。</p>
+        <button id="launchDemo" class="launchPath" aria-describedby="launchPracticeHint"><i data-icon="play"></i><span><b>一键体验</b><small id="launchPracticeHint">试着换配色、改标题、圈出收藏。无需密钥或桌面权限。</small></span><i data-icon="next"></i></button>
         <button id="welcomeVoice" class="launchPath"><i data-icon="mic"></i><span><b>设置语音</b><small>下载离线语音包，测试麦克风</small></span><i data-icon="next"></i></button>
         <button id="welcomeDesktop" class="launchPath"><i data-icon="display"></i><span><b>连接真实桌面</b><small>选择视觉模型，设置桌面权限</small></span><i data-icon="next"></i></button>
+      </section>
+      <section id="launchTrial" hidden>
+        <div class="trialHead between">
+          <h1>免 Key 真实桌面试用</h1>
+          <span id="trialModeBadge" class="statusPill" data-mode="setup">预演准备</span>
+        </div>
+        <p id="trialLead" class="lead">无需账号、密钥或联网。先在真实屏幕覆盖层预演，再执行一次可逆滚动。</p>
+        <div id="trialScope">
+          <div class="setting" id="trialDisplayRow" hidden>
+            <label for="trialDisplay">共享屏幕</label>
+            <select id="trialDisplay"></select>
+          </div>
+          <div class="setting" id="trialRegionRow" hidden>
+            <span id="trialRegionLabel">整个主屏</span>
+            <div class="row">
+              <button id="trialFullScreen" type="button" hidden>清除</button>
+              <button id="trialCrop" type="button" class="outline">框选工作区</button>
+            </div>
+          </div>
+          <p id="trialWindowTip" class="launchNote">请准备一个可滚动的普通窗口（如网页、文档或笔记）放在当前共享区域内。</p>
+        </div>
+        <div id="trialStep1" class="trialStep">
+          <strong>第 1 步 · 透明覆盖层预演（零系统输入）</strong>
+          <p id="trialDisclosure" class="launchNote">预演只在真实屏幕覆盖层显示蓝色瞄准光标、轨迹箭头与拟执行摘要，不会触发真实鼠标、键盘、剪贴板、外部链接或任何网络请求，无需辅助功能权限。</p>
+          <button id="trialStartPreview" type="button" class="solid"><i data-icon="play"></i>先预演：向下滚动一点</button>
+        </div>
+        <div id="trialLiveControls" hidden>
+          <div id="trialExamples" class="trialExamples" role="group" aria-label="试用快捷指令">
+            <button type="button" class="outline" data-trial-cmd="scroll-down">向下滚动一点</button>
+            <button type="button" class="outline" data-trial-cmd="scroll-up">向上滚动一点</button>
+            <button type="button" class="outline" data-trial-cmd="mark">在屏幕标注提示</button>
+            <button type="button" class="outline" data-trial-cmd="clear">清除标注</button>
+          </div>
+          <form id="trialCommandForm" class="trialForm" autocomplete="off">
+            <input id="trialCommand" type="text" maxlength="500" spellcheck="false" autocomplete="off" aria-label="输入本地指令" placeholder="输入本地指令（如：向下滚动一点 / scroll down a little）">
+            <button id="trialSend" type="submit" class="outline">运行</button>
+            <button id="trialStop" type="button" class="outline">停止</button>
+          </form>
+        </div>
+        <p id="trialStatus" class="launchNote trialStatus" role="status" hidden></p>
+        <div id="trialStep2" class="trialStep">
+          <strong>第 2 步 · 实际执行一次可逆滚动</strong>
+          <p id="trialStep2Hint" class="launchNote">确认预演位置后点击实际执行。系统仅在此时按需检查控制权限并复核目标窗口位置。</p>
+          <div class="trialActions">
+            <button id="trialExecute" type="button" class="solid"><i data-icon="display"></i>实际执行 <span id="trialScrollAmount"></span></button>
+            <button id="trialUndoScroll" type="button" class="outline" hidden>反向滚动（撤回）</button>
+            <button id="trialReselect" type="button" class="outline" hidden>重新选择区域</button>
+          </div>
+        </div>
+        <div id="trialPermissionHelp" class="trialAlert" role="alert" hidden>
+          <strong id="trialPermTitle">需要系统桌面控制权限</strong>
+          <p id="trialPermSteps"></p>
+          <div class="trialActions">
+            <button id="trialOpenAccessibility" type="button" class="outline" hidden>打开辅助功能设置</button>
+            <button id="trialOpenScreen" type="button" class="outline" hidden>打开屏幕录制设置</button>
+            <button id="trialRecheckPerm" type="button" class="outline">重新检测并重试</button>
+            <button id="trialContinueDryRun" type="button" class="outline">继续预演模式</button>
+            <button id="trialToPractice" type="button" class="outline">回到离线练习画布</button>
+          </div>
+        </div>
+        <div id="trialUnsupportedHelp" class="trialHelp" hidden>
+          <strong>当前为离线免 Key 本地指令模式</strong>
+          <p id="trialUnsupportedText"></p>
+          <div id="trialSupportedExamples" class="trialExamples"></div>
+        </div>
+        <div id="trialFooter" class="trialFooter between">
+          <button id="trialConnectModel" type="button" class="setupLink">连接视觉模型</button>
+          <button id="trialEnd" type="button" class="outline" hidden>结束试用</button>
+        </div>
       </section>
       <section id="launchAudio" hidden>
         <h1>设置语音</h1>
         <p class="lead">语音在本机识别。只想打字？可以跳过这一步。</p>
         <div id="launchSpeech" class="between">
-          <strong>1 · 离线中英语音</strong>
-          <button id="launchVoice">下载语音包</button>
+          <strong>1 · 离线语音包</strong>
+          <div class="voiceActions">
+            <button id="launchVoice">下载语音包</button>
+            <button id="launchImportVoice" type="button" class="setupLink">导入离线归档</button>
+          </div>
           <span id="launchVoiceState" role="status"></span>
         </div>
-        <p class="launchNote">从 GitHub 下载并校验，安装后可离线使用。</p>
+        <div class="setting launchSpeechField" id="launchSpeechLangBox">
+          <label for="launchSpeechLang">识别语言</label>
+          <select id="launchSpeechLang" autocomplete="off">
+            <option value="zh">中文 (zh)</option>
+            <option value="en">English (en)</option>
+            <option value="bn">বাংলা · 孟加拉语 (bn)</option>
+            <option value="hi">हिन्दी · 印地语 (hi)</option>
+            <option value="auto">自动识别 · 多语 (auto)</option>
+          </select>
+        </div>
+        <div class="setting launchSpeechField" id="launchSpeechPackBox">
+          <label for="launchSpeechPack">离线语音引擎</label>
+          <select id="launchSpeechPack" autocomplete="off">
+            <option value="zh-en">中英流式 · Zipformer (134 MB · 默认)</option>
+            <option value="multilingual">多语言离线 · Whisper Base + VAD (198 MB · MIT)</option>
+          </select>
+        </div>
+        <div id="launchMirrorOption" class="launchNote" hidden>
+          <button id="launchMirrorRetry" class="setupLink">尝试第三方镜像</button>
+          <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+        </div>
+        <p id="launchSpeechNote" class="launchNote">从 GitHub 下载并校验，或导入本地 .tar.bz2 离线归档，安装后可离线使用。</p>
         <div class="between micCheck">
           <strong>2 · 测试麦克风</strong>
           <button id="checkMic" class="outline"><i data-icon="mic"></i><span id="checkMicLabel">开始检测</span></button>
@@ -69,18 +163,74 @@
       </section>
       <section id="launchDesktop" hidden>
         <h1>连接真实桌面</h1>
-        <p id="modelIntro" class="lead">选一个服务商，填入密钥即可开始。语音包可稍后安装。</p>
-        <div class="launchProviders" role="group" aria-label="模型连接">
-          <button id="launchOpenAI" type="button" class="outline" aria-controls="launchCredentials">OpenAI</button>
-          <button id="launchDeepSeek" type="button" class="outline" aria-controls="launchCredentials">DeepSeek</button>
-          <button id="launchGemini" type="button" class="outline" aria-controls="launchCredentials">Gemini</button>
-          <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
-          <button id="launchLocal" type="button" class="outline" aria-controls="launchLocalPanel">本机模型</button>
-          <button id="launchCodex" type="button" class="outline" aria-controls="modelHelp">Codex</button>
-          <button id="launchCustom" type="button" class="outline" aria-controls="modelHelp">自定义服务</button>
+        <p id="modelIntro" class="lead">按你的使用方式选一条连接路径。语音包可稍后安装。</p>
+        <div class="launchIntents" role="group" aria-label="模型连接方式">
+          <button id="launchCodex" type="button" class="outline intentCard" aria-controls="launchCodexPanel" aria-pressed="false">
+            <strong>使用 ChatGPT 账号</strong>
+            <small>复用订阅登录，免 API 密钥</small>
+          </button>
+          <button id="launchApiKey" type="button" class="outline intentCard" aria-controls="launchCredentials" aria-pressed="true">
+            <strong>使用 API Key</strong>
+            <small>OpenAI、DeepSeek、Gemini、NVIDIA 等</small>
+          </button>
+          <button id="launchLocal" type="button" class="outline intentCard" aria-controls="launchLocalPanel" aria-pressed="false">
+            <strong>连接已有本机服务</strong>
+            <small>Ollama / LM Studio 只读发现</small>
+          </button>
+          <button id="launchCustom" type="button" class="outline intentCard" aria-controls="launchCustomPanel" aria-pressed="false">
+            <strong>自定义端点</strong>
+            <small>OpenAI 兼容服务地址</small>
+          </button>
         </div>
         <div id="launchSummary" class="launchSummary" role="status" hidden></div>
+        <div id="launchCodexPanel" hidden>
+          <p id="launchCodexStatus" class="launchNote" role="status"></p>
+          <div id="launchCodexPrepBox" class="codexCard" hidden>
+            <p id="launchCodexAssetMeta" class="launchNote"></p>
+            <p id="launchCodexProgress" class="launchNote" role="status" hidden></p>
+            <div id="launchCodexMirrorOption" class="launchNote" hidden>
+              <button id="launchCodexMirrorRetry" type="button" class="setupLink">尝试第三方镜像</button>
+              <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+            </div>
+            <div class="row codexBtnRow">
+              <button id="launchCodexPrepare" type="button" class="outline">准备官方登录组件</button>
+              <button id="launchCodexImport" type="button" class="outline">离线导入组件包</button>
+              <button id="launchCodexCancelPrepare" type="button" class="outline" hidden>取消准备</button>
+            </div>
+          </div>
+          <div id="launchCodexReuseBox" class="codexCard" hidden>
+            <p id="launchCodexReuseText" class="launchNote"></p>
+            <div class="row codexBtnRow">
+              <button id="launchCodexReuseConfirm" type="button" class="outline">沿用已有登录</button>
+              <button id="launchCodexRelogin" type="button" class="outline">重新登录</button>
+            </div>
+          </div>
+          <div id="launchCodexLoginRow" class="row codexBtnRow">
+            <button id="launchCodexLogin" type="button" class="outline" hidden>登录 ChatGPT 账号</button>
+            <button id="launchCodexRefresh" type="button" class="outline">刷新状态</button>
+          </div>
+          <div id="launchCodexTestBox" class="codexCard" hidden>
+            <p id="launchCodexTestNote" class="launchNote">测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。</p>
+            <div class="row codexBtnRow">
+              <button id="launchCodexTest" type="button" class="outline">测试连接</button>
+            </div>
+            <p id="launchCodexTestResult" class="launchNote" role="status" hidden></p>
+          </div>
+          <div id="launchCodexApplyBox" hidden>
+            <label id="launchCodexRememberRow" class="launchCheck"><input type="checkbox" id="launchCodexPersist" autocomplete="off">使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）</label>
+            <button id="launchCodexApply" type="button" class="outline">确认使用 ChatGPT 账号</button>
+          </div>
+          <p id="launchCodexNote" class="launchNote">下载或导入组件时会校验 SHA-256。登录状态由本机 Codex 保存，其他应用也可能使用。“仅本次”只适用于 Open Skydive 的连接设置。</p>
+        </div>
         <div id="launchCredentials">
+          <div class="launchProviders" role="group" aria-label="API 服务商">
+            <button id="launchOpenAI" type="button" class="outline" aria-controls="launchCredentials">OpenAI</button>
+            <button id="launchDeepSeek" type="button" class="outline" aria-controls="launchCredentials">DeepSeek</button>
+            <button id="launchGemini" type="button" class="outline" aria-controls="launchCredentials">Gemini</button>
+            <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
+            <button id="launchAnthropic" type="button" class="outline" aria-controls="launchCredentials">Anthropic</button>
+            <button id="launchOpenRouter" type="button" class="outline" aria-controls="launchCredentials">OpenRouter</button>
+          </div>
           <label id="launchKeyLabel" for="launchKey">OpenAI API 密钥</label>
           <input id="launchKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥" aria-describedby="launchKeyHint">
           <div id="launchKeyDetect" class="keyDetect" role="status" hidden></div>
@@ -89,24 +239,55 @@
             <button id="launchCreateKey" type="button" class="setupLink">创建 OpenAI API 密钥</button>
             <button id="launchTest" type="button" class="outline" aria-describedby="launchTestNote" disabled>测试连接</button>
           </div>
-          <p id="launchTestNote">测试只发送内置图片和固定短文本，可能产生 API 费用。</p>
+          <p id="launchTestNote">测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。</p>
           <p id="launchTestResult" role="status" hidden></p>
-          <label id="rememberRow" class="launchCheck"><input type="checkbox" id="launchPersist" autocomplete="off">使用系统加密存储记住密钥</label>
+          <label id="rememberRow" class="launchCheck"><input type="checkbox" id="launchPersist" autocomplete="off">使用系统加密存储记住密钥（不勾选仅本次生效，保留原已保存连接）</label>
+          <button id="launchSaveApiKey" type="button" class="outline" hidden>应用连接</button>
         </div>
         <div id="launchLocalPanel" hidden>
           <div class="between localHeader">
-            <strong>本机模型（Ollama / LM Studio）</strong>
+            <strong>连接已有本机服务（Ollama / LM Studio）</strong>
             <button id="launchLocalScan" type="button" class="outline">重新检测</button>
           </div>
-          <p id="launchLocalNote" class="launchNote">仅探测本机 127.0.0.1:11434 与 127.0.0.1:1234，禁用代理与重定向。选用时会用内置蓝方块图片检验视觉能力。</p>
+          <p id="launchLocalNote" class="launchNote">仅只读探测本机 127.0.0.1:11434 与 127.0.0.1:1234（禁用代理与重定向），不会代你下载模型或拉起/停止推理服务。选用时会用内置蓝方块图片测试；兼容性测试通过只表示能处理测试请求。</p>
           <p id="launchLocalStatus" role="status" hidden></p>
           <div id="launchLocalList"></div>
-          <label id="launchLocalRememberRow" class="launchCheck"><input type="checkbox" id="launchLocalPersist" autocomplete="off">使用系统加密存储记住本机连接</label>
+          <label id="launchLocalRememberRow" class="launchCheck"><input type="checkbox" id="launchLocalPersist" autocomplete="off">使用系统加密存储记住本机连接（不勾选仅本次生效，保留原已保存连接）</label>
           <button id="launchLocalManual" type="button" class="setupLink">手动填写本机或内网地址</button>
+        </div>
+        <div id="launchCustomPanel" hidden>
+          <label for="launchCustomBaseUrl">服务地址</label>
+          <input id="launchCustomBaseUrl" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1">
+          <div class="setting customInlineRow">
+            <label for="launchCustomProtocol">API 协议</label>
+            <select id="launchCustomProtocol">
+              <option value="responses">Responses</option>
+              <option value="chat">Chat Completions</option>
+            </select>
+          </div>
+          <label for="launchCustomModel">主模型</label>
+          <input id="launchCustomModel" type="text" maxlength="160" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
+          <label for="launchCustomKey">API 密钥</label>
+          <input id="launchCustomKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥">
+          <div id="launchCustomKeyDetect" class="keyDetect" role="status" hidden></div>
+          <p id="launchCustomTestNote" class="launchNote">请先核对服务地址，测试会将密钥发给该服务，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。</p>
+          <div class="between launchConnectionActions">
+            <button id="launchCustomMore" type="button" class="setupLink">更多自定义选项</button>
+            <button id="launchCustomTest" type="button" class="outline" disabled>测试连接</button>
+          </div>
+          <p id="launchCustomTestResult" role="status" hidden></p>
+          <label id="launchCustomRememberRow" class="launchCheck"><input type="checkbox" id="launchCustomPersist" autocomplete="off">使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）</label>
+          <button id="launchCustomApply" type="button" class="outline" hidden>应用连接</button>
+        </div>
+        <div id="launchFallbackRow" class="row launchFallbackRow" hidden>
+          <button id="launchFallbackTrial" type="button" class="setupLink">返回免密钥试用</button>
+          <button id="launchReselectIntent" type="button" class="setupLink">重新选择</button>
+          <button id="launchCancelSwitch" type="button" class="setupLink" hidden>保留原连接</button>
         </div>
         <div id="launchConnected" class="between" hidden>
           <strong id="launchModel"></strong>
           <span id="launchReady">已配置</span>
+          <button id="launchSwitchConnection" type="button" class="setupLink" hidden>更换连接</button>
           <button id="launchUnlock" hidden>解锁已保存的连接</button>
         </div>
         <div id="launchPermissions" class="launchNote"></div>
@@ -214,6 +395,10 @@
       <div class="setting" id="brainBox" hidden><label for="brain">执行模式</label>
         <select id="brain"><option value="single">单脑</option><option value="dual">双脑</option></select>
       </div>
+      <div id="localAxBox" hidden>
+        <label class="setting" for="localAx">允许在本地读取控件（辅助功能）<input type="checkbox" id="localAx" autocomplete="off" aria-describedby="localAxNote"></label>
+        <p id="localAxNote"></p>
+      </div>
       <div id="axBox" hidden>
         <label class="setting" for="axTree">共享可见控件信息（辅助功能）<input type="checkbox" id="axTree" autocomplete="off" aria-describedby="axNote"></label>
         <p id="axNote"></p>
@@ -262,11 +447,31 @@
           <div class="wide keyDetect" id="providerKeyDetect" role="status" hidden></div>
           <div class="wide" id="codexPanel" hidden>
             <p id="codexStatusText" role="status"></p>
+            <div id="codexPrepBox" class="codexCard" hidden>
+              <p id="codexAssetMeta"></p>
+              <p id="codexProgress" role="status" hidden></p>
+              <div id="codexMirrorOption" class="disclosure" hidden>
+                <button id="codexMirrorRetry" type="button" class="setupLink">尝试第三方镜像</button>
+                <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+              </div>
+              <div class="row codexBtnRow">
+                <button id="codexPrepare" type="button" class="outline">准备官方登录组件</button>
+                <button id="codexImport" type="button" class="outline">离线导入组件包</button>
+                <button id="codexCancelPrepare" type="button" class="outline" hidden>取消准备</button>
+              </div>
+            </div>
+            <div id="codexReuseBox" class="codexCard" hidden>
+              <p id="codexReuseText"></p>
+              <div class="row codexBtnRow">
+                <button id="codexReuseConfirm" type="button" class="outline">沿用已有登录</button>
+                <button id="codexRelogin" type="button" class="outline">重新登录</button>
+              </div>
+            </div>
             <div class="row" id="codexActions">
-              <button id="codexLogin" type="button" class="outline" hidden>登录 Codex 账号</button>
+              <button id="codexLogin" type="button" class="outline" hidden>登录 ChatGPT 账号</button>
               <button id="codexRefresh" type="button" class="outline">刷新状态</button>
             </div>
-            <p id="codexNote">本机 Codex CLI 会读取现有配置和登录状态。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。</p>
+            <p id="codexNote">本机 Codex CLI 会读取现有配置并保存 ChatGPT 登录状态，即使不记住连接也会保留登录。执行任务时会向 OpenAI 发送指令、近期操作和所选屏幕的截图。</p>
           </div>
           <div class="wide" id="providerKeyHelp" hidden>
             <p id="providerKeyHint"></p>
@@ -284,9 +489,16 @@
       </details>
       <div class="setting" id="voiceBox" hidden>
         <span id="voiceLabel">离线语音</span>
-        <button id="downloadVoice" class="outline">下载语音包</button>
+        <div class="row voiceActions">
+          <button id="importVoice" type="button" class="outline">导入离线归档</button>
+          <button id="downloadVoice" class="outline">下载语音包</button>
+        </div>
       </div>
       <p id="voiceNote" role="status" hidden></p>
+      <div id="mirrorOption" class="disclosure" hidden>
+        <button id="mirrorRetry" class="setupLink">尝试第三方镜像</button>
+        <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
+      </div>
       <details id="liveBox" hidden>
         <summary>实时语音<span id="liveBadge"></span></summary>
         <div class="setting">
@@ -328,6 +540,20 @@
       </details>
       <details id="advanced">
         <summary>语音与操作选项<span id="advancedMode"></span></summary>
+        <div class="setting" id="speechLangBox" hidden><label for="speechLanguage">识别语言</label>
+          <select id="speechLanguage" autocomplete="off">
+            <option value="zh">中文 (zh)</option>
+            <option value="en">English (en)</option>
+            <option value="bn">বাংলা · 孟加拉语 (bn)</option>
+            <option value="hi">हिन्दी · 印地语 (hi)</option>
+            <option value="auto">自动识别 · 多语 (auto)</option>
+          </select></div>
+        <div class="setting" id="speechPackBox" hidden><label for="speechPack">离线语音引擎</label>
+          <select id="speechPack" autocomplete="off">
+            <option value="zh-en">中英流式 · Zipformer (134 MB · 默认)</option>
+            <option value="multilingual">多语言离线 · Whisper Base + VAD (198 MB · MIT)</option>
+          </select></div>
+        <p id="speechPackNote" hidden></p>
         <div class="setting" id="micDeviceBox" hidden><label for="micDevice">麦克风</label>
           <select id="micDevice"><option value="">系统默认</option></select></div>
         <div class="setting" id="voiceTriggerBox" hidden><label for="voiceTriggerMode">语音触发方式</label>
@@ -336,6 +562,33 @@
             <option value="ptt">面板内按住说话（PTT）</option>
           </select></div>
         <p id="pttNote" hidden></p>
+        <div id="shortcutsSection" hidden>
+          <label class="setting" id="globalPttEnabledRow" for="globalPttEnabled">启用全局按住说话（不抢焦点）<input type="checkbox" id="globalPttEnabled" autocomplete="off" aria-describedby="globalPttNote"></label>
+          <p id="globalPttNote" role="status"></p>
+          <div class="shortcutList">
+            <div class="setting shortcutRow" id="shortcutRowGlobalPtt">
+              <label for="recordGlobalPtt">全局按住说话</label>
+              <button id="recordGlobalPtt" type="button" class="outline shortcutBtn" data-shortcut-slot="globalPtt"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowVoiceToggle">
+              <label for="recordVoiceToggle">开始 / 停止语音</label>
+              <button id="recordVoiceToggle" type="button" class="outline shortcutBtn" data-shortcut-slot="voiceToggle"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowEmergencyStop">
+              <label for="recordEmergencyStop">紧急停止</label>
+              <button id="recordEmergencyStop" type="button" class="outline shortcutBtn" data-shortcut-slot="emergencyStop"></button>
+            </div>
+            <div class="setting shortcutRow" id="shortcutRowControlNumbers" hidden>
+              <label for="recordControlNumbers">控件编号</label>
+              <button id="recordControlNumbers" type="button" class="outline shortcutBtn" data-shortcut-slot="controlNumbers"></button>
+            </div>
+          </div>
+          <p id="shortcutError" role="alert" hidden></p>
+          <div class="between shortcutActions">
+            <span id="shortcutHint">点击后按下组合键录制</span>
+            <button id="resetShortcuts" type="button" class="outline">恢复默认快捷键</button>
+          </div>
+        </div>
         <label class="setting" id="speechWarmupBox" for="speechWarmup" hidden>待命时预热本地语音<input type="checkbox" id="speechWarmup" checked autocomplete="off"></label>
         <div id="ttsSection" hidden>
           <label class="setting" for="ttsEnabled">本机离线语音播报<input type="checkbox" id="ttsEnabled" autocomplete="off" aria-describedby="ttsNote"></label>
@@ -402,6 +655,10 @@
       </div>
       <label class="setting" id="autoUpdateBox" for="autoUpdate" hidden>自动检查更新<input type="checkbox" id="autoUpdate"></label>
       <p id="updateNote" role="status" hidden></p>
+      <div class="setting" id="reopenLaunchBox" hidden>
+        <span id="reopenLaunchLabel">欢迎引导</span>
+        <button id="reopenLaunch" type="button" class="outline">重新打开欢迎引导</button>
+      </div>
       <div class="disclosure" id="notice" aria-live="polite"></div>
       <div class="between">
         <button id="forget"><i data-icon="reset"></i>重置记忆</button>

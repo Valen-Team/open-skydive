@@ -173,6 +173,7 @@ node desktop/mcp.mjs --print-config claude
 
 - **无法控制窗口。** macOS 请在“隐私与安全性”中授予**辅助功能**与**录屏**权限。Windows 请使用普通权限窗口。Linux 请[检查桌面会话](#linux)。
 - **连接失败或本机模型被拒绝：** 检查网络、密钥、额度与模型权限；本机 Ollama / LM Studio 模型必须通过内置蓝方块测试图校验，纯文本模型会被拒绝。
-- **Codex 账号不可用。** 确认应用能找到已登录的 CLI。需要时，在启动环境中指定 `SKYDIVE_CODEX_PATH`。无法验证只读隔离时，应用会阻止规划。
+- **macOS 终端能运行 Codex，Open Skydive 却找不到。** 按 **⌘Q** 完全退出 Open Skydive。在能运行 `codex --version` 的终端执行 `open -a "Open Skydive" --env "PATH=$PATH" --env "SKYDIVE_CODEX_PATH=$(command -v codex)"`，再点击**刷新状态**。这样应用本次启动时就能沿用终端查找 Codex 和 Node.js 的路径。
+- **Codex 账号不可用。** 确认 CLI 已登录。需要时，在启动环境中指定 `SKYDIVE_CODEX_PATH`。无法验证只读隔离时，应用会阻止规划。
 - **定位不准：** 缩小共享工作区选区，同时保留目标周围的文字标签。
 - **语音包下载失败：** 默认从 GitHub 直连下载。如速度较慢，可设置 `SKYDIVE_GITHUB_MIRRORS=auto` 或[离线安装](packaging.md#optional-speech-pack)。

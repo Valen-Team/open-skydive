@@ -119,7 +119,13 @@ test('Linux x64 AppImage AppDir packaging structure, staged runtime manifest, an
       /Missing appimagetool/,
     )
 
-    // 6. Structural verification catches missing helper script or broken icon.
+    // 6. Structural verification catches missing helper script, broken icon, or leaked voice test artifacts.
+    const bundledVoiceDir = join(appDir, 'usr/lib/open-skydive/resources/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05')
+    mkdirSync(bundledVoiceDir, { recursive: true })
+    writeFileSync(join(bundledVoiceDir, 'test_onnx.py'), 'print("bad")')
+    assert.throws(() => verifyAppDir(appDir, { version: manifest.version }), /unexpected upstream test artifact/)
+    unlinkSync(join(bundledVoiceDir, 'test_onnx.py'))
+
     unlinkSync(join(appDir, 'usr/lib/open-skydive/resources/app/desktop/wayland-portal.py'))
     assert.throws(() => verifyAppDir(appDir, { version: manifest.version }), /wayland-portal\.py/)
     writeFileSync(join(appDir, 'open-skydive.png'), 'not-a-png')

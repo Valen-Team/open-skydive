@@ -419,7 +419,7 @@ export function evaluateApproval(a, config, ctx = {}) {
         ? 'smart'
         : 'always')
 
-  if (!config.desktop || visible) {
+  if (!config.desktop || visible || config.dryRun === true) {
     return {
       policy,
       requiresReview: false,

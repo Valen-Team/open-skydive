@@ -61,6 +61,56 @@ export function virtualMousePoint(x, y, bounds) {
 
 // Bind only when opening desktop control on Windows. The practice canvas and
 // other operating systems never load user32 or look up any of these symbols.
+let winKeyStateApi
+function loadWinKeyStateApi() {
+  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
+    throw Error('仅支持在 Windows 上读取 user32 物理键态')
+  if (!winKeyStateApi) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const lib = koffi.load('user32.dll')
+    const getAsyncKeyState = lib.func('int16_t GetAsyncKeyState(int)')
+    winKeyStateApi = {
+      state: (code) => getAsyncKeyState(code),
+    }
+  }
+  return winKeyStateApi
+}
+
+export function createWindowsKeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const ensure = () => {
+    if (closed) throw Error('Windows key state reader closed')
+    if (!bound) bound = loadWinKeyStateApi()
+    return bound
+  }
+  const isKeyDown = (code) => Boolean(ensure().state(code) & 0x8000)
+  return {
+    isKeyDown,
+    checkChord(descriptor) {
+      if (!descriptor || typeof descriptor.vk !== 'number') {
+        throw Error('Invalid Windows shortcut descriptor')
+      }
+      if (isKeyDown(descriptor.escapeVk ?? 0x1b)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      if (!isKeyDown(descriptor.vk)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      for (const mod of mods) {
+        if (!Array.isArray(mod.vks) || !mod.vks.some((code) => isKeyDown(code))) {
+          return { held: false, escaped: false, locked: false }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      closed = true
+    },
+  }
+}
+
 function user32() {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
     throw Error('此系统暂不支持控制桌面')
@@ -75,6 +125,9 @@ function user32() {
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
   const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
   const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
+  const point = koffi.struct({ x: 'int32_t', y: 'int32_t' })
+  const windowFromPoint = lib.func('WindowFromPoint', 'uintptr_t', [point])
+  const ancestor = lib.func('uintptr_t GetAncestor(uintptr_t, uint32_t)')
   const rectBuf = Buffer.alloc(16)
   const gui = Buffer.alloc(GUI_THREAD_INFO_SIZE)
   const info = Buffer.alloc(8)
@@ -92,6 +145,7 @@ function user32() {
       return right > left && bottom > top ? { left, top, right, bottom } : null
     },
     current: lib.func('uintptr_t GetForegroundWindow()'),
+    rootAt: (pos) => ancestor(windowFromPoint(pos), 2), // GA_ROOT
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
@@ -260,6 +314,11 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
 
   return {
     foreground,
+    trialWindowAt(pos, id) {
+      if (closed) return null
+      const hit = windowId(api.rootAt(screen.dipToScreenPoint(pos)))
+      return hit === id ? hit : null
+    },
     focusName(target) {
       const [hwnd, pid] = target.split(':')
       if (!closed && windowId(BigInt(hwnd)) === target) return api.processName?.(Number(pid))

@@ -1,6 +1,6 @@
 import { isAxClick } from '../src/actions.mjs'
 import { frameLayout, maskScreenRect, viewport } from '../src/viewport.mjs'
-import { withOverlayHidden } from './virtual-pointer.mjs'
+import { sameDisplayMetrics, withOverlayHidden } from './virtual-pointer.mjs'
 
 // Evidence belongs to one local comparison. Keep its quantized thumbnail out
 // of enumerable task data, provider prompts, logs and saved activity reports.
@@ -314,13 +314,30 @@ function captureThumbnailSize(display) {
   }
 }
 
-export function selectDisplaySource(sources, display, getDisplays) {
+function matchesX11CaptureId(displayId, sourceId) {
+  // Electron's X11 MonitorAtomIdToDisplayId stores the 64-bit EDID ID as uint32.
+  const low = Number(sourceId) >>> 0
+  if (String(low) !== sourceId || !Number.isInteger(displayId) || displayId < 2 ** 32) return false
+  // Rebuild the ID before comparing. Above 2^53 the screen API's JS number
+  // may already have rounded away some low bits (electron/electron#41755).
+  const high = Math.round((displayId - low) / 2 ** 32)
+  return high * 2 ** 32 + low === displayId
+}
+
+export function selectDisplaySource(sources, display, getDisplays, { x11 = false } = {}) {
   if (display?.id == null || !Array.isArray(sources)) return null
   const id = String(display.id)
   const matches = sources.filter(
     (s) => s && s.display_id != null && String(s.display_id) !== '' && String(s.display_id) === id,
   )
   if (matches.length) return matches.length === 1 ? matches[0] : null
+
+  // Truncated IDs can collide. Only accept this mapping for one live X11
+  // display and one screen source, with the original selection still intact.
+  if (x11 && sources.length === 1 && matchesX11CaptureId(display.id, sources[0]?.display_id)) {
+    const displays = getDisplays()
+    return displays?.length === 1 && sameDisplayMetrics(displays[0], display) ? sources[0] : null
+  }
 
   // Screen and capture sources can arrive in different orders. Only infer an
   // unidentified source by elimination when every other display is uniquely
@@ -378,7 +395,8 @@ export async function snapshotWithMeta(platform, control, panel, region, signal,
     frame = nativeImage.createFromBitmap(bitmap, { width, height })
     if (frame.isEmpty()) throw Error('无法从 Wayland Portal 授权流获取画面')
   } else {
-    const source = selectDisplaySource(captured, display, () => screen.getAllDisplays())
+    const x11 = control.os === 'linux' && control.capabilities?.backend === 'native'
+    const source = selectDisplaySource(captured, display, () => screen.getAllDisplays(), { x11 })
     if (!source) throw Error('无法唯一确定所选显示器画面，请重新选择屏幕（不会回退到主屏）')
     if (control.driver?.verifyCaptureSource && !control.driver.verifyCaptureSource(source, display, screen.getAllDisplays()))
       throw Error('无法确认捕获画面与 Wayland 授权流来源一致，已停止控制')
