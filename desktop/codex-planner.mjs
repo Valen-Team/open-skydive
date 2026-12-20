@@ -194,7 +194,7 @@ export function setCodexUserDataDir(dir) {
 }
 
 const CODE_MESSAGES = Object.freeze({
-  codexMissing: '未检测到本机 Codex CLI，请先安装后再连接',
+  codexMissing: '无法运行 Codex CLI。若已安装，请用终端的 PATH 重新启动 Open Skydive。',
   codexUnauthenticated: 'Codex 账号尚未登录，请先在设置中点击登录',
   codexAccountUnavailable: '当前 Codex 账号或套餐不可用，请检查账号状态',
   codexQuota: 'Codex 账号已达到用量或频率限制，请稍后重试',
@@ -436,7 +436,11 @@ export async function detectCodexCli({
   for (const candidate of candidates) {
     if ((candidate.includes('/') || candidate.includes('\\')) && !exists(candidate)) continue
     try {
-      const { stdout } = await execFile(candidate, ['--version'], { timeout: 3000, windowsHide: true, env: cliEnvironment(env) })
+      const { stdout } = await execFile(candidate, ['--version'], {
+        timeout: 3000,
+        windowsHide: true,
+        env: cliEnvironment(env, candidate, platform),
+      })
       const line = String(stdout || '').trim().split(/\r?\n/)[0] || ''
       const version = line.replace(/^codex(?:-cli)?\s+/i, '').trim() || line
       if (version) {
@@ -507,13 +511,13 @@ export class CodexAppServer {
   #killTimer = null
   #killTimeoutMs = 1500
 
-  constructor({ binary, args, cwd, spawn = spawnChild, env = process.env, killTimeoutMs = 1500 }) {
+  constructor({ binary, args, cwd, spawn = spawnChild, env = process.env, platform = process.platform, killTimeoutMs = 1500 }) {
     this.#cwd = cwd
     this.#killTimeoutMs = killTimeoutMs
     activeServers.add(this)
     this.#child = spawn(binary, args, {
       cwd,
-      env: cliEnvironment(env),
+      env: cliEnvironment(env, binary, platform),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
@@ -729,7 +733,7 @@ export function closeAllCodexServers() {
   for (const server of [...activeServers]) server.close()
 }
 
-async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, signal, timeoutMs = 12000 } = {}) {
+async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, platform, signal, timeoutMs = 12000 } = {}) {
   const initParams = {
     clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: '0.6.2' },
     capabilities: { experimentalApi: false },
@@ -742,6 +746,7 @@ async function openIsolatedServer({ binary, spawn = spawnChild, env = process.en
       cwd: createIsolatedDir(),
       spawn,
       env,
+      platform,
     })
     try {
       await server.request('initialize', initParams, { signal, timeoutMs })
@@ -809,7 +814,7 @@ async function bootstrapCodexSession({
 } = {}) {
   const cli = binary ? { binary, version: 'custom', source: 'custom' } : await detectCodexCli({ userDataDir, env, platform, execFile, exists })
   if (!cli) throw codedError('codexMissing')
-  const server = await openIsolatedServer({ binary: cli.binary, spawn, env, signal, timeoutMs })
+  const server = await openIsolatedServer({ binary: cli.binary, spawn, env, platform, signal, timeoutMs })
   try {
     const account = await readChatGptAccount(server, { signal, timeoutMs })
     const loggedIn = Boolean(account)
@@ -1272,7 +1277,7 @@ export async function startCodexLogin({
     const cli = binary ? { binary } : await detectCodexCli({ userDataDir, env, platform, execFile, exists })
     combined.throwIfAborted()
     if (!cli) return { ok: false, code: 'codexMissing' }
-    server = await openIsolatedServer({ binary: cli.binary, spawn, env, signal: combined, timeoutMs: 12000 })
+    server = await openIsolatedServer({ binary: cli.binary, spawn, env, platform, signal: combined, timeoutMs: 12000 })
     const outcome = await new Promise((resolve, reject) => {
       const finish = (fn, value) => {
         if (settled) return

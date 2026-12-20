@@ -861,7 +861,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
 
     if (!info || !info.installed || info.code === 'codexMissing') {
       status.dataset.error = 'no'
-      status.textContent = t('未检测到本机官方登录组件。你可以点击下方按钮从官方发布页准备，或离线导入组件包。')
+      status.textContent = probeMessage('codexMissing', 'codex') + ' ' + t('也可以在下方下载或离线导入官方登录组件。')
       prepBox.hidden = false
       reuseBox.hidden = true
       testBox.hidden = true

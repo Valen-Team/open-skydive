@@ -2211,7 +2211,7 @@ if (native) {
       $('codexCancelPrepare').hidden = !codexPreparing
       if (!info?.installed || info.code === 'codexMissing') {
         statusText.dataset.error = 'no'
-        statusText.textContent = t('未检测到本机官方登录组件。你可以点击下方按钮从官方发布页准备，或离线导入组件包。')
+        statusText.textContent = probeMessage('codexMissing', 'codex') + ' ' + t('也可以在下方下载或离线导入官方登录组件。')
         $('codexPrepBox').hidden = false
       } else if (info?.isolated && info.code === 'codexUnauthenticated') {
         statusText.dataset.error = 'no'

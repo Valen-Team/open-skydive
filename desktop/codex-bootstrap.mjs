@@ -7,6 +7,7 @@ import {
   chmodSync,
   createReadStream,
   existsSync,
+  globSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,7 @@ import {
   rmSync,
 } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { dirname, join, resolve, sep, win32 } from 'node:path'
+import { dirname, join, posix, resolve, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFileCb)
@@ -111,6 +112,21 @@ export function privateCodexPath(userDataDir, platform = process.platform) {
   return join(dir, platform === 'win32' ? 'codex.exe' : 'codex')
 }
 
+const macBinDirs = ['/opt/homebrew/bin', '/usr/local/bin']
+
+// Finder launches do not inherit the user's shell setup. Look for CLI installs
+// without running shell startup files or importing their environment.
+function macCodexCandidates(home) {
+  const candidates = macBinDirs.map((dir) => posix.join(dir, 'codex'))
+  if (home?.startsWith('/')) {
+    for (const dir of ['.local/bin', '.npm-global/bin', '.volta/bin']) candidates.push(posix.join(home, dir, 'codex'))
+    const nvm = globSync('.nvm/versions/node/v*/bin/codex', { cwd: home })
+    nvm.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+    for (const file of nvm) candidates.push(posix.join(home, file))
+  }
+  return candidates
+}
+
 // Strict discovery order:
 // 1. SKYDIVE_CODEX_PATH
 // 2. App private dir: join(userData, 'bin', platform === 'win32' ? 'codex.exe' : 'codex')
@@ -129,7 +145,7 @@ export function resolveCodexCandidates({
   const privateBin = privateCodexPath(effectiveUserData, platform)
   if (privateBin) candidates.push(privateBin)
   candidates.push(platform === 'win32' ? 'codex.exe' : 'codex')
-  if (platform === 'darwin') candidates.push('/opt/homebrew/bin/codex', '/usr/local/bin/codex')
+  if (platform === 'darwin') candidates.push(...macCodexCandidates(env?.HOME))
   else if (platform === 'linux') candidates.push('/usr/local/bin/codex', '/usr/bin/codex')
   return [...new Set(candidates)]
 }
@@ -207,9 +223,17 @@ export function resolveTarCommand({ platform = process.platform, env = process.e
   return exists(candidate) ? candidate : 'tar'
 }
 
-export function cliEnvironment(env) {
+export function cliEnvironment(env, binary = '', platform = process.platform) {
   const allowed = /^(HOME|USER|USERPROFILE|CODEX_HOME|PATH|PATHEXT|TMPDIR|TEMP|TMP|LANG|LC_ALL|SYSTEMROOT|WINDIR|APPDATA|LOCALAPPDATA|PROGRAMFILES|PROGRAMDATA|HOMEDRIVE|HOMEPATH|COMSPEC)$/i
-  return Object.fromEntries(Object.entries(env || {}).filter(([name]) => allowed.test(name)))
+  const child = Object.fromEntries(Object.entries(env || {}).filter(([name]) => allowed.test(name)))
+  // npm's codex launcher uses /usr/bin/env node even when invoked by absolute path.
+  if (platform === 'darwin' && binary.startsWith('/')) {
+    const dirs = (child.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':')
+    const bin = posix.dirname(binary)
+    if (!bin.includes(':')) dirs.push(bin)
+    child.PATH = [...new Set([...dirs, ...macBinDirs])].join(':')
+  }
+  return child
 }
 
 function checkArchiveEntriesSafe(entries) {

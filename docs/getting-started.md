@@ -173,6 +173,7 @@ node desktop/mcp.mjs --print-config claude
 
 - **Window won’t respond.** On macOS, grant **Accessibility** and **Screen Recording** under Privacy & Security. On Windows, target a non-elevated window. On Linux, [check your display session](#linux).
 - **Connection fails or local model rejected.** Check network access, API key, quota and model permissions. Local Ollama / LM Studio models must pass the built-in blue-square vision probe (text-only models are rejected).
-- **Codex account unavailable.** Check that the app can find the signed-in CLI. Set `SKYDIVE_CODEX_PATH` in the app’s launch environment if needed. The app blocks planning when it cannot verify read-only isolation.
+- **Codex works in Terminal but Open Skydive can’t find it on macOS.** Quit Open Skydive with **⌘Q**. In the shell where `codex --version` works, run `open -a "Open Skydive" --env "PATH=$PATH" --env "SKYDIVE_CODEX_PATH=$(command -v codex)"`, then click **Refresh status**. This gives the app access to both Codex and Node.js for that launch.
+- **Codex account unavailable.** Check that the CLI is signed in. Set `SKYDIVE_CODEX_PATH` in the app’s launch environment if needed. The app blocks planning when it cannot verify read-only isolation.
 - **Wrong target.** Narrow the selected working area while keeping nearby labels visible.
 - **Speech download fails.** Downloads use GitHub directly by default. If slow, set `SKYDIVE_GITHUB_MIRRORS=auto` or [install offline](packaging.md#optional-speech-pack).

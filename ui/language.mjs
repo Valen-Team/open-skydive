@@ -191,8 +191,7 @@ const translations = {
   '当前平台暂不支持自动准备官方登录组件。': 'Automatic preparation is not supported on this platform.',
   '兼容性测试通过（仅表示能处理测试请求）。确认后即可切换或保存连接。':
     'Compatibility test passed (only means the model handled the test request). Confirm to switch or save.',
-  '未检测到本机官方登录组件。你可以点击下方按钮从官方发布页准备，或离线导入组件包。':
-    'Official sign-in component not found. Prepare it from the official release below or import an offline archive.',
+  '也可以在下方下载或离线导入官方登录组件。': 'You can also download or import the official sign-in component below.',
   '正在验证 SHA-256 校验值…': 'Verifying SHA-256 checksum…',
   '正在准备官方登录组件…': 'Preparing official sign-in component…',
   '正在安全解压组件…': 'Extracting component safely…',
@@ -822,7 +821,8 @@ const translations = {
     'The test sends a built-in blue square and a fixed prompt to OpenAI and uses your Codex quota.',
   '本机 Codex CLI 会读取现有配置和登录状态。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。':
     'The local Codex CLI reads its configuration and sign-in state. Only ChatGPT sign-in with OpenAI is supported. Tasks send instructions, recent actions and screenshots of the selected display to OpenAI.',
-  '未检测到本机 Codex CLI，请先安装后再连接': 'Codex CLI was not found on this machine. Install it first.',
+  '无法运行 Codex CLI。若已安装，请用终端的 PATH 重新启动 Open Skydive。':
+    'Open Skydive could not run Codex CLI. If it works in your terminal, relaunch Open Skydive with the same PATH.',
   'Codex 账号尚未登录，请先在设置中点击登录': 'Codex account is not signed in. Click Sign in with Codex in Settings.',
   '当前 Codex 账号或套餐不可用，请检查账号状态': 'This Codex account or plan is unavailable. Check your account status.',
   'Codex 账号已达到用量或频率限制，请稍后重试': 'Codex account usage or rate limit reached. Try again later.',
@@ -838,8 +838,6 @@ const translations = {
   'Codex 连接中断或响应异常，请重试': 'Codex connection dropped or returned an invalid response. Retry.',
   'Codex 没有返回有效的规划结果': 'Codex did not return a valid plan.',
   '已取消操作。': 'Operation cancelled.',
-  '未检测到本机 Codex CLI。请先安装官方 Codex CLI，再点击刷新或测试。':
-    'Codex CLI was not found on this machine. Install the official Codex CLI, then refresh or test again.',
   '本机 Codex 尚未登录。请点击“登录 Codex 账号”完成官方登录流程。':
     'Codex is not signed in yet. Click Sign in with Codex to complete the official sign-in flow.',
   '当前 Codex 账号或套餐暂不可用，请核对账号状态或改用其他模型连接。':
@@ -915,7 +913,7 @@ const probeMessages = {
   network: '无法连接，请检查网络和服务地址。',
   busy: '请等待上一次测试完成。',
   cancelled: '已取消操作。',
-  codexMissing: '未检测到本机 Codex CLI。请先安装官方 Codex CLI，再点击刷新或测试。',
+  codexMissing: '无法运行 Codex CLI。若已安装，请用终端的 PATH 重新启动 Open Skydive。',
   codexUnauthenticated: '本机 Codex 尚未登录。请点击“登录 Codex 账号”完成官方登录流程。',
   codexAccountUnavailable: '当前 Codex 账号或套餐暂不可用，请核对账号状态或改用其他模型连接。',
   codexQuota: 'Codex 账号已达到当前用量或频率限制，请稍后再试。',
