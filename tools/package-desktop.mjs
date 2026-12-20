@@ -18,12 +18,13 @@ import {
   renameSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { modelName } from '../desktop/speech.mjs'
+import { modelManifest, modelName } from '../desktop/speech.mjs'
 import { manifest, root, sha256, stageApp } from './stage-app.mjs'
 
 export const PORTABLE_STEM = 'open-skydive-linux-x64'
@@ -322,8 +323,10 @@ async function runCli() {
     const home = join(stage, 'mock home')
     const model = join(home, '.cache/open-skydive', modelName)
     mkdirSync(model, { recursive: true })
-    for (const file of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'])
-      writeFileSync(join(model, file), 'x')
+    for (const [file, [size]] of Object.entries(modelManifest)) {
+      writeFileSync(join(model, file), '')
+      truncateSync(join(model, file), size)
+    }
     execFileSync(join(bundle, 'install-voice'), [join(home, 'unused.tar.bz2')], {
       cwd: home,
       env: { HOME: home, PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH },

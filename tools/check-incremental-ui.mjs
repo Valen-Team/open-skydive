@@ -109,6 +109,10 @@ export async function checkIncrementalUI(browser, origin, lang) {
         window.calls.push(op)
         if (op === 'boot' && fresh) return empty
         if (op === 'exit') return window.receive('configured', empty.settings)
+        if (op === 'importVoice') {
+          if (window.importError) return { error: window.importError }
+          return window.importResult || { canceled: true }
+        }
         if (op === 'installVoice') {
           if (!window.holdDownload) return { voice: true }
           window.downloadMode = data
@@ -449,6 +453,29 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.goto(url + '&fresh')
   await page.waitForSelector('body[data-ready=yes]')
   await $('welcomeVoice').click()
+  await $('launchImportVoice').click()
+  assert(await $('launchVoice').isEnabled())
+  assert(await $('launchVoiceState').isHidden())
+  await page.evaluate(() => { window.importError = '离线语音归档校验失败，请确认文件完整且为官方中英语音包' })
+  await $('launchImportVoice').click()
+  assert.match(await $('launchVoiceState').innerText(), lang === 'en' ? /SHA-256/ : /校验失败/)
+  assert(await $('launchMirrorRetry').isHidden())
+  await $('launchSettings').click()
+  assert.match(await $('voiceNote').innerText(), lang === 'en' ? /SHA-256/ : /校验失败/)
+  await page.evaluate(() => {
+    delete window.importError
+    window.importResult = { voice: true, voiceSource: 'cache' }
+  })
+  await $('importVoice').click()
+  assert(await $('downloadVoice').isHidden())
+  assert(await $('importVoice').isHidden())
+  await $('closeSettings').click()
+  assert(await $('checkPhrase').isEnabled())
+  assert.equal(await page.evaluate(() => window.calls.includes('installVoice')), false)
+
+  await page.goto(url + '&fresh')
+  await page.waitForSelector('body[data-ready=yes]')
+  await $('welcomeVoice').click()
   await page.evaluate(() => { window.holdDownload = true })
   await $('launchVoice').click()
   await emit('voiceProgress', '35.2 MB 27%')
@@ -460,6 +487,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   })
   assert(await noteInView(), 'Opening settings should show the current download')
   assert(await $('downloadVoice').isDisabled())
+  assert(await $('importVoice').isDisabled())
   assert.match(await $('voiceNote').innerText(), /35\.2 MB 27%/)
   await emit('voiceProgress', '70.4 MB 55%')
   await emit('displays', [])

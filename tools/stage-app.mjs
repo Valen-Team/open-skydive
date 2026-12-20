@@ -21,7 +21,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { modelFiles, modelName, modelSha256 } from '../desktop/speech.mjs'
+import { modelManifest, modelName, modelSha256 } from '../desktop/speech.mjs'
 import { resolveTarCommand } from './voice-install.mjs'
 
 export const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
@@ -158,16 +158,18 @@ export function sha256FileSync(file) {
   return hash.digest('hex')
 }
 
-// Allowlist only inference-required model artifacts validated by modelFiles()
-// (which enforces regular, non-empty, non-symlink files including bpe.model).
-// Upstream test scripts (test_onnx.py) and sample audio (test_wavs/) are never bundled.
-export function collectBundledVoiceFiles(dir) {
-  const files = modelFiles(dir)
-  if (!files) throw Error('Incomplete or invalid speech model directory: ' + dir)
-  const selected = [files.tokens, files.encoder, files.decoder, files.joiner]
-  const bpe = join(dir, 'bpe.model')
-  if (existsSync(bpe)) selected.push(bpe)
-  return selected.map((source) => ({ name: basename(source), source }))
+// A pre-extracted directory must contain the same payload as the pinned archive.
+export function collectBundledVoiceFiles(dir, expected = modelManifest) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+    throw Error('Incomplete or invalid speech model directory: ' + dir)
+  return Object.keys(modelManifest).map((name) => {
+    const source = join(dir, name)
+    const file = lstatSync(source, { throwIfNoEntry: false })
+    const [size, digest] = expected[name]
+    if (!file?.isFile() || file.size !== size || sha256FileSync(source) !== digest)
+      throw Error('Incomplete or invalid speech model file: ' + source)
+    return { name, source }
+  })
 }
 
 export async function verifyElectron(target, zip) {
@@ -190,6 +192,7 @@ export function stageApp(target, app, options = {}) {
     withVoice = null,
     resourcesDir = null,
     expectedSha256 = modelSha256,
+    expectedVoiceFiles = modelManifest,
     exec = execFileSync,
     platform = process.platform,
     env = process.env,
@@ -278,7 +281,7 @@ export function stageApp(target, app, options = {}) {
         throw Error('Expected a speech archive (.tar.bz2) or model directory: ' + voiceInput)
       }
 
-      const voiceEntries = collectBundledVoiceFiles(voiceSourceDir)
+      const voiceEntries = collectBundledVoiceFiles(voiceSourceDir, expectedVoiceFiles)
       const noticeSource = join(root, 'docs/licenses/x-asr-notice.txt')
       const licenseSource = join(root, 'tools/licenses/Apache-2.0.txt')
       add(noticeSource, 'NOTICE-x-asr-model.txt')

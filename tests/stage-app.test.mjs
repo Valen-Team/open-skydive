@@ -111,11 +111,18 @@ test('stageApp --with-voice bundles only inference files and licenses, excludes 
     // 1. Prepare a speech model directory containing both required inference files and upstream test artifacts.
     const voiceDir = join(temp, 'source-voice')
     mkdirSync(join(voiceDir, 'test_wavs'), { recursive: true })
-    writeFileSync(join(voiceDir, 'tokens.txt'), 'a 0\n')
-    writeFileSync(join(voiceDir, 'encoder.int8.onnx'), 'enc-bytes')
-    writeFileSync(join(voiceDir, 'decoder.onnx'), 'dec-bytes')
-    writeFileSync(join(voiceDir, 'joiner.int8.onnx'), 'joi-bytes')
-    writeFileSync(join(voiceDir, 'bpe.model'), 'bpe-bytes')
+    const payload = {
+      'tokens.txt': 'a 0\n',
+      'encoder.int8.onnx': 'enc-bytes',
+      'decoder.onnx': 'dec-bytes',
+      'joiner.int8.onnx': 'joi-bytes',
+      'bpe.model': 'bpe-bytes',
+    }
+    const expectedVoiceFiles = {}
+    for (const [name, data] of Object.entries(payload)) {
+      writeFileSync(join(voiceDir, name), data)
+      expectedVoiceFiles[name] = [data.length, createHash('sha256').update(data).digest('hex')]
+    }
     writeFileSync(join(voiceDir, 'test_onnx.py'), 'print("do not ship")')
     writeFileSync(join(voiceDir, 'test_wavs', '0.wav'), 'RIFF')
     writeFileSync(join(voiceDir, 'README.md'), 'upstream readme')
@@ -130,7 +137,8 @@ test('stageApp --with-voice bundles only inference files and licenses, excludes 
     // 3. With --with-voice (directory): bundles only inference files + Apache-2.0 license/notice into resources/voice/<modelName>.
     const fullResources = join(temp, 'full', 'resources')
     const fullApp = join(fullResources, 'app')
-    const fullFiles = stageApp(target, fullApp, { withVoice: voiceDir, resourcesDir: fullResources })
+    const options = { withVoice: voiceDir, expectedVoiceFiles }
+    const fullFiles = stageApp(target, fullApp, { ...options, resourcesDir: fullResources })
     const destVoice = join(fullResources, 'voice', modelName)
     for (const file of [
       'tokens.txt',
@@ -152,8 +160,15 @@ test('stageApp --with-voice bundles only inference files and licenses, excludes 
     assert.equal(fullFiles.some((f) => f.includes('test_onnx.py') || f.includes('test_wavs')), false)
 
     // 4. --check mode validates voice inputs without writing files.
-    const checked = stageApp(target, undefined, { withVoice: voiceDir })
+    const checked = stageApp(target, undefined, options)
     assert.ok(checked.some((f) => f.endsWith(join('voice', modelName, 'LICENSE-x-asr-model.txt'))))
+    assert.throws(() => stageApp(target, undefined, { withVoice: voiceDir }), /Incomplete or invalid/)
+    writeFileSync(join(voiceDir, 'decoder.onnx'), 'bad-bytes')
+    assert.throws(() => stageApp(target, undefined, options), /invalid speech model file: .*decoder.onnx/)
+    writeFileSync(join(voiceDir, 'decoder.onnx'), payload['decoder.onnx'])
+    unlinkSync(join(voiceDir, 'bpe.model'))
+    assert.throws(() => stageApp(target, undefined, options), /invalid speech model file: .*bpe.model/)
+    writeFileSync(join(voiceDir, 'bpe.model'), payload['bpe.model'])
 
     // 5. With --with-voice (.tar.bz2 archive): bad SHA-256 is rejected before tar runs; good SHA-256 extracts and filters cleanly.
     const archivePath = join(temp, 'pack.tar.bz2')
@@ -179,14 +194,12 @@ test('stageApp --with-voice bundles only inference files and licenses, excludes 
       withVoice: archivePath,
       resourcesDir: archiveResources,
       expectedSha256: goodSha,
+      expectedVoiceFiles,
       exec: (_cmd, args) => {
         extracts++
         const dest = join(args[args.indexOf('-C') + 1], modelName)
         mkdirSync(join(dest, 'test_wavs'), { recursive: true })
-        writeFileSync(join(dest, 'tokens.txt'), 't\n')
-        writeFileSync(join(dest, 'encoder.int8.onnx'), 'e')
-        writeFileSync(join(dest, 'decoder.onnx'), 'd')
-        writeFileSync(join(dest, 'joiner.int8.onnx'), 'j')
+        for (const [name, data] of Object.entries(payload)) writeFileSync(join(dest, name), data)
         writeFileSync(join(dest, 'test_onnx.py'), 'ignore')
         writeFileSync(join(dest, 'test_wavs', '0.wav'), 'ignore')
       },
@@ -201,17 +214,15 @@ test('stageApp --with-voice bundles only inference files and licenses, excludes 
     symlinkSync(voiceDir, linkedDir)
     assert.throws(() => stageApp(target, undefined, { withVoice: linkedDir }), /symbolic link/)
 
-    const badBpeDir = join(temp, 'bad-bpe-voice')
-    mkdirSync(badBpeDir, { recursive: true })
-    for (const file of ['tokens.txt', 'encoder.int8.onnx', 'decoder.onnx', 'joiner.int8.onnx']) {
-      writeFileSync(join(badBpeDir, file), 'ok')
+    writeFileSync(join(voiceDir, 'bpe.model'), '')
+    assert.throws(() => stageApp(target, undefined, options), /invalid speech model file: .*bpe.model/)
+    for (const name of ['tokens.txt', 'bpe.model']) {
+      unlinkSync(join(voiceDir, name))
+      symlinkSync(join(destVoice, name), join(voiceDir, name))
+      assert.throws(() => stageApp(target, undefined, options), /Incomplete or invalid/)
+      unlinkSync(join(voiceDir, name))
+      writeFileSync(join(voiceDir, name), payload[name])
     }
-    writeFileSync(join(badBpeDir, 'bpe.model'), '')
-    assert.throws(() => stageApp(target, undefined, { withVoice: badBpeDir }), /Incomplete or invalid/)
-
-    unlinkSync(join(badBpeDir, 'bpe.model'))
-    symlinkSync(join(voiceDir, 'bpe.model'), join(badBpeDir, 'bpe.model'))
-    assert.throws(() => stageApp(target, undefined, { withVoice: badBpeDir }), /Incomplete or invalid/)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

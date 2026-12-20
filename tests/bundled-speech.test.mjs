@@ -3,13 +3,16 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,6 +22,7 @@ import {
   bundledVoiceDirs,
   defaultModel,
   modelFiles,
+  modelManifest,
   modelName,
   resolveVoice,
   resolveVoiceDir,
@@ -30,13 +34,13 @@ import { parseBuildArgs } from '../tools/build-installers.mjs'
 import { parsePackageArgs } from '../tools/package-desktop.mjs'
 import { buildReleaseManifest, releaseAssetNames } from '../tools/release-manifest.mjs'
 
-function writeMockModel(dir, { includeBpe = true } = {}) {
+function writeMockModel(dir) {
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'tokens.txt'), 'a 0\n')
-  writeFileSync(join(dir, 'encoder.int8.onnx'), 'enc')
-  writeFileSync(join(dir, 'decoder.onnx'), 'dec')
-  writeFileSync(join(dir, 'joiner.int8.onnx'), 'joi')
-  if (includeBpe) writeFileSync(join(dir, 'bpe.model'), 'bpe')
+  // Sparse files exercise startup metadata checks without loading the model.
+  for (const [file, [size]] of Object.entries(modelManifest)) {
+    writeFileSync(join(dir, file), '')
+    truncateSync(join(dir, file), size)
+  }
   return dir
 }
 
@@ -78,10 +82,14 @@ test('resolveVoice enforces strict SKYDIVE_ASR_DIR > user cache > bundled priori
     })
     assert.equal(fromCache?.source, 'cache')
     assert.equal(fromCache?.dir, cacheModel)
+    writeFileSync(join(cacheModel, 'encoder-old.onnx'), '')
+    assert.deepEqual(resolveVoice(fromCache.dir)?.files, fromCache.files)
 
     // 4. Corrupt user cache (zero-byte, missing file, non-directory, or symlink) falls back to bundled voice without throwing.
     const damages = [
       () => writeFileSync(join(cacheModel, 'tokens.txt'), ''),
+      () => writeFileSync(join(cacheModel, 'decoder.onnx'), 'x'),
+      () => rmSync(join(cacheModel, 'bpe.model')),
       () => rmSync(join(cacheModel, 'joiner.int8.onnx'), { force: true }),
       () => {
         rmSync(cacheModel, { recursive: true, force: true })
@@ -120,6 +128,49 @@ test('resolveVoice enforces strict SKYDIVE_ASR_DIR > user cache > bundled priori
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
+})
+
+test('only an explicit model override may follow a directory link', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-link-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const resourcesPath = join(root, 'resources')
+  const bundled = writeMockModel(join(resourcesPath, 'voice', modelName))
+  const custom = writeMockModel(join(root, 'custom'))
+  const link = join(root, '.cache', 'open-skydive', modelName)
+  mkdirSync(join(root, '.cache', 'open-skydive'), { recursive: true })
+  symlinkSync(custom, link, process.platform === 'win32' ? 'junction' : 'dir')
+  const env = { HOME: root }
+  assert.equal(resolveVoice({ env, resourcesPath }).dir, bundled)
+  env.SKYDIVE_ASR_DIR = link
+  const resolved = resolveVoice({ env, resourcesPath })
+  assert.equal(resolved.source, 'env')
+  assert.equal(resolved.dir, realpathSync(custom))
+  assert.equal(modelFiles(link), undefined)
+  rmSync(custom, { recursive: true })
+  assert.equal(resolveVoice({ env, resourcesPath }), null)
+})
+
+test('unreadable cache falls back to the bundle without breaking boot or doctor', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-permissions-'))
+  const cache = writeMockModel(join(root, '.cache', 'open-skydive', modelName))
+  const resourcesPath = join(root, 'resources')
+  const bundled = writeMockModel(join(resourcesPath, 'voice', modelName))
+  t.after(() => {
+    chmodSync(cache, 0o700)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const env = { HOME: root }
+  chmodSync(cache, 0)
+  assert.equal(resolveVoice({ env, resourcesPath }).dir, bundled)
+  assert.equal(resolveVoice({ env, resourcesPath: '', appRoot: '' }), null)
+  assert.equal(resolveVoice({ env, resourcesPath, voicePath: cache }), null)
+  const report = await runDoctor({ env, resourcesPath, exec: async () => ({ stdout: '' }), checkTts: async () => ({ available: false }) })
+  assert.match(report.checks.find((item) => item.id === 'speech').detail, /bundled/)
+  chmodSync(cache, 0o700)
+  chmodSync(join(cache, 'tokens.txt'), 0)
+  assert.equal(resolveVoice({ env, resourcesPath }).dir, bundled)
 })
 
 test('cross-platform packaged resource paths map consistently to resources/voice/<modelName>', () => {
@@ -311,6 +362,8 @@ test('fresh install with empty HOME recognizes real Mandarin/English speech offl
     copyFileSync(join(root, 'tools', 'licenses', 'Apache-2.0.txt'), join(bundledDir, 'LICENSE-x-asr-model.txt'))
     assert.equal(existsSync(join(bundledDir, 'test_onnx.py')), false)
     assert.equal(existsSync(join(bundledDir, 'test_wavs')), false)
+    // The worker receives only the directory and must keep the selected model.
+    writeFileSync(join(bundledDir, 'encoder-old.onnx'), '')
 
     // Run recognition in a clean subprocess whose HOME has NO ~/.cache/open-skydive.
     const script = `

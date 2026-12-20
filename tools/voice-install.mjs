@@ -2,6 +2,7 @@
 import {
   createReadStream,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -9,14 +10,15 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve, win32 } from 'node:path'
+import { dirname, join, resolve, win32 } from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { defaultModel, modelFiles, modelName, modelSha256, voiceHome } from '../desktop/speech.mjs'
+import { modelFiles, modelName, modelSha256, voiceHome } from '../desktop/speech.mjs'
 import { downloadVoiceArchive, voiceArchiveUrl, VoiceSourceError } from './voice-download.mjs'
 
 function readWindowsEnv(env, name) {
@@ -99,8 +101,8 @@ export async function installVoice({
   platform = process.platform,
   env = process.env,
   exists = existsSync,
-  home,
-  target = defaultModel,
+  home = voiceHome,
+  target,
   expectedSha256 = modelSha256,
   checkFiles = modelFiles,
   log = console.log,
@@ -114,6 +116,7 @@ export async function installVoice({
       log('离线语音归档已就绪', dest)
       return false
     }
+    if (info) throw Error('Refusing to overwrite existing file: ' + dest)
     const parent = dirname(dest)
     mkdirSync(parent, { recursive: true })
     const temp = mkdtempSync(join(parent, 'download-'))
@@ -127,8 +130,8 @@ export async function installVoice({
         fetchImpl,
         log,
       })
-      rmSync(dest, { force: true })
-      renameSync(staged, dest)
+      // Publish only if the destination is still absent after the download.
+      linkSync(staged, dest)
       log('离线语音归档下载完成', dest)
       return true
     } finally {
@@ -136,20 +139,20 @@ export async function installVoice({
     }
   }
 
-  const resolvedTarget = resolve(target)
-  const resolvedHome = home ? resolve(home) : dirname(resolvedTarget)
-  if (checkFiles(resolvedTarget)) {
+  // Only the managed cache can be repaired in place. A matching basename
+  // does not make a caller-supplied directory ours to remove.
+  const managed = target === undefined
+  const resolvedTarget = resolve(target ?? join(home, modelName))
+  const resolvedHome = dirname(resolvedTarget)
+  if (managed && checkFiles(resolvedTarget, { pinned: true })) {
     log('本地语音包已就绪', resolvedTarget)
     return false
   }
   const targetInfo = lstatSync(resolvedTarget, { throwIfNoEntry: false })
-  if (
-    targetInfo?.isDirectory() &&
-    resolvedTarget !== resolve(defaultModel) &&
-    basename(resolvedTarget) !== modelName &&
-    readdirSync(resolvedTarget).length > 0
-  ) {
-    throw Error('Refusing to overwrite non-empty directory: ' + resolvedTarget)
+  if (!managed && targetInfo) {
+    if (!targetInfo.isDirectory()) throw Error('Expected an empty directory: ' + resolvedTarget)
+    if (readdirSync(resolvedTarget).length)
+      throw Error('Refusing to overwrite non-empty directory: ' + resolvedTarget)
   }
   mkdirSync(resolvedHome, { recursive: true })
   const temp = mkdtempSync(join(resolvedHome, 'download-'))
@@ -173,7 +176,9 @@ export async function installVoice({
     exec(resolveTarCommand({ platform, env, exists }), ['-xjf', file, '-C', temp], { windowsHide: true })
     const dir = join(temp, modelName)
     if (!checkFiles(dir)) throw Error('语音包缺少必要文件')
-    rmSync(resolvedTarget, { recursive: true, force: true })
+    if (managed) rmSync(resolvedTarget, { recursive: true, force: true })
+    // rmdir fails if another process populated the directory while we waited.
+    else if (targetInfo) rmdirSync(resolvedTarget)
     renameSync(dir, resolvedTarget)
     log('语音包安装完成', resolvedTarget)
     return true

@@ -172,7 +172,6 @@ test('reinstall repairs an incomplete, zero-byte or non-directory speech pack ta
         env: {},
         fetchImpl: async () => new Response(payload),
         home: root,
-        target,
         expectedSha256: sha,
         log: () => {},
       })
@@ -184,6 +183,35 @@ test('reinstall repairs an incomplete, zero-byte or non-directory speech pack ta
       rmSync(root, { recursive: true, force: true })
     }
   }
+})
+
+test('custom targets never erase files, even for model names or late writes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'skydive-voice-target-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const archive = join(root, 'archive.tar.bz2')
+  writeFileSync(archive, 'fixture')
+  const options = { archive, expectedSha256: createHash('sha256').update('fixture').digest('hex') }
+  const file = join(root, 'notes.txt')
+  writeFileSync(file, 'keep')
+  await assert.rejects(installVoice({ ...options, target: file }), /empty directory/)
+  await assert.rejects(installVoice({ downloadOnly: file }), /overwrite existing file/)
+  assert.equal(readFileSync(file, 'utf8'), 'keep')
+
+  const target = join(root, modelName)
+  mkdirSync(target)
+  const sentinel = join(target, 'notes.txt')
+  writeFileSync(sentinel, 'keep')
+  await assert.rejects(installVoice({ ...options, target }), /non-empty directory/)
+  assert.equal(readFileSync(sentinel, 'utf8'), 'keep')
+  rmSync(sentinel)
+  const exec = (_, args) => {
+    writeFileSync(sentinel, 'arrived during extraction')
+    const staged = join(args.at(-1), modelName)
+    mkdirSync(staged)
+    for (const f of ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx']) writeFileSync(join(staged, f), 'ok')
+  }
+  await assert.rejects(installVoice({ ...options, target, exec }), /ENOTEMPTY|EEXIST/)
+  assert.equal(readFileSync(sentinel, 'utf8'), 'arrived during extraction')
 })
 
 test('modelFiles rejects zero-byte token or ONNX files', () => {
