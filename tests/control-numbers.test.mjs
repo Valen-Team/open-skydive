@@ -5,6 +5,8 @@ import { quickPlan } from '../src/fast.mjs'
 import { Session } from '../src/session.mjs'
 import { evaluateApproval } from '../src/safety-floor.mjs'
 import { createAxContext, isAxClick } from '../src/actions.mjs'
+import { createMacAxReader } from '../desktop/ax-macos.mjs'
+import { makeFakeAxApi } from '../tools/ax-test-helpers.mjs'
 import { createLocalAxAccess } from '../desktop/ax.mjs'
 import { Control, createDryRunDriver } from '../desktop/control.mjs'
 import { openMac } from '../desktop/macos.mjs'
@@ -152,12 +154,11 @@ function makeHarness({
     plan() {
       throw Error('remote model planner must never be called for offline control numbers')
     },
-    controlNumbers: (op, signal) => (op === 'hide' ? controller.hide('command') : controller.show(signal)),
+    controlNumbers: (op, signal) => op === 'hide' ? controller.hide('command') : controller[op](signal),
     resolveControlNumber: (cmd, signal) => controller.resolveNumber(cmd.number, cmd.gesture, signal),
     resolveControlName: (cmd, signal) => controller.resolveByName(cmd.label, cmd.gesture, signal),
     invalidateControlNumbers: (reason) => controller.invalidate(reason),
     onControlNumberActionComplete: () => controller.onActionComplete(),
-    hasControlNumbers: () => controller.hasActive(),
     hitTest: (req, signal) => localAx.hitTest(req, signal),
     previewAnnotation: (a) => {
       overlayEvents.push(a)
@@ -951,4 +952,139 @@ test('main.mjs invalidates controlNumbers on tray emergency-stop, external MCP c
   h.session.interrupt('cancelled')
   assert.equal(settledOutcome?.status, 'cancelled')
   assert.equal(settledOutcome?.executed, false)
+})
+
+test('local numbering uses the native reader before model caps and finds a second Save at the end', async () => {
+  const children = Array.from({ length: 48 }, (_, i) => 'btn' + i)
+  const nodes = new Map([
+    ['app', { AXRole: 'AXApplication' }],
+    ['win1', { AXRole: 'AXWindow', cgWinId: 10, rect: AREA, children }],
+  ])
+  for (const [i, id] of children.entries()) {
+    nodes.set(id, {
+      parent: 'win1', window: 'win1', AXRole: 'AXButton', AXEnabled: true, AXIdentifier: id,
+      AXTitle: i === 0 || i === 47 ? 'Save' : 'Long control ' + id + ' ' + 'a'.repeat(60),
+      rect: { x: AREA.x + 10 + (i % 6) * 155, y: AREA.y + 10 + Math.floor(i / 6) * 70, width: 140, height: 36 },
+    })
+  }
+  const windows = [{ id: 10, pid: 5000, layer: 0, alpha: 1, rect: AREA }]
+  const reader = createMacAxReader(makeFakeAxApi({ pid: 5000, windows, nodes }), () => 0)
+  const h = makeHarness({ focusToken: 5000, observation: (request) => reader.snapshot(request) })
+  const capped = await h.localAx.snapshot()
+  assert.ok(capped.stats.skippedCapped > 0)
+  assert.equal((await h.controller.show()).count, 48)
+  assert.equal((await h.controller.resolveNumber(48)).item.name, 'Save')
+  const result = await h.controller.resolveByName('Save')
+  assert.equal(result.status, 'disambiguate')
+  assert.deepEqual(result.items.map((item) => item.id), ['c1', 'c48'])
+  assert.equal(h.performed.length, 0)
+  h.setObservation((request) => reader.snapshot({ ...request, maxVisited: 20 }))
+  await assert.rejects(h.controller.resolveByName('Save'), /无法确认名称唯一/)
+})
+
+const saveButton = () => makeObservation([makeCandidate({ id: 'save', name: 'Save', rx: 280, ry: 240 })])
+
+test('late captures cannot restore badges or resolve by name after cancellation or supersession', async () => {
+  for (const cancel of [
+    (h) => h.session.escape(),
+    (h) => h.controller.invalidate('stopped'),
+    (h) => h.controller.hide(),
+    (h) => h.controller.notifyScroll(),
+    (h) => h.controller.notifyAreaChanged(),
+    (h) => h.controller.observeFocus(100),
+    (h) => h.setLocalAx(false),
+  ]) {
+    const delayed = Promise.withResolvers()
+    const h = makeHarness({ observation: () => delayed.promise })
+    const showing = h.controller.show()
+    cancel(h)
+    delayed.resolve({ ok: true, observation: saveButton() })
+    assert.equal((await showing).ok, false)
+    assert.equal(h.controller.hasActive(), false)
+    assert.equal(h.overlayEvents.some((item) => item.name === 'controlNumbers'), false)
+    assert.equal(h.localAx.getCached(), null)
+  }
+  const delayed = Promise.withResolvers()
+  const h = makeHarness({ observation: () => delayed.promise })
+  const lookup = h.controller.resolveByName('Save')
+  h.setObservation(makeObservation([makeCandidate({ id: 'new', name: 'Open', rx: 320, ry: 240 })]))
+  await h.controller.show()
+  delayed.resolve({ ok: true, observation: saveButton() })
+  await assert.rejects(lookup, /已取消/)
+  assert.equal((await h.controller.resolveNumber(1)).item.name, 'Open')
+})
+
+test('shortcut and IPC never replace an approval, even if a capture started before review', async () => {
+  const delayed = Promise.withResolvers()
+  const h = makeHarness({ observation: () => delayed.promise, config: { askPolicy: 'always' } })
+  const showing = h.session.changeControlNumbers('toggle')
+  const pending = h.session.submit('点击 300,300')
+  await new Promise((resolve) => setImmediate(resolve))
+  const review = h.session.state
+  assert.equal(review.phase, 'review')
+  for (const op of ['show', 'hide', 'toggle']) {
+    assert.equal((await h.session.changeControlNumbers(op)).reason, 'busy')
+  }
+  delayed.resolve({ ok: true, observation: saveButton() })
+  assert.equal((await showing).ok, false)
+  assert.equal(h.session.state, review)
+  assert.equal(h.session.approval.id, review.id)
+  assert.equal(h.controller.hasActive(), false)
+  assert.equal(h.snapshotCalls.length, 1)
+  h.session.review(review.id, false)
+  await pending
+  assert.equal(h.performed.length, 0)
+})
+
+test('circling preserves usable badges, rejecting an approval clears the locked snapshot', async () => {
+  const h = makeHarness({ observation: saveButton(), config: { askPolicy: 'always' } })
+  assert.equal((await h.session.changeControlNumbers('toggle')).count, 1)
+  await h.session.submit('圈出编号 1')
+  assert.equal(h.controller.hasActive(), true)
+  for (const accept of [false, true]) {
+    const pending = h.session.submit('点击编号 1')
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(h.session.state.phase, 'review')
+    assert.equal((await h.session.changeControlNumbers('toggle')).reason, 'busy')
+    h.session.review(h.session.state.id, accept)
+    await pending
+    assert.equal(h.controller.hasActive(), false)
+    assert.equal(h.overlayEvents.at(-1).name, 'clearControlNumbers')
+    if (!accept) await h.session.submit('显示编号')
+  }
+  assert.deepEqual(h.performed.map(({ action }) => action.name), ['mark', 'click'])
+})
+
+test('dry-run driver supplies read-only focus to local AX while refusing every input', async () => {
+  for (const [platform, token] of [['darwin', 5000], ['win32', '123:5000'], ['linux', 123]]) {
+    let closed = false
+    const driver = createDryRunDriver({}, { bounds: AREA }, {
+      foreground: () => token,
+      focusPid: (id) => id === 123 ? 5000 : null,
+      close: () => { closed = true },
+    })
+    const config = executionSettings({ mode: 'local', desktop: true, localAx: true, dryRun: true }, {}, false, false, { platform, env: {} })
+    assert.equal(config.axTree, false)
+    assert.equal(driver.capabilities.focusTracking, true)
+    assert.equal(driver.capabilities.windowActivation, false)
+    const args = { getConfig: () => config, getFocusToken: driver.foreground, getArea: () => AREA }
+    const localAx = createLocalAxAccess({
+      ...args, runtime: { platform, env: {} }, hasControl: () => true, resolvePid: driver.focusPid,
+      getCollector: () => ({
+        snapshot(request) {
+          assert.equal(request.pid, 5000)
+          return { ok: true, observation: saveButton() }
+        },
+      }),
+    })
+    const controller = createControlNumberController({ ...args, localAx })
+    assert.equal((await controller.show()).count, 1)
+    assert.equal((await controller.resolveNumber(1)).item.name, 'Save')
+    for (const method of ['activate', 'move', 'button', 'wheel', 'key', 'type']) {
+      assert.throws(() => driver[method](), /禁止真实系统输入/)
+    }
+    driver.close()
+    assert.equal(closed, true)
+    assert.equal(driver.foreground(), null)
+  }
 })

@@ -11,9 +11,9 @@ import {
   sameDisplayMetrics,
   sameRect,
 } from './virtual-pointer.mjs'
-import { openX11 } from './x11.mjs'
-import { openMac } from './macos.mjs'
-import { openWindows } from './windows.mjs'
+import { openX11, openX11Focus } from './x11.mjs'
+import { openMac, openMacFocus } from './macos.mjs'
+import { openWindows, openWindowsFocus } from './windows.mjs'
 import { assertScreenUnlocked } from './window-policy.mjs'
 
 function contains(rect, p) {
@@ -86,7 +86,7 @@ export function normalizeCapabilities(raw) {
   })
 }
 
-export function createDryRunDriver(platform, display) {
+export function createDryRunDriver(platform, display, focus = null) {
   let closed = false
   const refuse = () => {
     throw Error('预演模式下禁止真实系统输入')
@@ -110,7 +110,7 @@ export function createDryRunDriver(platform, display) {
       emergencyStop: true,
       takeoverDetection: false,
       pointerBorrowReturn: false,
-      focusTracking: false,
+      focusTracking: Boolean(focus),
       windowActivation: false,
       pointerInject: false,
       keyboardInject: false,
@@ -127,7 +127,8 @@ export function createDryRunDriver(platform, display) {
         buttons: 0,
       }
     },
-    foreground: () => null,
+    foreground: () => closed ? null : focus?.foreground() ?? null,
+    focusPid: (id) => closed ? null : focus?.focusPid?.(id) ?? null,
     windowBounds: () => null,
     focusName: () => '',
     activate: refuse,
@@ -137,6 +138,7 @@ export function createDryRunDriver(platform, display) {
     key: refuse,
     type: refuse,
     close() {
+      if (!closed) focus?.close?.()
       closed = true
     },
   }
@@ -208,7 +210,11 @@ export class Control {
     this.abortController = new AbortController()
     const open = adapter ?? (this.dryRun ? createDryRunDriver : { darwin: openMac, linux: openX11, win32: openWindows }[os])
     if (!open) throw Error('此系统暂不支持控制桌面')
-    this.driver = open(platform, this.display)
+    // Plain dry runs need no native permissions. Local AX gets a read-only focus source.
+    const readFocus = open === createDryRunDriver && callbacks.localAx
+      ? { darwin: openMacFocus, linux: openX11Focus, win32: openWindowsFocus }[os]
+      : null
+    this.driver = open(platform, this.display, readFocus?.())
     this.capabilities = normalizeCapabilities(
       this.dryRun && !this.driver.capabilities
         ? {

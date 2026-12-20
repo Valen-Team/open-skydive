@@ -111,6 +111,27 @@ export function createWindowsKeyStateReader(api) {
   }
 }
 
+function foregroundApi(lib) {
+  const owner = lib.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
+  return {
+    current: lib.func('uintptr_t GetForegroundWindow()'),
+    owner(hwnd) {
+      const pid = [0]
+      return owner(hwnd, pid) ? pid[0] : 0
+    },
+  }
+}
+
+function windowToken(api, hwnd) {
+  const pid = hwnd && api.owner(hwnd)
+  return pid && pid !== process.pid ? String(hwnd) + ':' + pid : null
+}
+
+export function openWindowsFocus() {
+  const api = foregroundApi(createRequire(import.meta.url)('koffi').load('user32.dll'))
+  return { foreground: () => windowToken(api, api.current()) }
+}
+
 function user32() {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
     throw Error('此系统暂不支持控制桌面')
@@ -120,7 +141,6 @@ function user32() {
   const open = kernel.func('void *OpenProcess(uint32_t, int, uint32_t)')
   const image = kernel.func('int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)')
   const close = kernel.func('int CloseHandle(void *)')
-  const owner = lib.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const lastInput = lib.func('int GetLastInputInfo(void *)')
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
   const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
@@ -144,17 +164,13 @@ function user32() {
       const bottom = rectBuf.readInt32LE(12)
       return right > left && bottom > top ? { left, top, right, bottom } : null
     },
-    current: lib.func('uintptr_t GetForegroundWindow()'),
+    ...foregroundApi(lib),
     rootAt: (pos) => ancestor(windowFromPoint(pos), 2), // GA_ROOT
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
     metric: lib.func('int GetSystemMetrics(int)'),
     send: lib.func('uint32_t SendInput(uint32_t, const void *, int)'),
-    owner(hwnd) {
-      const pid = [0]
-      return owner(hwnd, pid) ? pid[0] : 0
-    },
     processName(pid) {
       const handle = open(0x1000, 0, pid) // PROCESS_QUERY_LIMITED_INFORMATION
       if (!handle) return
@@ -267,10 +283,7 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       syntheticUntil = now() + SYNTHETIC_GRACE_MS
     }
   }
-  const windowId = (hwnd) => {
-    const pid = hwnd && api.owner(hwnd)
-    return pid && pid !== process.pid ? String(hwnd) + ':' + pid : null
-  }
+  const windowId = (hwnd) => windowToken(api, hwnd)
   const foreground = () => (closed ? null : windowId(api.current()))
   const guardFocus = (target, child) => {
     available()

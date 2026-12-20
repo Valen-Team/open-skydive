@@ -707,8 +707,32 @@ export class Session {
     this.publish(this.state)
   }
 
+  // Shortcut and IPC requests must never replace a running task's approval UI.
+  async changeControlNumbers(action) {
+    if (this.task || this.approval) return { ok: false, reason: 'busy' }
+    const op = action === 'show' || action === 'hide' ? action : 'toggle'
+    const controller = new AbortController()
+    this.numberRequest?.abort()
+    this.numberRequest = controller
+    let result
+    try {
+      result = await this.host.controlNumbers(op, controller.signal)
+    } catch (error) {
+      result = { ok: false, message: error.message }
+    }
+    if (controller.signal.aborted) return { ok: false, reason: 'superseded' }
+    this.numberRequest = null
+    if (result.message && !this.task && !this.approval) {
+      this.update(result.ok ? 'done' : 'error', result.message)
+    }
+    return result
+  }
+
   interrupt(reason = 'cancelled') {
+    this.numberRequest?.abort()
+    this.numberRequest = null
     if (this.task) {
+      if (this.task.localControlAction) this.host.invalidateControlNumbers?.(reason)
       if (this.task.live) {
         const acted = !this.config.dryRun && this.task.history.some(isInput)
         settleLiveTask(
@@ -1239,57 +1263,44 @@ export class Session {
           (item?.number ? '#' + item.number + ' ' : '') + (item?.name || describe(resolved.action))
         const msg = prefix + targetText.trim()
         if (task.pending.length === 1 && task.pending[0].name === 'done') {
-          task.pending[0] = { name: 'done', text: msg }
+          task.pending[0] = { name: 'done', text: msg, controlPreview: true }
         }
       }
-      if (a.name === 'controlNumber') {
+      const byName = a.name === 'locate' && cfg.desktop && cfg.localAx && this.host.resolveControlName
+      if (a.name === 'controlNumber' || byName) {
         task.skipMemory = true
-        if (!cfg.desktop || typeof this.host.resolveControlNumber !== 'function') {
+        if (!cfg.desktop || (!byName && !this.host.resolveControlNumber)) {
           throw Error('控件编号仅在桌面模式下可用，请先切换到桌面屏幕。')
         }
-        this.update('thinking', '#' + a.number)
+        this.update('thinking', byName ? a.label : '#' + a.number)
         signal.throwIfAborted()
-        const resolved = await untilAbort(this.host.resolveControlNumber(a, signal), signal)
+        const request = byName ? this.host.resolveControlName(a, signal) : this.host.resolveControlNumber(a, signal)
+        const resolved = await untilAbort(request, signal)
         signal.throwIfAborted()
-        if ((cfg.guide || cfg.dryRun) && a.gesture !== 'mark') {
-          previewControlTarget(resolved, a.gesture)
-          continue
+        if (resolved.status === 'disambiguate') {
+          this.update('done', resolved.message, { disambiguate: true, candidates: resolved.items })
+          this.controller = this.task = null
+          return
         }
-        task.axContext = resolved.axContext
-        task.localVerify = resolved.verify ?? null
-        task.localNearProtected = Boolean(resolved.nearProtected)
-        task.localControlAction = true
-        a = resolved.action
-      }
-      if (a.name === 'locate') {
-        if (cfg.desktop && cfg.localAx && typeof this.host.resolveControlName === 'function') {
-          task.skipMemory = true
-          this.update('thinking', a.label)
-          signal.throwIfAborted()
-          const resolved = await untilAbort(this.host.resolveControlName(a, signal), signal)
-          signal.throwIfAborted()
-          if (resolved?.status === 'disambiguate') {
-            this.update('done', resolved.message, { disambiguate: true, candidates: resolved.items })
-            this.controller = this.task = null
-            return
-          }
-          if ((cfg.guide || cfg.dryRun) && a.gesture !== 'mark') {
+        // Marks borrow coordinates only. The controller keeps its binding for the next command.
+        if (a.gesture !== 'mark') {
+          if (cfg.guide || cfg.dryRun) {
             previewControlTarget(resolved, a.gesture)
             continue
           }
           task.axContext = resolved.axContext
-          task.localVerify = resolved.verify ?? null
+          task.localVerify = resolved.verify
           task.localNearProtected = Boolean(resolved.nearProtected)
           task.localControlAction = true
-          a = resolved.action
-        } else {
-          if (!cfg.desktop || !cfg.localOcr) throw Error('请在设置中启用本地文字定位或本地控件读取')
-          this.update('thinking', a.label)
-          signal.throwIfAborted()
-          a = action(await this.host.locate(a, signal))
-          signal.throwIfAborted()
-          if (a.name !== task.pending[0].gesture) throw Error('文字定位结果无效')
         }
+        a = resolved.action
+      } else if (a.name === 'locate') {
+        if (!cfg.desktop || !cfg.localOcr) throw Error('请在设置中启用本地文字定位或本地控件读取')
+        this.update('thinking', a.label)
+        signal.throwIfAborted()
+        a = action(await this.host.locate(a, signal))
+        signal.throwIfAborted()
+        if (a.name !== task.pending[0].gesture) throw Error('文字定位结果无效')
       }
       if (a.name === 'movePanel' && !cfg.desktop) throw Error('只能在桌面模式下移动控制条')
       if (cfg.guide && !visibleOnly.has(a.name)) throw Error('仅标注模式下不能操作界面，请改用“圈出”或“指出”')
@@ -1347,12 +1358,9 @@ export class Session {
         }
         if (cfg.dryRun) {
           const previewed = task.history.filter((step) => !visibleOnly.has(step.name)).map(describe)
-          const message =
-            cleanDone !== '已完成'
-              ? cleanDone
-              : previewed.length
-                ? '预演完成（未执行真实输入）：' + previewed.join(' → ')
-                : cleanDone
+          const message = previewed.length && !a.controlPreview
+            ? '预演完成（未执行真实输入）：' + previewed.join(' → ')
+            : cleanDone
           this.update('done', message, { dryRun: true, executed: false, previewed })
         } else {
           this.update('done', cleanDone)
@@ -1782,7 +1790,7 @@ export class Session {
             task.axContext = null
           }
           if (task.localControlAction) {
-            if (isInput(a)) this.host.onControlNumberActionComplete?.()
+            this.host.onControlNumberActionComplete?.()
             task.localVerify = null
             task.localNearProtected = false
             task.localControlAction = false

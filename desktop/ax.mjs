@@ -308,6 +308,9 @@ export function createLocalAxAccess({
     const displays = getDisplays?.() ?? null
     const res = await collector.snapshot(
       {
+        // Local numbering needs all visited candidates for sorting and name disambiguation.
+        // Keep the reader's traversal and time limits, and the default caps for model requests.
+        ...(options.controlNumbers ? { maxPromptChars: Infinity, maxNodes: Infinity } : {}),
         ...target,
         area: startArea,
         panels: startPanels,

@@ -462,7 +462,7 @@ export function createControlNumberController({
   getFocusToken = () => null,
   getArea = () => null,
   getPanels = () => [],
-  getOccluders = () => [],
+  getOccluders,
   overlay = () => {},
   onStateChange = () => {},
   maxCount = MAX_CONTROL_NUMBERS,
@@ -470,14 +470,14 @@ export function createControlNumberController({
 } = {}) {
   let snapshot = null
   let lastInvalidationReason = null
-  let seq = 0
+  let pending = null
 
   function emitState() {
     onStateChange(getState())
   }
 
   function getState() {
-    if (!snapshot) {
+    if (!snapshot || snapshot.mode === 'single') {
       return {
         active: false,
         mode: null,
@@ -499,12 +499,14 @@ export function createControlNumberController({
 
   function invalidate(reason = 'cleared') {
     const hadSnapshot = Boolean(snapshot)
+    const capturing = Boolean(pending)
+    pending = null
     if (snapshot) {
       snapshot.axContext?.invalidate?.()
       snapshot = null
     }
     lastInvalidationReason = reason
-    if (reason === 'local_ax_disabled' || reason === 'scope_changed' || reason === 'area_changed') {
+    if (capturing || reason === 'local_ax_disabled' || reason === 'scope_changed' || reason === 'area_changed') {
       localAx?.clear?.()
     }
     overlay?.({ name: 'clearControlNumbers' })
@@ -590,10 +592,23 @@ export function createControlNumberController({
     }
   }
 
-  async function captureFresh(signal, { limit = maxCount } = {}) {
+  async function captureFresh(signal, limit, apply) {
     assertLocalAxReady()
-    const res = await localAx.snapshot({}, signal)
-    signal?.throwIfAborted()
+    // Starting a read replaces the AX cache, so the previous badges are no longer usable.
+    if (snapshot) invalidate('refresh')
+    const request = { focus: getFocusToken?.() }
+    pending = request
+    let res
+    try {
+      res = await localAx.snapshot({ controlNumbers: true }, signal)
+      signal?.throwIfAborted()
+    } catch (error) {
+      if (pending !== request) return { ok: false, reason: 'superseded' }
+      pending = null
+      throw error
+    }
+    if (pending !== request) return { ok: false, reason: 'superseded' }
+    pending = null
     if (!res?.ok || !res.observation) {
       invalidate(res?.reason || 'ax_unavailable')
       return {
@@ -604,24 +619,28 @@ export function createControlNumberController({
           '无法读取当前窗口控件，未生成编号，也不会猜测坐标。' + LOCAL_COMMANDS_HINT,
       }
     }
-    const focusToken = res.focusToken !== undefined ? res.focusToken : getFocusToken?.()
+    if (request.focus !== getFocusToken?.()) {
+      invalidate('focus_changed')
+      return { ok: false, reason: 'focus_changed', message: INVALIDATION_MESSAGES.focus_changed }
+    }
+    const focusToken = request.focus
     const area = res.area ?? getArea?.() ?? res.observation.scope?.area ?? null
     const panels = res.panels ?? getPanels?.() ?? res.observation.scope?.panels ?? []
-    const occluders = getOccluders?.() ?? res.observation.occluders ?? []
+    const occluders = getOccluders?.()
     const selected = selectControlNumberTargets(res.observation, {
       area,
       panels,
       occluders,
       maxCount: limit,
     })
-    return {
-      ok: true,
+    const stats = res.stats
+    return apply({
+      partial: Boolean(stats?.skippedCapped || stats?.nodeCapped || stats?.depthCapped),
       observation: res.observation,
       focusToken,
       area: area ? { ...area } : null,
-      panels: Array.isArray(panels) ? panels.map((p) => ({ ...p })) : [],
       selected,
-    }
+    })
   }
 
   function scopedObservation(observation, items) {
@@ -636,35 +655,21 @@ export function createControlNumberController({
     }
   }
 
-  function installSnapshot({ observation, focusToken, area, panels, items, mode, queryLabel = '', readOnly = false }) {
-    if (snapshot) snapshot.axContext?.invalidate?.()
+  function installSnapshot({ observation, focusToken, area, selected }, items, mode, queryLabel = '') {
     const axContext = createAxContext(scopedObservation(observation, items), { maxPromptChars: Infinity })
-    snapshot = {
-      id: ++seq,
-      mode,
-      queryLabel,
-      focusToken,
-      area,
-      panels,
-      observation,
-      axContext,
-      items,
-      readOnly,
-      createdAt: performance.now(),
-    }
+    snapshot = { mode, queryLabel, focusToken, area, axContext, items, readOnly: selected.readOnly }
     lastInvalidationReason = null
-    overlay?.({
-      name: 'controlNumbers',
-      mode,
-      items: toOverlayItems(items),
-    })
+    if (mode === 'single') overlay({ name: 'clearControlNumbers' })
+    else overlay({ name: 'controlNumbers', mode, items: toOverlayItems(items) })
     emitState()
     return snapshot
   }
 
-  async function show(signal) {
-    const cap = await captureFresh(signal)
-    if (!cap.ok) return cap
+  function show(signal) {
+    return captureFresh(signal, maxCount, showSnapshot)
+  }
+
+  function showSnapshot(cap) {
     const { selected } = cap
     if (!selected.items.length) {
       invalidate(selected.reason || 'no_targets')
@@ -674,15 +679,7 @@ export function createControlNumberController({
           : '当前窗口没有可验证的交互控件（如纯画布或受限窗口），未生成编号，也不会猜测坐标。' + LOCAL_COMMANDS_HINT
       return { ok: false, reason: selected.reason || 'no_targets', count: 0, items: [], message }
     }
-    installSnapshot({
-      observation: cap.observation,
-      focusToken: cap.focusToken,
-      area: cap.area,
-      panels: cap.panels,
-      items: selected.items,
-      mode: 'all',
-      readOnly: selected.readOnly,
-    })
+    installSnapshot(cap, selected.items, 'all')
     const suffix = selected.truncated ? `（已按阅读顺序显示前 ${selected.items.length} 个）` : ''
     const message = `已标出 ${selected.items.length} 个控件编号${suffix}，请说“点击编号 1”或“圈出编号 1”`
     return {
@@ -701,7 +698,7 @@ export function createControlNumberController({
   }
 
   async function toggle(signal) {
-    if (snapshot) return hide('toggle')
+    if (pending || (snapshot && snapshot.mode !== 'single')) return hide('toggle')
     return show(signal)
   }
 
@@ -743,8 +740,12 @@ export function createControlNumberController({
   async function resolveByName(label, gesture = 'click', signal) {
     const cleanLabel = String(label || '').trim()
     if (!cleanLabel) throw Error('请提供控件名称')
-    const cap = await captureFresh(signal, { limit: Infinity })
-    if (!cap.ok) throw Error(cap.message)
+    const result = await captureFresh(signal, Infinity, (cap) => resolveNameSnapshot(cap, cleanLabel, gesture))
+    if (!result.status) throw Error(result.message || '控件读取已取消，请重新说“显示编号”')
+    return result
+  }
+
+  function resolveNameSnapshot(cap, cleanLabel, gesture) {
     const { selected } = cap
     if (!selected.items.length) {
       invalidate(selected.reason || 'no_targets')
@@ -759,6 +760,10 @@ export function createControlNumberController({
         `未找到名为「${cleanLabel}」的可验证控件，不会猜测坐标。可先说“显示编号”查看可用控件。`,
       )
     }
+    if (matches.length === 1 && cap.partial) {
+      invalidate('incomplete')
+      throw Error('未能读取全部控件，无法确认名称唯一。请说“显示编号”后按编号选择。')
+    }
     if (matches.length >= 2) {
       const placed = []
       const candidates = matches.slice(0, maxCount).map((entry, idx) => {
@@ -772,16 +777,7 @@ export function createControlNumberController({
         placed.push(numbered)
         return numbered
       })
-      installSnapshot({
-        observation: cap.observation,
-        focusToken: cap.focusToken,
-        area: cap.area,
-        panels: cap.panels,
-        items: candidates,
-        mode: 'disambiguate',
-        queryLabel: cleanLabel,
-        readOnly: selected.readOnly,
-      })
+      installSnapshot(cap, candidates, 'disambiguate', cleanLabel)
       const verb = GESTURE_VERBS[gesture] || '点击'
       const promptChoices =
         candidates.length === 2
@@ -801,26 +797,9 @@ export function createControlNumberController({
       invalidate('read_only')
       throw Error('当前会话无法可靠核验窗口遮挡，仅支持只读观察，无法点击该控件')
     }
-    // Store single-item snapshot internally (without flooding overlay with all badges)
-    // so live focus/area/scroll/Esc invalidation protects the pending approval.
-    if (snapshot) snapshot.axContext?.invalidate?.()
-    const axContext = createAxContext(scopedObservation(cap.observation, [match]), { maxPromptChars: Infinity })
-    const singleSnap = {
-      id: ++seq,
-      mode: 'single',
-      queryLabel: cleanLabel,
-      focusToken: cap.focusToken,
-      area: cap.area,
-      panels: cap.panels,
-      observation: cap.observation,
-      axContext,
-      items: [match],
-      readOnly: selected.readOnly,
-      createdAt: performance.now(),
-    }
-    snapshot = singleSnap
-    lastInvalidationReason = null
-    overlay?.({ name: 'clearControlNumbers' })
+    // Track the binding during approval without showing a numbered badge.
+    const singleSnap = installSnapshot(cap, [match], 'single', cleanLabel)
+    const { axContext } = singleSnap
     const built = buildBoundAction(match, gesture, axContext, {
       nearProtected: match.nearProtected,
       showNumber: false,
@@ -846,21 +825,21 @@ export function createControlNumberController({
     resolveByName,
     invalidate,
     observeFocus(token) {
-      if (snapshot && token !== snapshot.focusToken) {
+      if ((pending && token !== pending.focus) || (snapshot && token !== snapshot.focusToken)) {
         invalidate('focus_changed')
       }
     },
     notifyScroll() {
-      if (snapshot) invalidate('scroll')
+      if (pending || snapshot) invalidate('scroll')
     },
     notifyAreaChanged() {
-      if (snapshot) invalidate('area_changed')
+      if (pending || snapshot) invalidate('area_changed')
     },
     notifyLocalAxChanged(enabled) {
       if (!enabled) invalidate('local_ax_disabled')
     },
     onActionComplete() {
-      if (snapshot) invalidate('executed')
+      if (pending || snapshot) invalidate('executed')
     },
   }
 }

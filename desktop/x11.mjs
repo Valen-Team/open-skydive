@@ -451,13 +451,40 @@ export function createX11WindowStackReader(koffiRef = null, env = process.env) {
   }
 }
 
-function x11Api() {
+export function openX11Focus() {
+  return x11Api(true)
+}
+
+function x11Api(focusOnly = false) {
   if (!process.env.DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland') throw Error('桌面控制需要 X11 会话')
   const koffi = createRequire(import.meta.url)('koffi')
   const x = koffi.load('libX11.so.6')
-  const test = koffi.load('libXtst.so.6')
   const open = x.func('void *XOpenDisplay(const char *)')
   const close = x.func('int XCloseDisplay(void *)')
+  const rootWindow = x.func('unsigned long XDefaultRootWindow(void *)')
+  const getFocus = x.func('int XGetInputFocus(void *, _Out_ unsigned long *, _Out_ int *)')
+  const focus = (connection, windows) => ({
+    close: () => close(connection),
+    foreground() {
+      const id = [0]
+      getFocus(connection, id, [0])
+      return Number(id[0]) > 1 ? Number(id[0]) : null
+    },
+    focusPid: (id) => windows().focusPid(id),
+  })
+  function connect() {
+    const connection = open(null)
+    if (!connection) throw Error('无法连接 X11 显示器')
+    const root = rootWindow(connection)
+    let reader
+    const windows = () => (reader ??= windowReader(koffi, connection, root))
+    return { connection, root, windows }
+  }
+  if (focusOnly) {
+    const { connection, windows } = connect()
+    return focus(connection, windows)
+  }
+  const test = koffi.load('libXtst.so.6')
   const sync = x.func('int XSync(void *, int)')
   const symbol = x.func('unsigned long XStringToKeysym(const char *)')
   const code = x.func('unsigned char XKeysymToKeycode(void *, unsigned long)')
@@ -465,29 +492,17 @@ function x11Api() {
     'int XQueryPointer(void *, unsigned long, _Out_ unsigned long *, _Out_ unsigned long *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ unsigned int *)',
   )
   const keymap = x.func('int XQueryKeymap(void *, void *)')
-  const rootWindow = x.func('unsigned long XDefaultRootWindow(void *)')
-  const getFocus = x.func('int XGetInputFocus(void *, _Out_ unsigned long *, _Out_ int *)')
   const setFocus = x.func('int XSetInputFocus(void *, unsigned long, int, unsigned long)')
   const move = test.func('int XTestFakeMotionEvent(void *, int, int, int, unsigned long)')
   const button = test.func('int XTestFakeButtonEvent(void *, unsigned int, int, unsigned long)')
   const keyboard = test.func('int XTestFakeKeyEvent(void *, unsigned int, int, unsigned long)')
-  const connection = open(null)
-  if (!connection) throw Error('无法连接 X11 显示器')
-  const root = rootWindow(connection)
+  const { connection, root, windows } = connect()
   const flush = () => sync(connection, 0)
-  let reader
-  const windows = () => (reader ??= windowReader(koffi, connection, root))
   return {
-    close: () => close(connection),
+    ...focus(connection, windows),
     flush,
     scanCode: (name) => code(connection, symbol(keyNames[name] ?? name)),
-    foreground() {
-      const id = [0]
-      getFocus(connection, id, [0])
-      return Number(id[0])
-    },
     focusName: (id) => windows().focusName(id),
-    focusPid: (id) => windows().focusPid(id),
     windowRect: (id) => windows().windowRect(id),
     windowStack: () => windows().windowStack(),
     windowAt: (pos, id) => windows().windowAt(pos, id),

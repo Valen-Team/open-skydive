@@ -346,7 +346,6 @@ const controlNumbers = createControlNumberController({
   getArea: () => control?.area ?? null,
   getPanels: () => (win && !win.isDestroyed() ? [win.getBounds()] : []),
   overlay: (a) => mark(a),
-  onStateChange: (state) => send('controlNumbersState', state),
 })
 
 // Only a digest crosses the observation boundary. Never cache a previous frame as new evidence.
@@ -845,9 +844,6 @@ const host = {
   },
   onControlNumberActionComplete() {
     controlNumbers.onActionComplete()
-  },
-  hasControlNumbers() {
-    return controlNumbers.hasActive()
   },
   async recheck(before, a, signal, compact) {
     mark({ name: 'clearPreview' })
@@ -2082,6 +2078,7 @@ async function configure(options, notify = true) {
       }
       control = new Control(electron, win, {
         dryRun: settings.dryRun,
+        localAx: settings.localAx && axSessionType() !== 'wayland',
         displayId: targetDisplay.id,
         region,
         timing,
@@ -2095,7 +2092,6 @@ async function configure(options, notify = true) {
         scroll: () => controlNumbers.notifyScroll(),
         escape: () => {
           if (!selecting) {
-            controlNumbers.invalidate('escape')
             stopLive('escape')
             stopSpeaking('escape')
             stopMic('escape')
@@ -2388,9 +2384,7 @@ function capabilities() {
 
 function toggleControlNumbers() {
   if (!win || win.isDestroyed() || selecting || recordingShortcuts || trayController.captureBlocked()) return
-  void controlNumbers.toggle().then((res) => {
-    if (res?.message) session.update(res.ok ? 'done' : 'error', res.message)
-  }).catch((err) => session.update('error', err.message))
+  void session.changeControlNumbers('toggle')
 }
 
 function setShortcutRecording(active) {
@@ -2716,17 +2710,8 @@ function register() {
             session.submit(data)
           }
           break
-        case 'controlNumbers': {
-          const actionKind = data?.action === 'hide' ? 'hide' : data?.action === 'show' ? 'show' : 'toggle'
-          const res =
-            actionKind === 'hide'
-              ? controlNumbers.hide('ipc')
-              : actionKind === 'show'
-                ? await controlNumbers.show()
-                : await controlNumbers.toggle()
-          if (res?.message) session.update(res.ok ? 'done' : 'error', res.message)
-          return res
-        }
+        case 'controlNumbers':
+          return session.changeControlNumbers(data?.action)
         case 'trialRunScroll': {
           if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
             throw Error('请先开启真实桌面控制后再实际执行')
@@ -2757,7 +2742,6 @@ function register() {
           break
         case 'escape':
           pendingPortal?.abort()
-          controlNumbers.invalidate('escape')
           // Desktop Escape is handled independently by the hardware poll when available.
           if (!control || !control.capabilities?.keyState) {
             stopLive('escape')
