@@ -181,12 +181,22 @@ export function createAxContext(observation) {
 
   const observationId = observation.observationId
   const scope = structuredClone(observation.scope ?? {})
+  const readOnly = observation.readOnly === true
+  const occlusionVerified = observation.occlusionVerified !== false
+  const sensitiveBoundaryUnknown = observation.sensitiveBoundaryUnknown === true
   const protectedRects = Array.isArray(observation.protectedRects)
     ? observation.protectedRects
         .filter((p) => validRawRect(p?.rawRect))
-        .map((p) => ({ rawRect: { ...p.rawRect }, ...(p.focused === true ? { focused: true } : {}) }))
+        .map((p) => ({
+          rawRect: { ...p.rawRect },
+          ...(p.focused === true ? { focused: true } : {}),
+          ...(p.boundaryUnknown === true ? { boundaryUnknown: true } : {}),
+        }))
     : []
-  const sensitiveFocused = observation.sensitiveFocused === true || protectedRects.some((p) => p.focused === true)
+  const sensitiveFocused =
+    observation.sensitiveFocused === true ||
+    sensitiveBoundaryUnknown ||
+    protectedRects.some((p) => p.focused === true)
 
   const counts = new Map()
   for (const c of observation.candidates) {
@@ -231,6 +241,9 @@ export function createAxContext(observation) {
     observationId,
     windowId: observation.windowId,
     scope,
+    readOnly,
+    occlusionVerified,
+    sensitiveBoundaryUnknown,
     protectedRects,
     sensitiveFocused,
     get active() {
@@ -255,7 +268,7 @@ export function createAxContext(observation) {
       return { ...entry, token }
     },
     lock(id) {
-      if (!active || consumed || !displayed.has(id)) return false
+      if (!active || consumed || readOnly || sensitiveBoundaryUnknown || !displayed.has(id)) return false
       if (lockedId != null && lockedId !== id) return false
       lockedId = id
       return true
@@ -295,8 +308,10 @@ export function createAxContext(observation) {
       }
       return protectedRects.some((p) => rectIntersectsRawRect(box, p.rawRect))
     },
-    promptControls() {
+    promptControls({ allowReadOnly = false } = {}) {
       if (!active || consumed || !promptList.length) return null
+      if (sensitiveBoundaryUnknown) return null
+      if (readOnly && !allowReadOnly) return null
       return promptList.slice()
     },
     exposedLabels() {
@@ -444,6 +459,12 @@ export function modelAction(input, controls, axContext) {
   if (input.target != null) {
     if (ax) {
       if (!axSupportedGestures.has(input.name)) throw Error('当前动作不支持无障碍目标标识')
+      if (ax.readOnly && input.name !== 'mark') {
+        throw Error('当前会话无法核验顶层窗口遮挡，无障碍控件仅作只读观察')
+      }
+      if (ax.sensitiveBoundaryUnknown && input.name !== 'mark') {
+        throw Error('敏感控件边界未确认，已阻止无障碍定位操作')
+      }
       if (input.observationId != null && input.observationId !== ax.observationId) {
         throw Error('无障碍观测标识不匹配')
       }

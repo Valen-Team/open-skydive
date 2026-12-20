@@ -419,7 +419,7 @@ export function evaluateApproval(a, config, ctx = {}) {
         ? 'smart'
         : 'always')
 
-  if (!config.desktop || visible) {
+  if (!config.desktop || visible || config.dryRun === true) {
     return {
       policy,
       requiresReview: false,
@@ -445,6 +445,7 @@ export function evaluateApproval(a, config, ctx = {}) {
     !ctx.local &&
     !ctx.external &&
     !ctx.voice &&
+    !ctx.live &&
     !ctx.flow
 
   // Stage ②: Unwaivable safety floor across all three policies.

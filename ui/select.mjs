@@ -1,10 +1,13 @@
 const params = new URLSearchParams(location.search)
-const zh = params.get('lang') === 'zh'
+const langParam = params.get('lang') || ''
+const lang = langParam === 'zh' ? 'zh' : langParam === 'es' ? 'es' : 'en'
+const pick = (en, zh, es) => (lang === 'zh' ? zh : lang === 'es' ? es : en)
 const displayLabel = params.get('display') || ''
 const prefix = displayLabel ? displayLabel + ' · ' : ''
 const hint = document.querySelector('p')
 const box = document.getElementById('box')
-hint.textContent = prefix + (zh ? '拖动框选工作区 · 按 Esc 取消' : 'Drag to choose a workspace · Esc cancels')
+hint.textContent =
+  prefix + pick('Drag to choose a workspace · Esc cancels', '拖动框选工作区 · 按 Esc 取消', 'Arrastra para elegir un área · Esc cancela')
 let start
 function point(e) {
   return {
@@ -26,7 +29,8 @@ function draw(e) {
     width: region.width + 'px',
     height: region.height + 'px',
   })
-  hint.textContent = region.width + ' × ' + region.height + '    ·    ' + (zh ? '按 Esc 取消' : 'Esc cancels')
+  hint.textContent =
+    region.width + ' × ' + region.height + '    ·    ' + pick('Esc cancels', '按 Esc 取消', 'Esc cancela')
   return region
 }
 document.body.onpointerdown = (e) => {
@@ -45,7 +49,7 @@ document.body.onpointerup = (e) => {
   const region = draw(e)
   start = null
   if (region.width < 120 || region.height < 80) {
-    hint.textContent = zh ? '请至少框选 120 × 80 的区域' : 'Select at least 120 × 80'
+    hint.textContent = pick('Select at least 120 × 80', '请至少框选 120 × 80 的区域', 'Selecciona al menos 120 × 80')
     return
   }
   window.selection.finish(region)

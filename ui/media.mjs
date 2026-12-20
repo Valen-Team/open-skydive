@@ -103,5 +103,6 @@ export async function openMic(rate, options = {}) {
   if (track) track.onended = options.onEnded ?? (() => window.sky.call('mic', false))
   source.connect(processor).connect(silent).connect(context.destination)
   await context.resume()
+  if (run !== deviceRun) return
   return true
 }

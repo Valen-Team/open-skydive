@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Speech } from './speech.mjs'
 
-export function runSpeechWorker(port, { path, speed, active }, Decoder = Speech) {
+export function runSpeechWorker(port, { path, speed, pack, language, active }, Decoder = Speech) {
   let current = 0
   const speech = new Decoder(
     path,
@@ -10,8 +10,9 @@ export function runSpeechWorker(port, { path, speed, active }, Decoder = Speech)
         port.postMessage({ generation: current, text, final })
     },
     speed,
+    { pack, language },
   )
-  port.on('message', ({ type, generation, samples, lookahead }) => {
+  port.on('message', ({ type, generation, samples, lookahead, language: nextLanguage }) => {
     // Let native model initialization or inference return before unloading
     // the addon. Forced termination during initialization can abort Node.
     if (type === 'close') {
@@ -44,6 +45,7 @@ export function runSpeechWorker(port, { path, speed, active }, Decoder = Speech)
     if (!generation || generation !== Atomics.load(active, 0)) return
     if (type === 'start') {
       current = generation
+      if (nextLanguage !== undefined) speech.setLanguage?.(nextLanguage)
       speech.setLookahead?.(lookahead)
       port.postMessage({ generation, ready: true })
     } else if (type === 'pcm' && generation === current) {
