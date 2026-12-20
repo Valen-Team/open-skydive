@@ -751,7 +751,7 @@ export function closeAllCodexServers() {
 
 async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, platform, signal, timeoutMs = 12000 } = {}) {
   const initParams = {
-    clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: '0.6.2' },
+    clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: '0.6.3' },
     capabilities: { experimentalApi: false },
   }
 

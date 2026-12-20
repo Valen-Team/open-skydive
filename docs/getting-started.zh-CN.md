@@ -53,8 +53,8 @@
 - **密钥识别。** 应用在本机根据前缀推荐服务商。遇到 `sk-` 等共用前缀时，会先请你确认接收方再发送密钥。
 - **OpenAI：** 选择 OpenAI 可使用 `gpt-6.1-terra`。粘贴[在 OpenAI 平台创建的密钥](https://platform.openai.com/api-keys)并点 **测试连接**。在 **更多设置 → 模型连接** 中可切换 `gpt-6-luna`、`gpt-6.2-sol` 或支持 Responses 图片输入和 JSON 输出的自定义模型 ID。
 - **DeepSeek：** 使用 DeepSeek V4.1 Flash（`deepseek-flash`）。粘贴[在 DeepSeek 开放平台创建的密钥](https://platform.deepseek.com/api_keys)并点 **测试连接**。
-- **Gemini Vision。** 粘贴 Google AI Studio 密钥后点 **测试连接**。也可以设置 `GEMINI_API_KEY` 和可选的 `GEMINI_MODEL`（默认 `gemini-2.5-flash`）。
-- **Anthropic Claude 和 OpenRouter。** 使用 `ANTHROPIC_API_KEY` 或 `OPENROUTER_API_KEY`。#151 后的源码另提供 **NVIDIA NIM** 视觉预设。
+- **Gemini Vision。** 粘贴 Google AI Studio 密钥后点 **测试连接**，内置 `gemini-helium`（默认）、`gemini-4-hydrogen`、`gemini-4-neon` 和 `gemini-4-carbon` 预设。也可以设置 `GEMINI_API_KEY` 和可选的 `GEMINI_MODEL`。
+- **Anthropic Claude、OpenRouter 和 NVIDIA NIM。** 使用 `ANTHROPIC_API_KEY`、`OPENROUTER_API_KEY` 或 v0.6.3 中的 **NVIDIA NIM** 视觉预设。
 - **本机模型（Ollama / LM Studio）：**
   - **手动设置。** 先在本机启动 Ollama 或 LM Studio，填入已安装的视觉模型 ID 并沿用预填本机地址，无需鉴权时密钥可留空。
   - **自动发现。** 在欢迎页点 **本机模型**（v0.6.3 为 **连接已有本机服务**），应用会只读探测 `127.0.0.1:11434`（Ollama）和 `127.0.0.1:1234`（LM Studio），不经过代理，不跟随重定向，也绝不代你下载模型或启停本机服务。点 **重新检测** 刷新，点 **验证并选用** 测试图片输入。在 **更多设置 → 模型连接** 中可点 **检测本机模型**。如需在本机处理，请使用本地部署的模型，选择 **单脑** 并关闭云端功能。开启远端 **双脑** 复核会把截图发给界面显示的复核方。
