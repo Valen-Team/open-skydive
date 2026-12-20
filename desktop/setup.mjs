@@ -98,7 +98,12 @@ function connection(input) {
 export function draftConfig(input, base = {}) {
   const { provider, token, baseUrl, model, alternate, protocol } = connection(input)
   // Neither the project .env nor inherited variables may fill missing keys.
-  const local = { SKYDIVE_ASR_DIR: base.voicePath, SKYDIVE_OCR_LANG: base.ocrLang, VALEN_DISABLED: '1' }
+  const local = {
+    SKYDIVE_ASR_DIR: base.voicePath,
+    SKYDIVE_OCR_LANG: base.ocrLang,
+    SKYDIVE_PROVIDER: provider,
+    VALEN_DISABLED: '1',
+  }
   if (provider === 'codex')
     return loadConfig(devNull, {
       ...local,
@@ -212,12 +217,19 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
     }
   }
 
+  const hasSaved = () => {
+    try {
+      return lstatSync(file, { throwIfNoEntry: false })?.isFile() === true
+    } catch {
+      return false
+    }
+  }
+
   function save(input) {
     const settings = connection(input)
     const next = draftConfig(settings, base)
     const persist = input.persist === true
     if (persist) store(settings)
-    else forgetFile()
     config = next
     source = persist ? 'saved' : 'session'
     unreadable = false
@@ -233,5 +245,5 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
 
   // Non-enumerable so spreading or serializing the controller cannot leak secrets.
-  return Object.defineProperty({ status, save, clear, unlock }, 'config', { get: () => config })
+  return Object.defineProperty({ status, hasSaved, save, clear, unlock }, 'config', { get: () => config })
 }

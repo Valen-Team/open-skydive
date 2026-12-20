@@ -37,8 +37,12 @@ try {
   assert(await $('launchDemo').isVisible())
   assert(await $('launchKey').isHidden())
   await $('welcomeDesktop').click()
-  for (const id of ['launchDeepSeek', 'launchOpenAI', 'launchGemini', 'launchCodex', 'launchLocal', 'launchCustom'])
+  for (const id of ['launchCodex', 'launchApiKey', 'launchLocal', 'launchCustom'])
     assert(await $(id).isVisible())
+  assert.equal(await $('launchApiKey').getAttribute('aria-pressed'), 'true')
+  for (const id of ['launchOpenAI', 'launchDeepSeek', 'launchGemini', 'launchNvidia', 'launchAnthropic', 'launchOpenRouter'])
+    assert(await $(id).isVisible())
+  assert.match(await $('launchTestNote').innerText(), /兼容性测试通过只表示能处理测试请求|only means the model handled the test request/)
   assert.equal(await $('brainSingle').getAttribute('aria-pressed'), 'true')
   assert.equal(await $('launchPrelocate').isChecked(), false)
   if (!(await boot()).defaultVisionSlot) {
@@ -110,12 +114,15 @@ try {
       assert.match(await $('launchTestResult').innerText(), /图片测试通过|Image test passed/)
       await $('launchKey').fill('nvapi-local-test-key')
       assert(await $('launchTest').isDisabled())
+      const countBeforeNvidia = await app.evaluate(() => globalThis.testFetchCount)
       await $('launchKeyDetect').locator('button', { hasText: 'NVIDIA' }).click()
       assert.equal(await $('launchNvidia').getAttribute('aria-pressed'), 'true')
       assert.match(await $('launchKeyHint').innerText(), /integrate\.api\.nvidia\.com/)
       assert.match(await $('launchDisclosure').innerText(), /NVIDIA NIM/)
       assert(await $('launchTest').isEnabled())
+      assert.equal(await app.evaluate(() => globalThis.testFetchCount), countBeforeNvidia)
       await $('launchOpenAI').click()
+      assert.equal(await $('launchKey').inputValue(), '')
       // AIza prefix locally recommends Gemini without sending until user confirms and clicks Test.
       const countBeforeGemini = await app.evaluate(() => globalThis.testFetchCount)
       await $('launchKey').fill('AIzaLocalGeminiTestKey123')
@@ -511,7 +518,48 @@ try {
   await $('closeSettings').click()
   await $('home').click()
   await $('welcomeDesktop').click()
+  // Test inline Custom Endpoint panel: changing endpoint clears key immediately, and More opens Settings proxy.
   await $('launchCustom').click()
+  assert(await $('launchCustomPanel').isVisible())
+  assert(await $('launchCustomBaseUrl').evaluate((node) => node === document.activeElement))
+  await $('launchCustomBaseUrl').fill('https://first.invalid/v1')
+  await $('launchCustomKey').fill('sk-custom-first-key')
+  assert(await $('launchCustomKeyDetect').isVisible())
+  assert(await $('launchCustomTest').isDisabled())
+  await $('launchCustomBaseUrl').fill('https://second.invalid/v1')
+  assert.equal(await $('launchCustomKey').inputValue(), '')
+  // Pasting an nvapi- key in Custom Endpoint must recognize NVIDIA NIM and offer one-click switch to official provider.
+  await $('launchCustomKey').fill('nvapi-custom-switch-test')
+  assert(await $('launchCustomKeyDetect').isVisible())
+  assert.match(await $('launchCustomKeyDetect').innerText(), /integrate\.api\.nvidia\.com/)
+  assert(await $('launchCustomTest').isDisabled())
+  assert(await $('launchCustomApply').isDisabled())
+  await $('launchCustomKeyDetect').locator('button', { hasText: 'NVIDIA' }).click()
+  assert(await $('launchCredentials').isVisible())
+  assert.equal(await $('launchApiKey').getAttribute('aria-pressed'), 'true')
+  assert.equal(await $('launchNvidia').getAttribute('aria-pressed'), 'true')
+  assert.equal(await $('launchKey').inputValue(), 'nvapi-custom-switch-test')
+  assert.equal(await $('launchCustomKey').inputValue(), '')
+  assert.match(await $('launchKeyHint').innerText(), /integrate\.api\.nvidia\.com/)
+  await $('launchCustom').click()
+  assert.equal(await $('launchKey').inputValue(), '')
+  // Test fallback trial hook & standalone fallback to #welcome
+  await $('launchLocal').click()
+  assert(await $('launchLocalPanel').isVisible())
+  assert(await $('launchFallbackTrial').isVisible())
+  assert(await $('launchReselectIntent').isVisible())
+  await p.evaluate(() => {
+    window.__trialInvoked = 0
+    window.openKeylessTrial = () => { window.__trialInvoked++ }
+  })
+  await $('launchFallbackTrial').click()
+  assert.equal(await p.evaluate(() => window.__trialInvoked), 1)
+  await p.evaluate(() => { delete window.openKeylessTrial })
+  await $('launchFallbackTrial').click()
+  await $('welcome').waitFor()
+  await $('welcomeDesktop').click()
+  await $('launchCustom').click()
+  await $('launchCustomMore').click()
   assert.equal(await $('provider').inputValue(), 'proxy')
   assert(await $('baseUrl').evaluate((node) => node === document.activeElement))
   assert(await $('openaiModel').isHidden())
@@ -552,18 +600,21 @@ try {
   assert.equal(custom.settings.desktop, false)
   assert(!JSON.stringify(custom).includes(demo))
   await $('closeSettings').click()
-  for (const [id, provider] of [
-    ['launchDeepSeek', 'deepseek'],
-    ['launchOpenAI', 'openai'],
-    ['launchGemini', 'gemini'],
-    ['launchNvidia', 'nvidia'],
-    ['launchLocal', 'ollama'],
-    ['launchCustom', 'proxy'],
+  // When already connected, clicking any of the 4 intents enters switch mode; cancelling keeps original connection intact.
+  assert(await $('launchConnected').isVisible())
+  for (const [id, panelId] of [
+    ['launchApiKey', 'launchCredentials'],
+    ['launchLocal', 'launchLocalPanel'],
+    ['launchCustom', 'launchCustomPanel'],
   ]) {
     await $(id).click()
-    assert.equal(await $('provider').inputValue(), provider)
-    await $('closeSettings').click()
+    assert(await $(panelId).isVisible())
+    assert(await $('launchCancelSwitch').isVisible())
   }
+  await $('launchCancelSwitch').click()
+  assert(await $('launchCredentials').isHidden())
+  assert(await $('launchCustomPanel').isHidden())
+  assert.equal((await boot()).defaultVisionSlot, 'chat')
   assert.deepEqual(errors, [])
   await app.close()
   app = await launch({ ...process.env, DEEPSEEK_API_KEY: 'local-return-only', GEMINI_API_KEY: 'mock-live-key' })

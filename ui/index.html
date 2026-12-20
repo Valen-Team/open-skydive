@@ -69,18 +69,70 @@
       </section>
       <section id="launchDesktop" hidden>
         <h1>连接真实桌面</h1>
-        <p id="modelIntro" class="lead">选一个服务商，填入密钥即可开始。语音包可稍后安装。</p>
-        <div class="launchProviders" role="group" aria-label="模型连接">
-          <button id="launchOpenAI" type="button" class="outline" aria-controls="launchCredentials">OpenAI</button>
-          <button id="launchDeepSeek" type="button" class="outline" aria-controls="launchCredentials">DeepSeek</button>
-          <button id="launchGemini" type="button" class="outline" aria-controls="launchCredentials">Gemini</button>
-          <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
-          <button id="launchLocal" type="button" class="outline" aria-controls="launchLocalPanel">本机模型</button>
-          <button id="launchCodex" type="button" class="outline" aria-controls="modelHelp">Codex</button>
-          <button id="launchCustom" type="button" class="outline" aria-controls="modelHelp">自定义服务</button>
+        <p id="modelIntro" class="lead">按你的使用方式选一条连接路径。语音包可稍后安装。</p>
+        <div class="launchIntents" role="group" aria-label="模型连接方式">
+          <button id="launchCodex" type="button" class="outline intentCard" aria-controls="launchCodexPanel" aria-pressed="false">
+            <strong>使用 ChatGPT 账号</strong>
+            <small>复用订阅登录，免 API 密钥</small>
+          </button>
+          <button id="launchApiKey" type="button" class="outline intentCard" aria-controls="launchCredentials" aria-pressed="true">
+            <strong>使用 API Key</strong>
+            <small>OpenAI、DeepSeek、Gemini、NVIDIA 等</small>
+          </button>
+          <button id="launchLocal" type="button" class="outline intentCard" aria-controls="launchLocalPanel" aria-pressed="false">
+            <strong>连接已有本机服务</strong>
+            <small>Ollama / LM Studio 只读发现</small>
+          </button>
+          <button id="launchCustom" type="button" class="outline intentCard" aria-controls="launchCustomPanel" aria-pressed="false">
+            <strong>自定义端点</strong>
+            <small>OpenAI 兼容服务地址</small>
+          </button>
         </div>
         <div id="launchSummary" class="launchSummary" role="status" hidden></div>
+        <div id="launchCodexPanel" hidden>
+          <p id="launchCodexStatus" class="launchNote" role="status"></p>
+          <div id="launchCodexPrepBox" class="codexCard" hidden>
+            <p id="launchCodexAssetMeta" class="launchNote"></p>
+            <p id="launchCodexProgress" class="launchNote" role="status" hidden></p>
+            <div class="row codexBtnRow">
+              <button id="launchCodexPrepare" type="button" class="outline">准备官方登录组件</button>
+              <button id="launchCodexImport" type="button" class="outline">离线导入组件包</button>
+              <button id="launchCodexCancelPrepare" type="button" class="outline" hidden>取消准备</button>
+            </div>
+          </div>
+          <div id="launchCodexReuseBox" class="codexCard" hidden>
+            <p id="launchCodexReuseText" class="launchNote"></p>
+            <div class="row codexBtnRow">
+              <button id="launchCodexReuseConfirm" type="button" class="outline">沿用已有登录</button>
+              <button id="launchCodexRelogin" type="button" class="outline">重新登录</button>
+            </div>
+          </div>
+          <div id="launchCodexLoginRow" class="row codexBtnRow">
+            <button id="launchCodexLogin" type="button" class="outline" hidden>登录 ChatGPT 账号</button>
+            <button id="launchCodexRefresh" type="button" class="outline">刷新状态</button>
+          </div>
+          <div id="launchCodexTestBox" class="codexCard" hidden>
+            <p id="launchCodexTestNote" class="launchNote">测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。</p>
+            <div class="row codexBtnRow">
+              <button id="launchCodexTest" type="button" class="outline">测试连接</button>
+            </div>
+            <p id="launchCodexTestResult" class="launchNote" role="status" hidden></p>
+          </div>
+          <div id="launchCodexApplyBox" hidden>
+            <label id="launchCodexRememberRow" class="launchCheck"><input type="checkbox" id="launchCodexPersist" autocomplete="off">使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）</label>
+            <button id="launchCodexApply" type="button" class="outline">确认使用 ChatGPT 账号</button>
+          </div>
+          <p id="launchCodexNote" class="launchNote">仅在用户点击后从官方发布页准备并校验签名组件，绝不修改系统全局路径或已有 ~/.codex 配置。</p>
+        </div>
         <div id="launchCredentials">
+          <div class="launchProviders" role="group" aria-label="API 服务商">
+            <button id="launchOpenAI" type="button" class="outline" aria-controls="launchCredentials">OpenAI</button>
+            <button id="launchDeepSeek" type="button" class="outline" aria-controls="launchCredentials">DeepSeek</button>
+            <button id="launchGemini" type="button" class="outline" aria-controls="launchCredentials">Gemini</button>
+            <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
+            <button id="launchAnthropic" type="button" class="outline" aria-controls="launchCredentials">Anthropic</button>
+            <button id="launchOpenRouter" type="button" class="outline" aria-controls="launchCredentials">OpenRouter</button>
+          </div>
           <label id="launchKeyLabel" for="launchKey">OpenAI API 密钥</label>
           <input id="launchKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥" aria-describedby="launchKeyHint">
           <div id="launchKeyDetect" class="keyDetect" role="status" hidden></div>
@@ -89,24 +141,55 @@
             <button id="launchCreateKey" type="button" class="setupLink">创建 OpenAI API 密钥</button>
             <button id="launchTest" type="button" class="outline" aria-describedby="launchTestNote" disabled>测试连接</button>
           </div>
-          <p id="launchTestNote">测试只发送内置图片和固定短文本，可能产生 API 费用。</p>
+          <p id="launchTestNote">测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。</p>
           <p id="launchTestResult" role="status" hidden></p>
-          <label id="rememberRow" class="launchCheck"><input type="checkbox" id="launchPersist" autocomplete="off">使用系统加密存储记住密钥</label>
+          <label id="rememberRow" class="launchCheck"><input type="checkbox" id="launchPersist" autocomplete="off">使用系统加密存储记住密钥（不勾选仅本次生效，保留原已保存连接）</label>
+          <button id="launchSaveApiKey" type="button" class="outline" hidden>应用连接</button>
         </div>
         <div id="launchLocalPanel" hidden>
           <div class="between localHeader">
-            <strong>本机模型（Ollama / LM Studio）</strong>
+            <strong>连接已有本机服务（Ollama / LM Studio）</strong>
             <button id="launchLocalScan" type="button" class="outline">重新检测</button>
           </div>
-          <p id="launchLocalNote" class="launchNote">仅探测本机 127.0.0.1:11434 与 127.0.0.1:1234，禁用代理与重定向。选用时会用内置蓝方块图片检验视觉能力。</p>
+          <p id="launchLocalNote" class="launchNote">仅只读探测本机 127.0.0.1:11434 与 127.0.0.1:1234（禁用代理与重定向），不会代你下载模型或拉起/停止推理服务。选用时会用内置蓝方块图片测试；兼容性测试通过只表示能处理测试请求。</p>
           <p id="launchLocalStatus" role="status" hidden></p>
           <div id="launchLocalList"></div>
-          <label id="launchLocalRememberRow" class="launchCheck"><input type="checkbox" id="launchLocalPersist" autocomplete="off">使用系统加密存储记住本机连接</label>
+          <label id="launchLocalRememberRow" class="launchCheck"><input type="checkbox" id="launchLocalPersist" autocomplete="off">使用系统加密存储记住本机连接（不勾选仅本次生效，保留原已保存连接）</label>
           <button id="launchLocalManual" type="button" class="setupLink">手动填写本机或内网地址</button>
+        </div>
+        <div id="launchCustomPanel" hidden>
+          <label for="launchCustomBaseUrl">服务地址</label>
+          <input id="launchCustomBaseUrl" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://example.com/v1">
+          <div class="setting customInlineRow">
+            <label for="launchCustomProtocol">API 协议</label>
+            <select id="launchCustomProtocol">
+              <option value="responses">Responses</option>
+              <option value="chat">Chat Completions</option>
+            </select>
+          </div>
+          <label for="launchCustomModel">主模型</label>
+          <input id="launchCustomModel" type="text" maxlength="160" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
+          <label for="launchCustomKey">API 密钥</label>
+          <input id="launchCustomKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥">
+          <div id="launchCustomKeyDetect" class="keyDetect" role="status" hidden></div>
+          <p id="launchCustomTestNote" class="launchNote">请先核对服务地址，测试会将密钥发给该服务，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。</p>
+          <div class="between launchConnectionActions">
+            <button id="launchCustomMore" type="button" class="setupLink">更多自定义选项</button>
+            <button id="launchCustomTest" type="button" class="outline" disabled>测试连接</button>
+          </div>
+          <p id="launchCustomTestResult" role="status" hidden></p>
+          <label id="launchCustomRememberRow" class="launchCheck"><input type="checkbox" id="launchCustomPersist" autocomplete="off">使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）</label>
+          <button id="launchCustomApply" type="button" class="outline" hidden>应用连接</button>
+        </div>
+        <div id="launchFallbackRow" class="row launchFallbackRow" hidden>
+          <button id="launchFallbackTrial" type="button" class="setupLink">返回免密钥试用</button>
+          <button id="launchReselectIntent" type="button" class="setupLink">重新选择</button>
+          <button id="launchCancelSwitch" type="button" class="setupLink" hidden>保留原连接</button>
         </div>
         <div id="launchConnected" class="between" hidden>
           <strong id="launchModel"></strong>
           <span id="launchReady">已配置</span>
+          <button id="launchSwitchConnection" type="button" class="setupLink" hidden>更换连接</button>
           <button id="launchUnlock" hidden>解锁已保存的连接</button>
         </div>
         <div id="launchPermissions" class="launchNote"></div>
@@ -262,11 +345,27 @@
           <div class="wide keyDetect" id="providerKeyDetect" role="status" hidden></div>
           <div class="wide" id="codexPanel" hidden>
             <p id="codexStatusText" role="status"></p>
+            <div id="codexPrepBox" class="codexCard" hidden>
+              <p id="codexAssetMeta"></p>
+              <p id="codexProgress" role="status" hidden></p>
+              <div class="row codexBtnRow">
+                <button id="codexPrepare" type="button" class="outline">准备官方登录组件</button>
+                <button id="codexImport" type="button" class="outline">离线导入组件包</button>
+                <button id="codexCancelPrepare" type="button" class="outline" hidden>取消准备</button>
+              </div>
+            </div>
+            <div id="codexReuseBox" class="codexCard" hidden>
+              <p id="codexReuseText"></p>
+              <div class="row codexBtnRow">
+                <button id="codexReuseConfirm" type="button" class="outline">沿用已有登录</button>
+                <button id="codexRelogin" type="button" class="outline">重新登录</button>
+              </div>
+            </div>
             <div class="row" id="codexActions">
-              <button id="codexLogin" type="button" class="outline" hidden>登录 Codex 账号</button>
+              <button id="codexLogin" type="button" class="outline" hidden>登录 ChatGPT 账号</button>
               <button id="codexRefresh" type="button" class="outline">刷新状态</button>
             </div>
-            <p id="codexNote">本机 Codex CLI 会读取现有配置和登录状态。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。</p>
+            <p id="codexNote">本机 Codex CLI 会读取现有配置和登录状态，仅在点击后按需准备并校验官方组件，绝不修改系统全局路径或 ~/.codex 配置。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。</p>
           </div>
           <div class="wide" id="providerKeyHelp" hidden>
             <p id="providerKeyHint"></p>

@@ -49,6 +49,81 @@ const translations = {
   去画布试一试: 'Try the practice canvas',
   继续连接真实桌面: 'Continue to desktop setup',
   '选一个服务商，填入密钥即可开始。语音包可稍后安装。': 'Choose a provider and enter your key. You can set up speech later.',
+  '按你的使用方式选一条连接路径。语音包可稍后安装。': 'Choose how you want to connect. You can set up speech later.',
+  模型连接方式: 'Connection method',
+  'API 服务商': 'API provider',
+  '使用 ChatGPT 账号': 'Use ChatGPT account',
+  '复用订阅登录，免 API 密钥': 'Sign in with your ChatGPT plan, no API key',
+  '使用 API Key': 'Use API Key',
+  'OpenAI、DeepSeek、Gemini、NVIDIA 等': 'OpenAI, DeepSeek, Gemini, NVIDIA, and more',
+  连接已有本机服务: 'Connect local service',
+  'Ollama / LM Studio 只读发现': 'Read-only Ollama / LM Studio discovery',
+  自定义端点: 'Custom endpoint',
+  'OpenAI 兼容服务地址': 'OpenAI-compatible endpoint',
+  '连接已有本机服务（Ollama / LM Studio）': 'Connect existing local service (Ollama / LM Studio)',
+  '仅只读探测本机 127.0.0.1:11434 与 127.0.0.1:1234（禁用代理与重定向），不会代你下载模型或拉起/停止推理服务。选用时会用内置蓝方块图片测试；兼容性测试通过只表示能处理测试请求。':
+    'Read-only probe of loopback 127.0.0.1:11434 and 127.0.0.1:1234 (no proxies or redirects). Open Skydive never downloads models or starts/stops local inference services. Selecting a model runs a built-in blue-square test; passing the compatibility test only means the model handled the test request.',
+  '未检测到运行中的本机服务，或尚未拉取模型。本应用不会代你下载模型或启动本机服务；可手动填写地址、重新选择连接方式，或返回免密钥试用。':
+    'No running local service or models found. Open Skydive does not download models or start local services for you. Enter an endpoint manually, choose another connection method, or return to the keyless trial.',
+  返回免密钥试用: 'Return to keyless trial',
+  重新选择: 'Choose again',
+  保留原连接: 'Keep current connection',
+  更换连接: 'Switch connection',
+  准备官方登录组件: 'Prepare official sign-in component',
+  离线导入组件包: 'Import offline archive',
+  取消准备: 'Cancel preparation',
+  重试下载: 'Retry download',
+  沿用已有登录: 'Reuse existing sign-in',
+  重新登录: 'Sign in again',
+  '登录 ChatGPT 账号': 'Sign in with ChatGPT',
+  '确认使用 ChatGPT 账号': 'Use ChatGPT account',
+  '替换已保存连接': 'Replace saved connection',
+  '仅本次会话使用 ChatGPT 账号': 'Use ChatGPT account for this session only',
+  更多自定义选项: 'More custom options',
+  '输入模型 ID': 'Enter model ID',
+  '请先核对服务地址，测试会将密钥发给该服务，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。':
+    'Verify the base URL first. Testing sends your key to that service and API charges may apply. Passing the compatibility test only means the model handled the test request.',
+  '测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。':
+    'The test sends a built-in blue square and a fixed short prompt to OpenAI and may use your ChatGPT / Codex quota. Passing the compatibility test only means the model handled the test request.',
+  '测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。':
+    'Sends a built-in test image and a fixed short prompt. API charges may apply. Passing the compatibility test only means the model handled the test request.',
+  '测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。兼容性测试通过只表示能处理测试请求。':
+    'Sends a fixed short text prompt to the primary model without images or audio. Charges may apply. Passing the compatibility test only means the model handled the test request.',
+  '使用系统加密存储记住密钥（不勾选仅本次生效，保留原已保存连接）':
+    'Remember key in encrypted system storage (unchecked: session only, preserves saved connection)',
+  '使用系统加密存储记住本机连接（不勾选仅本次生效，保留原已保存连接）':
+    'Remember local connection in encrypted system storage (unchecked: session only, preserves saved connection)',
+  '使用系统加密存储记住此连接（不勾选仅本次生效，保留原已保存连接）':
+    'Remember this connection in encrypted system storage (unchecked: session only, preserves saved connection)',
+  '仅在用户点击后从官方发布页准备并校验签名组件，绝不修改系统全局路径或已有 ~/.codex 配置。':
+    'Prepares and SHA-256 verifies the official component only when you click. Never modifies system PATH or your existing ~/.codex config.',
+  '本机 Codex CLI 会读取现有配置和登录状态，仅在点击后按需准备并校验官方组件，绝不修改系统全局路径或 ~/.codex 配置。仅支持通过 ChatGPT 账号连接 OpenAI。执行任务时会发送指令、近期操作和所选屏幕的截图。':
+    'The local Codex CLI reads its sign-in state. The official component is prepared and SHA-256 verified only on explicit click, never modifying system PATH or ~/.codex. Only ChatGPT sign-in with OpenAI is supported. Tasks send instructions, recent actions and screenshots of the selected display to OpenAI.',
+  '检测到本机已有 ChatGPT 登录状态，是否沿用？':
+    'Existing ChatGPT sign-in detected on this machine. Reuse it?',
+  '已确认沿用本机 ChatGPT 登录状态。可先测试兼容性，或确认切换到此连接。':
+    'Confirmed reusing existing ChatGPT sign-in. Run a compatibility test or confirm to switch.',
+  'ChatGPT 账号已登录。请按需测试兼容性，确认后再切换或保存连接。':
+    'Signed in with ChatGPT. Run a compatibility test if desired, then confirm to switch or save.',
+  '已取消准备登录组件。原有配置保持不变。': 'Component preparation cancelled. Your existing setup was not changed.',
+  '组件包 SHA-256 校验失败，已丢弃，未改动已有配置。':
+    'SHA-256 checksum mismatch. Discarded without changing your existing setup.',
+  '组件解压失败或包含不安全路径，未改动已有配置。':
+    'Archive extraction failed or contained unsafe paths. Existing setup unchanged.',
+  '登录组件自检失败，未改动已有配置。':
+    'Component executable self-check failed. Existing setup unchanged.',
+  '官方登录组件下载失败，请重试或选择离线导入组件包。':
+    'Download failed. Retry or import an offline component archive.',
+  '当前平台暂不支持自动准备官方登录组件。': 'Automatic preparation is not supported on this platform.',
+  '兼容性测试通过（仅表示能处理测试请求）。确认后即可切换或保存连接。':
+    'Compatibility test passed (only means the model handled the test request). Confirm to switch or save.',
+  '未检测到本机官方登录组件。你可以点击下方按钮从官方发布页准备，或离线导入组件包。':
+    'Official sign-in component not found. Prepare it from the official release below or import an offline archive.',
+  '正在验证 SHA-256 校验值…': 'Verifying SHA-256 checksum…',
+  '正在准备官方登录组件…': 'Preparing official sign-in component…',
+  '正在安全解压组件…': 'Extracting component safely…',
+  '正在验证组件可执行性…': 'Running component self-check…',
+  '官方登录组件已就绪。': 'Official sign-in component is ready.',
   'OpenAI API 密钥': 'OpenAI API key',
   'Gemini API 密钥': 'Gemini API key',
   'Anthropic API 密钥': 'Anthropic API key',
@@ -71,8 +146,8 @@ const translations = {
   '正在用内置蓝方块图片验证视觉能力…': 'Verifying vision support with built-in blue-square image…',
   '该本机模型不支持图片输入或不是视觉模型。请改选视觉模型（如 Qwen2.5-VL、Gemma 3、LLaVA）。':
     'This local model appears to be text-only or rejected image JSON input. Choose a vision model (e.g. Qwen2.5-VL, Gemma 3, LLaVA).',
-  '请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。':
-    'Use localhost or a private IP address. Pass the image test before saving. It sends a built-in blue-square image, a fixed prompt and any key you enter. HTTP is unencrypted.',
+  '请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。兼容性测试通过只表示能处理测试请求。':
+    'Use localhost or a private IP address. Pass the image test before saving. It sends a built-in blue-square image, a fixed prompt and any key you enter. HTTP is unencrypted. Passing the compatibility test only means the model handled the test request.',
   '同一个本机服务独立核对点击位置，不回退云端。':
     'The same local endpoint checks clicks independently without cloud fallback.',
   '请确认该服务在本机推理，服务本身可能转发数据。':
@@ -247,6 +322,7 @@ const translations = {
     'Uses DeepSeek V4.1 Flash. Paste the API key you created on the DeepSeek Platform.',
   '创建 DeepSeek API 密钥': 'Create a DeepSeek API key',
   '图片测试通过。可以开启桌面控制。': 'Image test passed. You can now start desktop control.',
+  '主模型已回复。可以开启桌面控制。': 'The primary model replied. You can now start desktop control.',
   '当前项目无法调用 DeepSeek V4.1 Flash。请在 DeepSeek 开放平台核对模型权限。':
     'Your project cannot access DeepSeek V4.1 Flash. Check model access on the DeepSeek Platform.',
   '这个模型不存在或当前项目无权使用。请选择其他模型，或核对模型 ID。':

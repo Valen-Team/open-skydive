@@ -198,7 +198,60 @@ export async function checkIncrementalUI(browser, origin, lang) {
           current.trayActive = current.trayEnabled
           return current
         }
-        if (op === 'saveConnection') {
+          if (op === 'discoverLocalModels') {
+            return {
+              services: [
+                { provider: 'ollama', endpoint: 'http://127.0.0.1:11434', baseUrl: 'http://127.0.0.1:11434/v1', status: 'unavailable', models: [] },
+                { provider: 'lmstudio', endpoint: 'http://127.0.0.1:1234', baseUrl: 'http://127.0.0.1:1234/v1', status: 'unavailable', models: [] },
+              ],
+            }
+          }
+          if (op === 'codexStatus') {
+            window.codexStatusCalls = (window.codexStatusCalls || 0) + 1
+            return window.mockCodexStatus || {
+              ok: false,
+              code: 'codexMissing',
+              installed: false,
+              cliVersion: '',
+              isolated: false,
+              loggedIn: false,
+              models: [],
+              defaultModel: '',
+              asset: {
+                target: 'darwin-arm64',
+                source: 'https://github.com/openai/codex/releases',
+                tag: 'rust-v0.179.0',
+                file: 'codex-aarch64-apple-darwin.tar.gz',
+                bytes: 119935290,
+                sha256: '284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60',
+                archiveType: 'tar.gz',
+                binaryName: 'codex',
+              },
+            }
+          }
+          if (op === 'codexPrepare') {
+            window.codexPrepares = (window.codexPrepares || 0) + 1
+            window.receive('codexProgress', { phase: 'downloading', received: 60000000, total: 119935290, percent: 50, source: 'GitHub' })
+            if (window.mockCodexPrepareOutcome) return window.mockCodexPrepareOutcome
+            return { ok: true, version: '0.179.0', source: 'GitHub', tag: 'rust-v0.179.0' }
+          }
+          if (op === 'codexCancelPrepare') {
+            window.codexCancelPrepares = (window.codexCancelPrepares || 0) + 1
+            return true
+          }
+          if (op === 'codexLogin') {
+            return window.mockCodexLoginOutcome || { ok: true, code: 'ready', loggedIn: true, accountType: 'chatgpt', planType: 'plus' }
+          }
+          if (op === 'codexCancelLogin') {
+            window.codexCancelLogins = (window.codexCancelLogins || 0) + 1
+            return true
+          }
+          if (op === 'testConnection') {
+            window.testedConnections = window.testedConnections || []
+            window.testedConnections.push(data)
+            return 'vision'
+          }
+          if (op === 'saveConnection') {
           window.saved = { provider: data.provider, persist: data.persist }
           return {
             ...empty,
@@ -498,6 +551,24 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.goto(url + '&locked')
   await page.waitForSelector('body.standby')
   assert(await $('launchGuideRow').isHidden())
+  // Leaving standby to full desktop setup while locked: clicking an intent card must open its panel cleanly,
+  // and post-test hint in switching mode must point to the visible "Use connection" (#launchSaveApiKey) button.
+  await $('launchBack').click()
+  await $('welcomeDesktop').click()
+  assert(await $('launchUnlock').isVisible())
+  assert(await $('launchSwitchConnection').isVisible())
+  await $('launchApiKey').click()
+  assert(await $('launchCredentials').isVisible())
+  assert(await $('launchSaveApiKey').isVisible())
+  assert(await $('launchStart').isHidden())
+  assert(await $('launchCancelSwitch').isVisible())
+  await $('launchKey').fill('local-switch-test-key')
+  await $('launchTest').click()
+  await $('launchTestResult').waitFor()
+  assert.match(await $('launchTestResult').innerText(), lang === 'en' ? /Use connection/i : /应用连接/)
+  await $('launchCancelSwitch').click()
+  assert(await $('launchCredentials').isHidden())
+  assert(await $('launchUnlock').isVisible())
   await $('launchUnlock').click()
   assert(await $('launchGuideRow').isVisible())
   assert(await $('launchKey').isHidden())
@@ -1341,12 +1412,64 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.goto(url + '&shortcut-conflict&no-login-item')
   await page.waitForSelector('body[data-ready=yes]')
   await $('welcomeDesktop').click()
+  assert(await $('launchCodex').isVisible())
+  assert(await $('launchApiKey').isVisible())
   assert(await $('launchLocal').isVisible())
-  assert.equal((await $('launchLocal').innerText()).trim(), lang === 'en' ? 'Local models' : '本机模型')
+  assert(await $('launchCustom').isVisible())
+  assert.match((await $('launchLocal').innerText()).trim(), lang === 'en' ? /Connect local service/i : /连接已有本机服务/)
   assert(await $('launchSummary').isVisible())
   assert.match(await $('launchSummary').innerText(), lang === 'en' ? /shortcut conflict/i : /快捷键.*冲突/)
+  // Keyless / API Key default view never queried Codex status
+  assert.equal(await page.evaluate(() => window.codexStatusCalls || 0), 0)
+  // ChatGPT account intent: missing component displays pinned source/tag/filename/size, then existing login requires explicit reuse confirmation
+  await $('launchCodex').click()
+  assert(await $('launchCodexPanel').isVisible())
+  await $('launchCodexPrepBox').waitFor()
+  assert.match(await $('launchCodexAssetMeta').innerText(), /github\.com\/openai\/codex\/releases/)
+  assert.match(await $('launchCodexAssetMeta').innerText(), /rust-v0\.179\.0/)
+  assert.match(await $('launchCodexAssetMeta').innerText(), /codex-aarch64-apple-darwin\.tar\.gz/)
+  await page.evaluate(() => {
+    window.mockCodexStatus = {
+      ok: true,
+      code: 'ready',
+      installed: true,
+      cliVersion: '0.179.0',
+      isolated: true,
+      loggedIn: true,
+      accountType: 'chatgpt',
+      planType: 'plus',
+      models: [{ id: 'gpt-6.3-astra', isDefault: true, supportsImage: true }],
+      defaultModel: 'gpt-6.3-astra',
+    }
+  })
+  await $('launchCodexPrepare').click()
+  await $('launchCodexReuseBox').waitFor()
+  assert.match(
+    await $('launchCodexReuseText').innerText(),
+    lang === 'en' ? /Existing ChatGPT sign-in detected/i : /检测到本机已有 ChatGPT 登录状态/,
+  )
+  assert(await $('launchCodexTestBox').isHidden())
+  assert(await $('launchCodexApplyBox').isHidden())
+  await $('launchCodexReuseConfirm').click()
+  assert(await $('launchCodexTestBox').isVisible())
+  assert(await $('launchCodexApplyBox').isVisible())
+  assert.match(
+    await $('launchCodexTestNote').innerText(),
+    lang === 'en' ? /only means the model handled the test request/i : /兼容性测试通过只表示能处理测试请求/,
+  )
+  await $('launchCodexTest').click()
+  await $('launchCodexTestResult').waitFor()
+  assert.match(
+    await $('launchCodexTestResult').innerText(),
+    lang === 'en' ? /Compatibility test passed/i : /兼容性测试通过/,
+  )
+  // Local service empty state shows fallback trial & reselect without downloading/starting services
   await $('launchLocal').click()
-  if (await $('launchLocalPanel').isVisible()) await $('launchLocalManual').click()
+  if (await $('launchLocalPanel').isVisible()) {
+    assert(await $('launchFallbackTrial').isVisible())
+    assert(await $('launchReselectIntent').isVisible())
+    await $('launchLocalManual').click()
+  }
   assert.equal(await $('provider').inputValue(), 'ollama')
   assert(await $('residentBox').isVisible())
   await $('residentBox').locator('summary').click()

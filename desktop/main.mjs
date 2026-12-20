@@ -15,7 +15,8 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
-import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, startCodexLogin } from './codex-planner.mjs'
+import { createCodexBootstrapController } from './codex-bootstrap.mjs'
+import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
@@ -59,7 +60,7 @@ import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
 
-const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
+const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
 const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -72,6 +73,7 @@ let config = base,
   fastDecider,
   fastGoalVerifier,
   setup,
+  codexBootstrap,
   updater,
   installing = false
 
@@ -1940,7 +1942,7 @@ function permissionHandlers() {
 function capabilities() {
   const axSupported = supportsAxTree()
   return {
-    connection: setup.status(),
+    connection: { ...setup.status(), hasSaved: setup.hasSaved() },
     standby,
     updater: updater ? updater.status() : null,
     mcpBridge: bridge ? bridge.status() : null,
@@ -2120,6 +2122,35 @@ function register() {
           // The renderer cannot navigate. Reload only the existing packaged window.
           win.webContents.reload()
           break
+        case 'codexPrepare': {
+          if (control || selecting) throw Error('请先退出桌面控制')
+          if (!codexBootstrap) return { ok: false, code: 'unsupportedPlatform' }
+          const res = await codexBootstrap.prepare({
+            onProgress: (progress) => send('codexProgress', progress),
+          })
+          return res.ok
+            ? { ok: true, version: res.version, source: res.source, tag: res.tag }
+            : { ok: false, code: res.code || 'downloadFailed' }
+        }
+        case 'codexImportArchive': {
+          if (control || selecting) throw Error('请先退出桌面控制')
+          if (!codexBootstrap) return { ok: false, code: 'unsupportedPlatform' }
+          const asset = codexBootstrap.assetInfo()
+          const extensions = asset?.archiveType === 'zip' ? ['zip'] : ['gz', 'tgz']
+          const picked = await dialog.showOpenDialog(win, {
+            properties: ['openFile'],
+            filters: [{ name: 'Codex Archive', extensions }],
+          })
+          if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, code: 'cancelled' }
+          const res = await codexBootstrap.importArchive(picked.filePaths[0], {
+            onProgress: (progress) => send('codexProgress', progress),
+          })
+          return res.ok
+            ? { ok: true, version: res.version, source: res.source, tag: res.tag }
+            : { ok: false, code: res.code || 'checksumMismatch' }
+        }
+        case 'codexCancelPrepare':
+          return codexBootstrap ? codexBootstrap.cancel() : false
         case 'codexStatus':
           return await readCodexStatus()
         case 'codexLogin':
@@ -2323,9 +2354,12 @@ function cancelExternalMcpTask() {
 
 if (!primaryInstance) app.quit()
 else app.whenReady().then(async () => {
+  const userDataDir = app.getPath('userData')
+  setCodexUserDataDir(userDataDir)
+  codexBootstrap = createCodexBootstrapController({ userDataDir })
   setup = createSetup({
     safeStorage: electron.safeStorage,
-    directory: app.getPath('userData'),
+    directory: userDataDir,
     base,
   })
   updater = createUpdater({
@@ -2531,6 +2565,8 @@ app.on('before-quit', () => {
 })
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  codexBootstrap?.cancel()
+  closeCodexRuntime()
   trayController?.destroy()
   dispose()
   tts.dispose()

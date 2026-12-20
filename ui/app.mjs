@@ -13,9 +13,13 @@ import {
   askPolicyPreference,
   axDisclosure,
   axSlotSupported,
+  codexPrepareErrorMessage,
   createLaunch,
   displayShortName,
   dualDisclosure,
+  formatCodexAssetMeta,
+  formatCodexProgress,
+  hasValidCustomBaseUrl as isValidCustomBaseUrl,
   LAUNCH_MODELS,
   preferredAskPolicy,
   preferredBrain,
@@ -33,6 +37,7 @@ const field = $('prompt')
 const native = window.sky
 const practiceHint = $('hint').textContent
 let caps = {},
+  onSettingsCodexProgress = null,
   cfg = { ...defaults },
   phase = 'idle',
   reviewId,
@@ -1030,6 +1035,10 @@ function event(op, data) {
     case 'voiceProgress':
       if (voiceState === 'loading') $('launchVoiceState').textContent = $('voiceNote').textContent = t('已下载') + ' ' + data
       break
+    case 'codexProgress':
+      launch?.codexProgress(data)
+      onSettingsCodexProgress?.(data)
+      break
     case 'voiceReady':
       voiceReady = true
       if (studio.active && micOn) studio.status(t('正在聆听…'))
@@ -1666,6 +1675,12 @@ if (native) {
   let verifiedLocalVersion = null
   let confirmedSettingsKeyProvider = null
   let connectionLocked = false
+  let codexStatusVersion = 0
+  let codexLoggingIn = false
+  let codexPreparing = false
+  let codexPrepareFailed = false
+  let settingsCodexReady = false
+  let settingsCodexConfirmed = false
   const settingsProviderNames = {
     openai: 'OpenAI',
     deepseek: 'DeepSeek',
@@ -1675,20 +1690,12 @@ if (native) {
     nvidia: 'NVIDIA NIM',
     proxy: t('自定义服务'),
   }
-  function hasValidCustomBaseUrl() {
-    const raw = $('baseUrl').value.trim()
-    if (!raw || raw.length > 2048 || !/^https?:\/\/[^/\\?#@]+(?:\/|$)/i.test(raw) || /[?#\\\s\x00-\x1f\x7f]/.test(raw)) {
-      return false
-    }
-    try {
-      const u = new URL(raw)
-      return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password && u.port !== '0' && !!u.hostname
-    } catch {
-      return false
-    }
-  }
+  const hasValidCustomBaseUrl = () => isValidCustomBaseUrl($('baseUrl').value)
   function settingsKeyNeedsConfirm() {
     const provider = $('provider').value
+    if (provider === 'codex') {
+      return !settingsCodexReady || !settingsCodexConfirmed || codexPreparing || codexLoggingIn
+    }
     if (localProvider(provider)) {
       return !!$('apiKey').value.trim() && (!hasValidCustomBaseUrl() || confirmedSettingsKeyProvider !== provider)
     }
@@ -1864,95 +1871,190 @@ if (native) {
         !(provider === 'openai' || (custom && !customChat))
     const imageTest = ['openai', 'deepseek', 'gemini', 'nvidia'].includes(provider) || customChat
     $('testNote').textContent = codex
-      ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，消耗 Codex 账号额度。')
+      ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。')
       : imageTest
-        ? t('测试只发送内置图片和固定短文本，可能产生 API 费用。')
+        ? t('测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。')
         : localChat
-          ? t('请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。')
-          : t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。')
+          ? t('请使用本机地址或内网 IP。保存前须通过图片测试。测试会发送内置蓝方块图片、固定短文本和已填写的密钥。HTTP 为明文传输。兼容性测试通过只表示能处理测试请求。')
+          : t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。兼容性测试通过只表示能处理测试请求。')
     if (custom) $('testNote').textContent += ' ' + t('请先核对服务地址，测试会将密钥发给该服务。HTTP 为明文传输。')
     if (provider === 'deepseek' || provider === 'gemini' || provider === 'nvidia')
       $('testNote').textContent += ' ' + t('应用连接后，请先确认画面共享范围。')
   }
   $('apiProtocol').onchange = updateProtocol
   $('createProviderKey').onclick = () => call('openApiKeys', $('provider').value).catch(report)
-  let codexStatusVersion = 0
-  let codexLoggingIn = false
-  async function refreshCodexStatus() {
+  onSettingsCodexProgress = (progress) => {
+    if (!codexPreparing || $('provider').value !== 'codex') return
+    const el = $('codexProgress')
+    el.dataset.error = 'no'
+    el.textContent = formatCodexProgress(progress)
+    el.hidden = !el.textContent
+  }
+  async function refreshCodexStatus({ preserveConfirmed = false } = {}) {
     if ($('provider').value !== 'codex') return
     const version = ++codexStatusVersion
     const statusText = $('codexStatusText')
+    settingsCodexReady = false
+    if (!preserveConfirmed) settingsCodexConfirmed = false
     statusText.dataset.error = 'no'
     statusText.textContent = t('正在检查本机 Codex CLI…')
     $('codexLogin').hidden = true
+    $('codexPrepBox').hidden = true
+    $('codexReuseBox').hidden = true
     $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
     try {
       const info = await call('codexStatus')
       if (version !== codexStatusVersion || $('provider').value !== 'codex') return
-      if (info?.isolated && info.code === 'codexUnauthenticated') {
-        statusText.dataset.error = 'yes'
+      const asset = info?.asset || null
+      $('codexAssetMeta').textContent = formatCodexAssetMeta(asset)
+      $('codexPrepare').textContent = codexPrepareFailed ? t('重试下载') : t('准备官方登录组件')
+      $('codexPrepare').disabled = codexPreparing || !asset
+      $('codexImport').disabled = codexPreparing || !asset
+      $('codexCancelPrepare').hidden = !codexPreparing
+      if (!info?.installed || info.code === 'codexMissing') {
+        statusText.dataset.error = 'no'
+        statusText.textContent = t('未检测到本机官方登录组件。你可以点击下方按钮从官方发布页准备，或离线导入组件包。')
+        $('codexPrepBox').hidden = false
+      } else if (info?.isolated && info.code === 'codexUnauthenticated') {
+        statusText.dataset.error = 'no'
         statusText.textContent =
           (en ? `Codex CLI ${info.cliVersion} (isolated) · ` : `Codex CLI ${info.cliVersion}（隔离校验通过）· `) +
           probeMessage('codexUnauthenticated', 'codex')
         $('codexLogin').hidden = false
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       } else if (!info?.isolated || !info.loggedIn) {
         statusText.dataset.error = 'yes'
         statusText.textContent = probeMessage(info?.code || 'network', 'codex')
       } else {
+        settingsCodexReady = true
         const plan = info.planType ? ` (${info.planType})` : ''
         const def = info.defaultModel ? (en ? `, default: ${info.defaultModel}` : `，默认模型：${info.defaultModel}`) : ''
-        statusText.dataset.error = 'no'
-        statusText.textContent = en
-          ? `Codex CLI ${info.cliVersion} · isolated · signed in${plan}${def} (verified CLI & account; no API key required)`
-          : `Codex CLI ${info.cliVersion} · 只读隔离已验证 · 已登录${plan}${def}（已验证版本与账号，无需填写 API 密钥）`
         if (!$('modelId').value && info.defaultModel) $('modelId').placeholder = info.defaultModel
+        if (!settingsCodexConfirmed) {
+          statusText.dataset.error = 'no'
+          statusText.textContent = en
+            ? `Codex CLI ${info.cliVersion} · isolated${plan}${def}`
+            : `Codex CLI ${info.cliVersion} · 只读隔离已验证${plan}${def}`
+          $('codexReuseText').textContent =
+            t('检测到本机已有 ChatGPT 登录状态，是否沿用？') + (plan ? ` ${plan}` : '')
+          $('codexReuseBox').hidden = false
+        } else {
+          statusText.dataset.error = 'no'
+          statusText.textContent = en
+            ? `Codex CLI ${info.cliVersion} · isolated · signed in${plan}${def} (verified CLI & account; no API key required)`
+            : `Codex CLI ${info.cliVersion} · 只读隔离已验证 · 已登录${plan}${def}（已验证版本与账号，无需填写 API 密钥）`
+        }
       }
     } catch {
       if (version !== codexStatusVersion || $('provider').value !== 'codex') return
       statusText.dataset.error = 'yes'
       statusText.textContent = probeMessage('network', 'codex')
     } finally {
-      if (version === codexStatusVersion) $('codexRefresh').disabled = false
+      if (version === codexStatusVersion) {
+        $('codexRefresh').disabled = false
+        syncSettingsKeyLock()
+      }
     }
   }
   $('codexRefresh').onclick = () => refreshCodexStatus()
-  $('codexLogin').onclick = async () => {
+  async function runSettingsCodexPrepare(isImport) {
+    if (codexPreparing || codexLoggingIn) return
+    codexPreparing = true
+    codexPrepareFailed = false
+    const progressEl = $('codexProgress')
+    progressEl.dataset.error = 'no'
+    progressEl.textContent = isImport ? t('正在验证 SHA-256 校验值…') : t('正在准备官方登录组件…')
+    progressEl.hidden = false
+    $('codexPrepare').disabled = true
+    $('codexImport').disabled = true
+    $('codexCancelPrepare').hidden = false
+    $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
+    try {
+      const res = await call(isImport ? 'codexImportArchive' : 'codexPrepare')
+      if ($('provider').value !== 'codex') return
+      if (res?.ok) {
+        progressEl.dataset.error = 'no'
+        progressEl.textContent = t('官方登录组件已就绪。')
+        codexPreparing = false
+        await refreshCodexStatus()
+      } else {
+        codexPrepareFailed = res?.code !== 'cancelled'
+        progressEl.dataset.error = res?.code === 'cancelled' ? 'no' : 'yes'
+        progressEl.textContent = codexPrepareErrorMessage(res?.code)
+      }
+    } catch (e) {
+      if ($('provider').value === 'codex') {
+        codexPrepareFailed = true
+        progressEl.dataset.error = 'yes'
+        progressEl.textContent = connectionMessage(e.message)
+      }
+    } finally {
+      codexPreparing = false
+      $('codexPrepare').disabled = false
+      $('codexImport').disabled = false
+      $('codexCancelPrepare').hidden = true
+      $('codexRefresh').disabled = false
+      $('codexPrepare').textContent = codexPrepareFailed ? t('重试下载') : t('准备官方登录组件')
+      syncSettingsKeyLock()
+    }
+  }
+  $('codexPrepare').onclick = () => runSettingsCodexPrepare(false)
+  $('codexImport').onclick = () => runSettingsCodexPrepare(true)
+  $('codexCancelPrepare').onclick = () => call('codexCancelPrepare').catch(() => {})
+  $('codexReuseConfirm').onclick = () => {
+    settingsCodexConfirmed = true
+    $('codexReuseBox').hidden = true
+    $('codexStatusText').dataset.error = 'no'
+    $('codexStatusText').textContent = t('已确认沿用本机 ChatGPT 登录状态。可先测试兼容性，或确认切换到此连接。')
+    syncSettingsKeyLock()
+  }
+  async function runSettingsCodexLogin() {
     if (codexLoggingIn) {
       await call('codexCancelLogin').catch(() => {})
       return
     }
+    if (codexPreparing) return
     codexLoggingIn = true
+    settingsCodexConfirmed = false
     const statusText = $('codexStatusText')
     statusText.dataset.error = 'no'
     statusText.textContent = t('正在等待浏览器完成 Codex 登录…')
+    $('codexReuseBox').hidden = true
+    $('codexLogin').hidden = false
     $('codexLogin').textContent = t('取消登录')
     $('codexRefresh').disabled = true
+    syncSettingsKeyLock()
     try {
       const outcome = await call('codexLogin')
       if ($('provider').value !== 'codex') return
       if (outcome?.ok) {
-        await refreshCodexStatus()
+        settingsCodexConfirmed = true
+        await refreshCodexStatus({ preserveConfirmed: true })
       } else if (outcome?.code === 'cancelled') {
         statusText.dataset.error = 'no'
         statusText.textContent = t('已取消 Codex 登录。')
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       } else {
         statusText.dataset.error = 'yes'
         statusText.textContent = probeMessage(outcome?.code || 'codexUnauthenticated', 'codex')
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } catch (e) {
       if ($('provider').value === 'codex') {
         statusText.dataset.error = 'yes'
         statusText.textContent = connectionMessage(e.message)
-        $('codexLogin').textContent = t('登录 Codex 账号')
+        $('codexLogin').textContent = t('登录 ChatGPT 账号')
       }
     } finally {
       codexLoggingIn = false
       $('codexRefresh').disabled = false
+      syncSettingsKeyLock()
     }
   }
+  $('codexLogin').onclick = () => runSettingsCodexLogin()
+  $('codexRelogin').onclick = () => runSettingsCodexLogin()
   $('discoverLocal').onclick = async () => {
     const provider = $('provider').value
     const status = $('localDiscoverStatus')
@@ -2015,6 +2117,9 @@ if (native) {
     const openai = provider === 'openai'
     const codex = provider === 'codex'
     if (!codex && codexLoggingIn) call('codexCancelLogin').catch(() => {})
+    if (!codex && codexPreparing) call('codexCancelPrepare').catch(() => {})
+    settingsCodexReady = false
+    settingsCodexConfirmed = false
     resetProbe()
     $('connectionError').hidden = true
     confirmedSettingsKeyProvider = null
@@ -2106,6 +2211,9 @@ if (native) {
   $('modelHelp').ontoggle = () => {
     if (!$('modelHelp').open) {
       if (codexLoggingIn) call('codexCancelLogin').catch(() => {})
+      if (codexPreparing) call('codexCancelPrepare').catch(() => {})
+      settingsCodexReady = false
+      settingsCodexConfirmed = false
       $('apiKey').value = ''
       confirmedSettingsKeyProvider = null
       resetProbe()
