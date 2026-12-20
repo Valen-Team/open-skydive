@@ -4,12 +4,12 @@
 // third-party desktop app success rates, and never computes cross-hardware
 // speedup ratios.
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { arch, cpus, platform, tmpdir, totalmem } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Session, defaults } from '../src/session.mjs'
-import { observedLabel } from '../src/actions.mjs'
+import { observedLabel, toPoint } from '../src/actions.mjs'
 import { quickPlan } from '../src/fast.mjs'
 import { evaluateApproval } from '../src/safety-floor.mjs'
 import { Control } from '../desktop/control.mjs'
@@ -166,14 +166,11 @@ export function collectEnvironment(rootDir = REPO_ROOT) {
   }
 }
 
-async function tryImportOptional(rootDir, relPath) {
-  const full = join(rootDir, relPath)
+async function tryImportOptional(relPath) {
+  const full = join(REPO_ROOT, relPath)
   if (!existsSync(full)) return null
-  try {
-    return await import(pathToFileURL(full).href)
-  } catch {
-    return null
-  }
+  // Broken imports are failures. Only an absent module denotes an older build.
+  return import(pathToFileURL(full).href)
 }
 
 function readWavPcm16Mono(filePath) {
@@ -666,7 +663,8 @@ function runRealSpeechBench({ skipSpeech = false, asrDir = process.env.SKYDIVE_A
       }
     }
     const postMs = performance.now() - postStart
-    const matched = Boolean(proposal && proposal[0]?.name === phrase.expectAction)
+    const expected = quickPlan(phrase.text, { desktop: true, mode: 'local', quick: true })
+    const matched = proposal?.[0]?.name === phrase.expectAction && proposal[0].dy === expected[0].dy
     if (matched) result.proposalSamples.push(postMs)
     result.phraseTrials.push({
       lang: phrase.lang,
@@ -684,6 +682,7 @@ async function runPointerBorrowBench(iterations = 15) {
   const display = makeDisplay()
   const cursor = { x: 100, y: 120, buttons: 0, esc: false, typing: false }
   const samples = []
+  const buttons = []
   const driver = {
     sample: () => ({ ...cursor }),
     foreground: () => 'win-target',
@@ -692,7 +691,9 @@ async function runPointerBorrowBench(iterations = 15) {
       cursor.x = pos.x
       cursor.y = pos.y
     },
-    button: () => {},
+    button: (button, down, point, count) => {
+      buttons.push({ button, down, count, x: point.x, y: point.y })
+    },
     wheel: () => {},
     key: () => {},
     type: async () => {},
@@ -716,21 +717,30 @@ async function runPointerBorrowBench(iterations = 15) {
   )
   try {
     for (let i = 0; i < iterations; i++) {
-      cursor.x = 100
-      cursor.y = 120
+      buttons.length = 0
+      const action = { name: 'click', x: 300 + (i % 5) * 40, y: 260 }
+      const target = toPoint(action, control.area)
       const t0 = performance.now()
       await control.perform(
-        { name: 'click', x: 300 + (i % 5) * 40, y: 260 },
+        action,
         { guide: false, speed: 'fast' },
         new AbortController().signal,
       )
       const dt = performance.now() - t0
-      if (cursor.x !== 100 || cursor.y !== 120) {
-        throw Error(`Pointer failed to return to origin (${cursor.x}, ${cursor.y})`)
+      const validClick = buttons.length === 2 && buttons.every((event, index) =>
+        event.button === 'left' && event.down === (index === 0) && event.count === 1 &&
+        event.x === target.x && event.y === target.y,
+      )
+      if (!validClick || cursor.x !== 100 || cursor.y !== 120) {
+        return {
+          samples,
+          duplicateInputs: Math.max(0, buttons.filter((event) => event.down).length - 1),
+          error: 'Expected one left click at the target and a return to the original cursor position',
+        }
       }
       samples.push(dt)
     }
-    return { ok: true, samples }
+    return { samples, duplicateInputs: 0 }
   } finally {
     control.close()
   }
@@ -764,9 +774,12 @@ async function runInterruptStopBench(iterations = 15) {
     for (let j = 0; j < 60 && session.state.phase !== 'review'; j++) {
       await new Promise((r) => setTimeout(r, 2))
     }
+    if (session.state.phase !== 'review') throw Error('Stop trial never reached review')
     const t0 = performance.now()
-    session.stop()
+    if (i % 2) session.escape()
+    else session.stop()
     await run
+    if (session.state.phase !== 'idle' || session.task) throw Error('Stop trial did not halt')
     samples.push(performance.now() - t0)
     postCancelActions += dispatched.length
   }
@@ -774,47 +787,43 @@ async function runInterruptStopBench(iterations = 15) {
 }
 
 export async function runBenchmarkSuite({
-  rootDir = REPO_ROOT,
   skipSpeech = false,
   asrDir = process.env.SKYDIVE_ASR_DIR,
-  modules: injectedModules = null,
 } = {}) {
-  const envInfo = collectEnvironment(rootDir)
+  const envInfo = collectEnvironment()
 
   // Dynamically discover optional v0.6.3 / v0.7.0 modules so this suite runs
   // honestly on both the v0.6.2 baseline and the merged v0.7.0 codebase.
-  const opt = injectedModules ?? {
-    controlNumbers: await tryImportOptional(rootDir, 'desktop/control-numbers.mjs'),
-    axWindows: await tryImportOptional(rootDir, 'desktop/ax-windows.mjs'),
-    axLinux: await tryImportOptional(rootDir, 'desktop/ax-linux.mjs'),
-    axModule: await tryImportOptional(rootDir, 'desktop/ax.mjs'),
-    workflowsSrc: await tryImportOptional(rootDir, 'src/workflows.mjs'),
-    walkthrough: await tryImportOptional(rootDir, 'desktop/walkthrough.mjs'),
-    bgBrowserSrc: await tryImportOptional(rootDir, 'src/background-browser.mjs'),
-    desktopTrial: await tryImportOptional(rootDir, 'ui/desktop-trial.mjs'),
+  const opt = {
+    controlNumbers: await tryImportOptional('desktop/control-numbers.mjs'),
+    axWindows: await tryImportOptional('desktop/ax-windows.mjs'),
+    axLinux: await tryImportOptional('desktop/ax-linux.mjs'),
+    workflowsSrc: await tryImportOptional('src/workflows.mjs'),
+    walkthrough: await tryImportOptional('desktop/walkthrough.mjs'),
+    bgBrowserSrc: await tryImportOptional('src/background-browser.mjs'),
   }
 
   // Check if desktop/ax.mjs wires linux AT-SPI runtime using a valid mock WorkerType.
   let linuxAxWired = false
-  if (injectedModules && typeof injectedModules.linuxAxWired === 'boolean') {
-    linuxAxWired = injectedModules.linuxAxWired
-  } else {
+  if (opt.axLinux) {
+    const linuxProbe = createAxCollector({ platform: 'linux', WorkerType: MockAxWorker })
     try {
-      const axFactory = opt.axModule?.createAxCollector ?? createAxCollector
-      const linuxProbe = axFactory({ platform: 'linux', WorkerType: MockAxWorker })
       const res = await linuxProbe.snapshot({ pid: 5000, area: { x: 0, y: 0, width: 800, height: 600 } }, new AbortController().signal)
       linuxAxWired = res?.ok === true && res?.reason !== 'unsupported_platform'
+    } finally {
       await linuxProbe.close?.()
-    } catch {
-      linuxAxWired = false
     }
   }
 
+  // Speech trials also call quickPlan. Time the first command before warming the planner.
+  const firstStart = performance.now()
+  const firstPlan = quickPlan('向下滚动', { desktop: true, mode: 'local', quick: true })
+  const firstPlanMs = performance.now() - firstStart
   const speechBench = runRealSpeechBench({ skipSpeech, asrDir })
   const pointerBench = await runPointerBorrowBench(15)
   const cancelBench = await runInterruptStopBench(15)
 
-  let duplicateInputs = 0
+  let duplicateInputs = pointerBench.duplicateInputs
   let postCancelActions = cancelBench.postCancelActions
   const confirmationCounts = []
   const firstTrialSamples = []
@@ -834,12 +843,11 @@ export async function runBenchmarkSuite({
         defaultSource: 'controlled_fixture',
       },
       async () => {
-        const t0 = performance.now()
-        const plan = quickPlan('向下滚动', { desktop: true, mode: 'local', quick: true })
+        const plan = firstPlan
         if (!plan || plan[0]?.name !== 'scroll' || !(plan[0].dy > 0)) {
           throw Error('Expected positive scroll action for 向下滚动')
         }
-        firstTrialSamples.push(performance.now() - t0)
+        firstTrialSamples.push(firstPlanMs)
         const zhTrial = speechBench.phraseTrials.find((t) => t.expected === '向下滚动')
         return {
           status: 'passed',
@@ -1009,7 +1017,7 @@ export async function runBenchmarkSuite({
           return {
             status: 'unsupported',
             source: 'simulated_protocol',
-            detail: 'desktop/control-numbers.mjs not present in this build (planned for v0.7.0).',
+            detail: 'desktop/control-numbers.mjs unavailable in this checkout.',
           }
         }
         const obs = makeBenchmarkControlObservation(55)
@@ -1071,7 +1079,7 @@ export async function runBenchmarkSuite({
         if (!hasControlNumbers) {
           return { status: 'unsupported', source: 'simulated_protocol', detail: 'Same-name control disambiguation not present in this build.' }
         }
-        const { ctrl } = makeControlNumberControllerHarness()
+        const { ctrl, obs } = makeControlNumberControllerHarness()
         if (typeof ctrl.resolveByName !== 'function') {
           return { status: 'unsupported', source: 'simulated_protocol', detail: 'resolveByName not exported.' }
         }
@@ -1080,9 +1088,11 @@ export async function runBenchmarkSuite({
         if (!dis || dis.status !== 'disambiguate' || dis.count !== 2 || !Array.isArray(dis.items) || dis.items.length !== 2) {
           throw Error(`Expected 2-item Save disambiguation, got ${JSON.stringify(dis)}`)
         }
-        const profileBadge = dis.items.find((it) => it.context === 'Profile')?.number ?? 1
+        const profile = obs.candidates.find((it) => it.name === 'Save' && it.context === 'Profile')
+        const profileBadge = dis.items.find((it) => it.id === profile.id)?.number
+        if (!profileBadge) throw Error('Missing Profile badge in duplicate Save controls')
         const chosen = await ctrl.resolveNumber(profileBadge, 'click', sig)
-        if (!chosen || chosen.status !== 'resolved' || chosen.item?.name !== 'Save') {
+        if (!chosen || chosen.status !== 'resolved' || chosen.item?.name !== 'Save' || chosen.item.context !== 'Profile') {
           throw Error(`Expected resolved Save choice for badge #${profileBadge}`)
         }
         return {
@@ -1110,7 +1120,7 @@ export async function runBenchmarkSuite({
         const { ctrl } = makeControlNumberControllerHarness()
         const sig = new AbortController().signal
         await ctrl.show(sig)
-        ctrl.invalidate?.('focus_changed')
+        ctrl.observeFocus(43)
         let rejected = false
         try {
           await ctrl.resolveNumber(1, 'click', sig)
@@ -1139,7 +1149,7 @@ export async function runBenchmarkSuite({
         const { ctrl } = makeControlNumberControllerHarness()
         const sig = new AbortController().signal
         await ctrl.show(sig)
-        ctrl.invalidate?.('scroll')
+        ctrl.notifyScroll()
         let rejectedScroll = false
         try {
           await ctrl.resolveNumber(2, 'click', sig)
@@ -1147,7 +1157,7 @@ export async function runBenchmarkSuite({
           rejectedScroll = true
         }
         await ctrl.show(sig)
-        ctrl.invalidate?.('escape')
+        ctrl.invalidate('escape')
         let rejectedEsc = false
         try {
           await ctrl.resolveNumber(2, 'click', sig)
@@ -1271,6 +1281,7 @@ export async function runBenchmarkSuite({
         session.observeFocus('win-notes')
         const run = session.submit('click Save note')
         for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 2))
+        if (session.state.phase !== 'review') throw Error('Click never reached review')
         activeWindow = 'win-other'
         session.observeFocus('win-other')
         session.review(session.state.id, true)
@@ -1294,7 +1305,8 @@ export async function runBenchmarkSuite({
         defaultSource: 'simulated_protocol',
       },
       async () => {
-        if (!pointerBench.ok || pointerBench.samples.length < 15) {
+        if (pointerBench.error) throw Error(pointerBench.error)
+        if (pointerBench.samples.length < 15) {
           throw Error('Pointer borrow/return benchmark did not collect 15 samples')
         }
         return {
@@ -1320,7 +1332,7 @@ export async function runBenchmarkSuite({
           return {
             status: 'unsupported',
             source: 'simulated_protocol',
-            detail: 'desktop/ax-windows.mjs not present in v0.6.2 baseline (implemented in v0.7.0; physical Windows host pending).',
+            detail: 'desktop/ax-windows.mjs unavailable in this checkout.',
           }
         }
         const SECRET = 'WIN_BENCH_SECRET_9911'
@@ -1356,7 +1368,7 @@ export async function runBenchmarkSuite({
           return {
             status: 'unsupported',
             source: 'simulated_protocol',
-            detail: 'desktop/ax.mjs only wires darwin in v0.6.2 (Linux AT-SPI runtime wiring planned for v0.7.0).',
+            detail: 'Linux AT-SPI integration unavailable in this checkout.',
           }
         }
         const SECRET = 'LINUX_BENCH_SECRET_8822'
@@ -1571,7 +1583,7 @@ export async function runBenchmarkSuite({
               return [{ name: 'done', text: 'Completed 5 steps' }]
             },
             perform: async (a) => {
-              executed.push(a.name)
+              executed.push(a)
             },
             mark: () => {},
           },
@@ -1589,8 +1601,10 @@ export async function runBenchmarkSuite({
         }
         await run
         confirmationCounts.push(approvals)
-        if (session.state.phase !== 'done' || executed.length !== 5) {
-          if (executed.length > 5) duplicateInputs += executed.length - 5
+        const signature = ({ name, x, y, dy }) => [name, x, y, dy].join(':')
+        const actions = executed.map(signature)
+        duplicateInputs += actions.length - new Set(actions).size
+        if (session.state.phase !== 'done' || actions.join() !== steps.map(signature).join()) {
           throw Error(`Expected 5 verified steps & done, got phase=${session.state.phase} count=${executed.length}`)
         }
         return {
@@ -1635,8 +1649,9 @@ export async function runBenchmarkSuite({
         for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 2))
         session.review(session.state.id, true)
         await run
-        if (session.state.phase === 'done') {
-          throw Error('Session should not report done when post-input screen did not change')
+        if (executed.length !== 1 || executed[0] !== 'click' || session.state.phase !== 'error' ||
+            !session.state.text.includes('未观察到界面变化')) {
+          throw Error('Expected exactly one click followed by an unchanged-screen error: ' + session.state.text)
         }
         return { status: 'passed', source: 'simulated_protocol', detail: `Blocked false completion (phase=${session.state.phase}).` }
       },
@@ -1712,7 +1727,7 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasWorkflows) {
-          return { status: 'unsupported', source: 'simulated_protocol', detail: 'src/workflows.mjs not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'simulated_protocol', detail: 'src/workflows.mjs unavailable in this checkout.' }
         }
         const draftRes = wfMod.extractWorkflowDraft({
           goal: 'Update title and save',
@@ -1756,7 +1771,7 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasWorkflows) {
-          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Parameterized workflow replay not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Parameterized workflow replay unavailable in this checkout.' }
         }
         const wf =
           cachedValidatedWorkflow ||
@@ -1804,10 +1819,9 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasWorkflows) {
-          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Workflow replay safety floor not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Workflow replay safety floor unavailable in this checkout.' }
         }
-        const evalFn = opt.safetyFloor?.evaluateApproval ?? evaluateApproval
-        const decision = evalFn(
+        const decision = evaluateApproval(
           { name: 'click', x: 500, y: 500, [observedLabel]: 'Send' },
           { ...defaults, desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', turbo: true },
           { flow: true, workflow: true, observedLabel: 'Send' },
@@ -1823,11 +1837,6 @@ export async function runBenchmarkSuite({
             focusToken: () => 'win-mail',
             focusName: () => 'Mail',
             recheck() {},
-            plan: async (task) => {
-              await task.observeAfterInput(async () => 'wf-mail-' + task.rounds, String)
-              task.recordEvidence({ frame: task.rounds })
-              return [{ name: 'key', key: 'enter', messageReview: { recipient: 'Team', text: 'Weekly update' } }]
-            },
             perform: async (a) => dispatched.push(a),
             mark: () => {},
           },
@@ -1835,10 +1844,17 @@ export async function runBenchmarkSuite({
         )
         session.config = { ...defaults, desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', turbo: true, countdown: false }
         session.observeFocus('win-mail')
-        const run = session.submit('run workflow send weekly update', { flow: true })
+        const run = session.submitWorkflow({
+          name: 'Send weekly update',
+          steps: [{ name: 'click', target: 'Send', role: 'button' }],
+          resolveStep: async () => ({
+            status: 'ready', mode: 'local', controlLabel: 'Send',
+            action: { name: 'click', x: 500, y: 500 },
+          }),
+        })
         for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 2))
         if (session.state.phase !== 'review' || dispatched.length !== 0) {
-          throw Error('Expected review confirmation for workflow send step under Turbo')
+          throw Error('Expected review for workflow send under Turbo: ' + session.state.text)
         }
         session.review(session.state.id, false)
         await run
@@ -1882,7 +1898,7 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasWalkthrough) {
-          return { status: 'unsupported', source: 'controlled_fixture', detail: 'desktop/walkthrough.mjs not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'controlled_fixture', detail: 'desktop/walkthrough.mjs unavailable in this checkout.' }
         }
         const blocked = wtMod.sanitizeWalkthroughProposal(
           { status: 'step', highlight: { name: 'type', text: 'forbidden' }, instruction: 'Type text' },
@@ -1915,6 +1931,8 @@ export async function runBenchmarkSuite({
                 stepNumber: 2,
                 totalSteps: 2,
                 stepKey: 'toggle-captions',
+                verifiedStep: 'open-settings',
+                stepEvidence: 'The Settings panel is open and Captions is visible.',
                 instruction: 'Turn on Captions',
                 highlight: { name: 'mark', x: 720, y: 340, width: 100, height: 40, shape: 'box', color: 'blue', label: 'Captions' },
               }
@@ -1933,7 +1951,9 @@ export async function runBenchmarkSuite({
           update: (phase, text, extra) => states.push({ phase, text, walkthrough: extra?.walkthrough }),
         })
         const nonOverlay = overlays.filter((a) => !['mark', 'arrow', 'draw', 'clear'].includes(a.name))
-        if (nonOverlay.length !== 0 || overlays.filter((a) => a.name === 'mark').length < 2 || result?.status !== 'complete') {
+        const steps = states.filter((s) => s.phase === 'running').map((s) => s.walkthrough.stepKey)
+        if (nonOverlay.length || overlays.filter((a) => a.name === 'mark').length !== 2 ||
+            steps.join() !== 'open-settings,toggle-captions' || result?.status !== 'complete') {
           throw Error(`Walkthrough failed zero-input progression: marks=${overlays.length} status=${result?.status}`)
         }
         return {
@@ -1956,7 +1976,7 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasWalkthrough) {
-          return { status: 'unsupported', source: 'controlled_fixture', detail: 'Guided walkthrough lifecycle not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'controlled_fixture', detail: 'Guided walkthrough lifecycle unavailable in this checkout.' }
         }
         const overlays = []
         let mode = 'wrong_panel'
@@ -1965,6 +1985,9 @@ export async function runBenchmarkSuite({
           inspect: async (_ctx, obs) => {
             if (obs.state.mode === 'wrong_panel') {
               return { status: 'paused', reason: 'wrong_panel', message: 'Return to Player and click Resume guide.' }
+            }
+            if (obs.state.mode === 'pending') {
+              return { status: 'step', instruction: 'Open Settings', highlight: { name: 'mark', x: 760, y: 80 } }
             }
             return { status: 'complete', message: 'Complete', evidence: 'Visible' }
           },
@@ -1983,23 +2006,24 @@ export async function runBenchmarkSuite({
           resumed: true,
           update: () => {},
         })
-        const genBeforeScopeStop = engine.generationId
-        const genAfterScopeStop = typeof engine.scopeChange === 'function' ? engine.scopeChange('scope-changed') : engine.cancel('scope-changed')
-        if (
-          pausedRes?.status !== 'paused' ||
-          resumedRes?.status !== 'complete' ||
-          !(genAfterScopeStop > genBeforeScopeStop) ||
-          !(genBeforeScopeStop > genAfterPause) ||
-          !overlays.some((a) => a.name === 'clear')
-        ) {
-          throw Error(
-            `Walkthrough pause/resume/scope-change lifecycle check failed (paused=${pausedRes?.status}, resumed=${resumedRes?.status})`,
-          )
+        if (pausedRes.status !== 'paused' || resumedRes.status !== 'complete' || engine.generationId <= genAfterPause) {
+          throw Error('Walkthrough did not pause and resume on a fresh frame')
+        }
+        mode = 'pending'
+        overlays.length = 0
+        const cancelled = await engine.run({
+          goal: 'Turn on captions',
+          update: (phase) => {
+            if (phase === 'running') engine.scopeChange('scope-changed')
+          },
+        })
+        if (cancelled.status !== 'cancelled' || !overlays.some((a) => a.name === 'mark') || overlays.at(-1)?.name !== 'clear') {
+          throw Error('Scope change did not cancel an active guide and clear its highlight')
         }
         return {
           status: 'passed',
           source: 'controlled_fixture',
-          detail: `Verified pause -> resume -> complete and scopeChange generationId bump (${genBeforeScopeStop} -> ${genAfterScopeStop}) + overlay clear.`,
+          detail: 'Resumed on a fresh frame and cancelled a visible guide when the scope changed.',
         }
       },
     ),
@@ -2010,13 +2034,13 @@ export async function runBenchmarkSuite({
       {
         id: 'w3_bg_browser_no_focus_or_clipboard',
         categoryId: 'walkthrough_and_bg_search',
-        titleZh: '隔离后台浏览器检索不抢焦点、不改剪贴板、不回退前台 (#147)',
-        titleEn: 'Isolated background browser keeps focus/clipboard untouched with no foreground fallback (#147)',
+        titleZh: '后台检索验证只读请求和同域来源 (#147)',
+        titleEn: 'Background search accepts read-only requests and in-scope sources (#147)',
         defaultSource: 'simulated_protocol',
       },
       async () => {
         if (!hasBgBrowser) {
-          return { status: 'unsupported', source: 'simulated_protocol', detail: 'src/background-browser.mjs not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'simulated_protocol', detail: 'src/background-browser.mjs unavailable in this checkout.' }
         }
         const req = bgMod.normalizeBackgroundSearchRequest({
           url: 'https://docs.example.com/search?q=sandbox+isolation',
@@ -2024,7 +2048,7 @@ export async function runBenchmarkSuite({
         })
         const policy = bgMod.createScopePolicy({ entryUrl: req.entryUrl })
         const inScope = bgMod.isBackgroundUrlAllowed('https://docs.example.com/docs/sandbox', policy)
-        const getAllowed = typeof bgMod.isReadOnlyMethod === 'function' ? bgMod.isReadOnlyMethod('GET') : true
+        const getAllowed = bgMod.isReadOnlyMethod('GET')
         const verified = bgMod.verifyBackgroundSnapshot(
           {
             url: 'https://docs.example.com/docs/sandbox',
@@ -2063,7 +2087,7 @@ export async function runBenchmarkSuite({
       },
       async () => {
         if (!hasBgBrowser) {
-          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Background browser safety guard not present in v0.6.2 (planned for v0.7.0).' }
+          return { status: 'unsupported', source: 'simulated_protocol', detail: 'Background browser safety guard unavailable in this checkout.' }
         }
         const req = bgMod.normalizeBackgroundSearchRequest({
           url: 'https://docs.example.com/search?q=sandbox',
@@ -2073,7 +2097,7 @@ export async function runBenchmarkSuite({
         const ssrfBlocked = !bgMod.isBackgroundUrlAllowed('http://169.254.169.254/latest/meta-data', policy)?.allowed
         const loopbackBlocked = !bgMod.isBackgroundUrlAllowed('http://127.0.0.1:8080/search', policy)?.allowed
         const redirectBlocked = !bgMod.isBackgroundUrlAllowed('https://evil.example.com/phish', policy)?.allowed
-        const postBlocked = typeof bgMod.isReadOnlyMethod === 'function' ? !bgMod.isReadOnlyMethod('POST') : true
+        const postBlocked = !bgMod.isReadOnlyMethod('POST')
         const captcha = bgMod.verifyBackgroundSnapshot(
           {
             url: 'https://docs.example.com/search',
@@ -2175,7 +2199,7 @@ export async function runBenchmarkSuite({
     interruptToStopMs: summarizeLatency(
       cancelBench.samples,
       'simulated_protocol',
-      'Simulated Session.stop() interrupt latency from review state to halted state.',
+      'Simulated Session.stop() and Session.escape() interrupt latency from review state to halted state.',
     ),
     meanConfirmations: {
       n: confirmationCounts.length,
@@ -2214,7 +2238,12 @@ export async function runBenchmarkSuite({
 }
 
 function normalizeBaseline(baseline) {
-  if (!baseline || typeof baseline !== 'object') throw Error('Baseline must be a JSON object')
+  const summary = baseline?.thirtyTaskBaseline ?? baseline?.summary
+  if (summary?.total !== 30 || !['passed', 'failed', 'unsupported', 'untested'].every(
+    (key) => Number.isInteger(summary[key]) && summary[key] >= 0
+  ) || summary.passed + summary.failed + summary.unsupported + summary.untested !== summary.total) {
+    throw Error('Expected a complete 30-task baseline with consistent totals')
+  }
   const isV062Frozen = Boolean(baseline.thirtyTaskBaseline)
   const env = baseline.environment || {}
   if (isV062Frozen) {
@@ -2329,11 +2358,13 @@ export function compareWithBaseline(report, rawBaseline) {
   const curEnv = report.environment || {}
   const baseEnv = base.environment || {}
 
+  const matches = (key) => typeof curEnv[key] === 'string' && curEnv[key].trim() !== '' &&
+    curEnv[key].trim().toLowerCase() !== 'unknown' && curEnv[key] === baseEnv[key]
   const hardwareChecks = {
-    os: Boolean(curEnv.os && baseEnv.os && curEnv.os === baseEnv.os),
-    arch: Boolean(curEnv.arch && baseEnv.arch && curEnv.arch === baseEnv.arch),
-    cpu: Boolean(curEnv.cpu && baseEnv.cpu && curEnv.cpu === baseEnv.cpu),
-    ramBytes: Boolean(Number.isFinite(curEnv.ramBytes) && Number.isFinite(baseEnv.ramBytes) && curEnv.ramBytes === baseEnv.ramBytes),
+    os: matches('os'),
+    arch: matches('arch'),
+    cpu: matches('cpu'),
+    ramBytes: Number.isFinite(curEnv.ramBytes) && curEnv.ramBytes > 0 && curEnv.ramBytes === baseEnv.ramBytes,
   }
   const sameHardware = Object.values(hardwareChecks).every(Boolean)
 
@@ -2377,61 +2408,28 @@ export function compareWithBaseline(report, rawBaseline) {
     const prev = base.metrics?.[key]
     const curValid = Boolean(cur && cur.n > 0 && Number.isFinite(cur.p50))
     const prevValid = Boolean(prev && prev.n > 0 && Number.isFinite(prev.p50))
-    const sameSource = Boolean(cur?.source && prev?.source && cur.source === prev.source)
-
-    if (!sameHardware) {
-      return {
-        metric: key,
-        source: cur?.source || prev?.source || 'unknown',
-        comparable: false,
-        reason: 'different_hardware',
-        baselineP50: prevValid ? prev.p50 : null,
-        baselineP95: prevValid ? prev.p95 : null,
-        currentP50: curValid ? cur.p50 : null,
-        currentP95: curValid ? cur.p95 : null,
-        p50DeltaMs: null,
-        p95DeltaMs: null,
-      }
-    }
-    if (!prevValid || !curValid) {
-      return {
-        metric: key,
-        source: cur?.source || prev?.source || 'unknown',
-        comparable: false,
-        reason: !prevValid ? 'missing_in_baseline' : 'missing_in_current',
-        baselineP50: prevValid ? prev.p50 : null,
-        baselineP95: prevValid ? prev.p95 : null,
-        currentP50: curValid ? cur.p50 : null,
-        currentP95: curValid ? cur.p95 : null,
-        p50DeltaMs: null,
-        p95DeltaMs: null,
-      }
-    }
-    if (!sameSource) {
-      return {
-        metric: key,
-        source: `${prev.source} vs ${cur.source}`,
-        comparable: false,
-        reason: 'provenance_mismatch',
-        baselineP50: prev.p50,
-        baselineP95: prev.p95,
-        currentP50: cur.p50,
-        currentP95: cur.p95,
-        p50DeltaMs: null,
-        p95DeltaMs: null,
-      }
-    }
+    const sameSource = PROVENANCE_SOURCES.includes(cur?.source) && cur.source === prev?.source
+    // The legacy "cold" timer measured warm stream setup, not ONNX model loading.
+    const legacyCold = rawBaseline.thirtyTaskBaseline && key === 'speechColdStartMs'
+    let reason = 'same_hardware_same_source'
+    if (!sameHardware) reason = 'different_hardware'
+    else if (!prevValid) reason = 'missing_in_baseline'
+    else if (!curValid) reason = 'missing_in_current'
+    else if (!sameSource) reason = 'provenance_mismatch'
+    else if (legacyCold) reason = 'different_method'
+    else if (prev.unit && prev.unit !== cur.unit) reason = 'different_unit'
+    const comparable = reason === 'same_hardware_same_source'
     return {
       metric: key,
-      source: cur.source,
-      comparable: true,
-      reason: 'same_hardware_same_source',
-      baselineP50: prev.p50,
-      baselineP95: prev.p95,
-      currentP50: cur.p50,
-      currentP95: cur.p95,
-      p50DeltaMs: round2(cur.p50 - prev.p50),
-      p95DeltaMs: Number.isFinite(cur.p95) && Number.isFinite(prev.p95) ? round2(cur.p95 - prev.p95) : null,
+      source: reason === 'provenance_mismatch' ? `${prev.source} vs ${cur.source}` : cur?.source || prev?.source || 'unknown',
+      comparable,
+      reason,
+      baselineP50: prevValid ? prev.p50 : null,
+      baselineP95: prevValid ? prev.p95 ?? null : null,
+      currentP50: curValid ? cur.p50 : null,
+      currentP95: curValid ? cur.p95 ?? null : null,
+      p50DeltaMs: comparable ? round2(cur.p50 - prev.p50) : null,
+      p95DeltaMs: comparable && Number.isFinite(cur.p95) && Number.isFinite(prev.p95) ? round2(cur.p95 - prev.p95) : null,
     }
   })
 
@@ -2508,7 +2506,7 @@ export function renderMarkdownReport(report) {
   lines.push('| Metric | Source | n | P50 (ms) | P95 (ms) | Notes |')
   lines.push('| --- | --- | ---: | ---: | ---: | --- |')
   const metricLabels = [
-    ['firstTrialCompletionMs', 'First trial completion'],
+    ['firstTrialCompletionMs', 'First local command plan'],
     ['speechColdStartMs', 'Local speech cold start'],
     ['speechWarmStartMs', 'Local speech warm start'],
     ['speechEndToFirstProposalMs', 'Speech end to first correct proposal'],
@@ -2565,6 +2563,22 @@ export function renderMarkdownReport(report) {
   return lines.join('\n')
 }
 
+// Existing paths can share an inode even when their spellings differ. For
+// new reports, resolve any symlinked parent before comparing output names.
+function reportPathKey(file) {
+  const path = resolve(file)
+  const info = statSync(path, { bigint: true, throwIfNoEntry: false })
+  if (info) return `inode:${info.dev}:${info.ino}`
+  let parent = dirname(path)
+  let name = basename(path)
+  while (!existsSync(parent) && parent !== dirname(parent)) {
+    name = join(basename(parent), name)
+    parent = dirname(parent)
+  }
+  const full = join(realpathSync(parent), name)
+  return platform() === 'win32' || platform() === 'darwin' ? full.toLowerCase() : full
+}
+
 export function parseCliArgs(argv) {
   const opts = {
     baseline: null,
@@ -2575,12 +2589,20 @@ export function parseCliArgs(argv) {
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
+    if (a === '--skip-speech') {
+      opts.skipSpeech = true
+      continue
+    }
+    if (!['--baseline', '--json', '--out-json', '--md', '--out-md', '--format'].includes(a)) throw Error('Unknown option ' + a)
+    if (!argv[i + 1] || argv[i + 1].startsWith('--')) throw Error('Missing value for ' + a)
     if (a === '--baseline') opts.baseline = argv[++i]
     else if (a === '--json' || a === '--out-json') opts.jsonOut = argv[++i]
     else if (a === '--md' || a === '--out-md') opts.mdOut = argv[++i]
     else if (a === '--format') opts.format = argv[++i]
-    else if (a === '--skip-speech') opts.skipSpeech = true
   }
+  if (!['markdown', 'json', 'both'].includes(opts.format)) throw Error('Invalid format ' + opts.format)
+  const paths = [opts.baseline, opts.jsonOut, opts.mdOut].filter(Boolean).map(reportPathKey)
+  if (new Set(paths).size !== paths.length) throw Error('Baseline and output paths must be different')
   return opts
 }
 
@@ -2592,6 +2614,12 @@ async function main() {
     report.comparison = compareWithBaseline(report, raw)
   }
   const md = renderMarkdownReport(report)
+  if (report.summary.failed || !report.metrics.duplicateInputs.passed || !report.metrics.postCancelActions.passed) {
+    process.exitCode = 1
+  }
+  for (const file of [opts.jsonOut, opts.mdOut]) {
+    if (file) mkdirSync(dirname(file), { recursive: true })
+  }
   if (opts.jsonOut) writeFileSync(opts.jsonOut, JSON.stringify(report, null, 2) + '\n')
   if (opts.mdOut) writeFileSync(opts.mdOut, md)
   if (opts.format === 'json') {
@@ -2608,7 +2636,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err))
     process.exitCode = 1

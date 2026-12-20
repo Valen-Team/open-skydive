@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { join } from 'node:path'
+import { resolveOpenAiRealtimeApiKey, validateOpenAiRealtimeEndpoint } from '../desktop/openai-realtime.mjs'
+import { selectControlNumberTargets } from '../desktop/control-numbers.mjs'
+import { makeBenchmarkControlObservation } from '../tools/benchmark-suite.mjs'
 import { Session, defaults } from '../src/session.mjs'
 import { observedLabel, toPoint } from '../src/actions.mjs'
 import { quickPlan } from '../src/fast.mjs'
@@ -23,14 +25,6 @@ import { evaluateWaylandCapabilities } from '../desktop/wayland.mjs'
 import { isEligibleAxPlan } from '../desktop/ax.mjs'
 import { createMacAxReader } from '../desktop/ax-macos.mjs'
 import { makeFakeAxApi } from '../tools/ax-test-helpers.mjs'
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-
-async function tryImportOptional(relPath) {
-  const full = join(REPO_ROOT, relPath)
-  if (!existsSync(full)) return null
-  return import(pathToFileURL(full).href)
-}
 
 function makeDisplay(overrides = {}) {
   return {
@@ -286,7 +280,9 @@ test('Combo 3: AudioCoordinator mutual exclusion between local speech/TTS and Li
 })
 
 test('Combo 4: MCP auto-discovery + secondary display overlay-hidden capture + tray hide 403 suspension & resume', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'skydive-combo4-'))
+  const base = mkdtempSync(join(tmpdir(), 'skydive-combo4-'))
+  // Let the bridge create its own private directory and apply the host's permissions.
+  const discovery = { dir: join(base, 'mcp'), env: { LOCALAPPDATA: base } }
   let overlayHiddenDuringCapture = false
   let overlayCurrentlyHidden = false
   const guard = createOverlayCaptureGuard({
@@ -341,9 +337,7 @@ test('Combo 4: MCP auto-discovery + secondary display overlay-hidden capture + t
 
   let trayRef = null
   const bridge = createBridgeController({
-    dir,
-    env: {},
-    platform: 'darwin',
+    ...discovery,
     handlers: {
       status: () => ({
         desktop: !trayRef?.isHidden(),
@@ -390,8 +384,8 @@ test('Combo 4: MCP auto-discovery + secondary display overlay-hidden capture + t
       },
     },
     app: { setLoginItemSettings() {}, getLoginItemSettings: () => ({ openAtLogin: false }), dock: { hide() {}, show: async () => {} } },
-    directory: dir,
-    iconPath: join(dir, 'icon.png'),
+    directory: base,
+    iconPath: join(base, 'icon.png'),
     platform: 'darwin',
     hooks: {
       getWindow: () => fakeWin,
@@ -415,7 +409,7 @@ test('Combo 4: MCP auto-discovery + secondary display overlay-hidden capture + t
   try {
     const st = await bridge.setDiscovery(true)
     assert.equal(st.enabled, true)
-    const disc = readBridgeDiscovery({ dir, platform: 'darwin', env: {} })
+    const disc = readBridgeDiscovery(discovery)
     assert.equal(disc.ok, true)
     const headers = { authorization: `Bearer ${disc.token}` }
 
@@ -440,7 +434,7 @@ test('Combo 4: MCP auto-discovery + secondary display overlay-hidden capture + t
   } finally {
     trayRef.destroy()
     await bridge.close()
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(base, { recursive: true, force: true })
   }
 })
 
@@ -872,63 +866,12 @@ test('Combo 10: Guide-only blocks all real OS input and proxy tokens stay isolat
     })
     assert.equal(proxyCfg.usesProxy, true)
     assert.equal(proxyCfg.deepseekKey || '', '')
-    assert.equal(proxyCfg.typesafeKey || '', '')
+    assert.equal(resolveOpenAiRealtimeApiKey(proxyCfg), '')
+    assert.throws(() => validateOpenAiRealtimeEndpoint('wss://proxy.example.com/v1/realtime'))
 
-    // Optional v0.7.0 merged-module contract checks (executed automatically when merged)
-    const realtimeMod = await tryImportOptional('desktop/openai-realtime.mjs')
-    if (realtimeMod?.validateOpenAiRealtimeEndpoint) {
-      assert.throws(() => realtimeMod.validateOpenAiRealtimeEndpoint('wss://proxy.example.com/v1/realtime'))
-    }
-    const controlNumMod = await tryImportOptional('desktop/control-numbers.mjs')
-    if (controlNumMod?.selectControlNumberTargets) {
-      const area = { x: 100, y: 80, width: 1000, height: 800 }
-      const windowId = 'pid:42:win:1'
-      const candidates = []
-      const bindings = {}
-      for (let i = 0; i < 60; i++) {
-        const id = `c${i + 1}`
-        const rx = area.x + 20 + (i % 10) * 90
-        const ry = area.y + 20 + Math.floor(i / 10) * 70
-        candidates.push({
-          id,
-          role: 'button',
-          subrole: '',
-          name: `Btn ${i + 1}`,
-          context: 'Main',
-          x: Math.min(1000, Math.round(((rx + 30 - area.x) * 1000) / (area.width - 1))),
-          y: Math.min(1000, Math.round(((ry + 12 - area.y) * 1000) / (area.height - 1))),
-          width: 60,
-          height: 30,
-          disabled: false,
-          visible: true,
-          occluded: false,
-          focused: false,
-        })
-        bindings[id] = {
-          id,
-          windowId,
-          role: 'button',
-          subrole: '',
-          name: `Btn ${i + 1}`,
-          context: 'Main',
-          rawRect: { x: rx, y: ry, width: 60, height: 24 },
-          occluded: false,
-        }
-      }
-      const selected = controlNumMod.selectControlNumberTargets({
-        observationId: 'obs-combo10',
-        windowId,
-        scope: { area, panels: [] },
-        protectedRects: [],
-        sensitiveFocused: false,
-        readOnly: false,
-        occlusionVerified: true,
-        candidates,
-        bindings,
-      })
-      assert.equal(selected.items.length, 48)
-      assert.equal(selected.truncated, true)
-    }
+    const selected = selectControlNumberTargets(makeBenchmarkControlObservation(60))
+    assert.equal(selected.items.length, 48)
+    assert.equal(selected.truncated, true)
   } finally {
     control.close()
     rmSync(dir, { recursive: true, force: true })

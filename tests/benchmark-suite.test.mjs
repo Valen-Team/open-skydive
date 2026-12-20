@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Control } from '../desktop/control.mjs'
 import {
   CATEGORY_DEFINITIONS,
   PROVENANCE_SOURCES,
@@ -53,7 +54,20 @@ test('runBenchmarkSuite produces complete 30-task schema with strict provenance 
   const sourceSum = PROVENANCE_SOURCES.reduce((acc, s) => acc + report.summary.bySource[s].total, 0)
   assert.equal(sourceSum, 30)
   assert.equal(report.summary.bySource.real_device.total, 0)
-  assert.equal(report.summary.failed, 0)
+  assert.equal(report.summary.bySource.external_service.total, 0)
+  assert.equal(report.summary.bySource.controlled_fixture.total, 10)
+  assert.equal(report.summary.bySource.simulated_protocol.total, 20)
+  const tasks = report.categories.flatMap((c) => c.tasks)
+  assert.equal(new Set(tasks.map((t) => t.id)).size, 30)
+  // Use the checkout's actual modules. Only workflow tasks may be missing
+  // in an integration tree that predates saved workflow replay.
+  const expectedMissing = existsSync(new URL('../src/workflows.mjs', import.meta.url)) ? [] : [
+    'm4_workflow_save_and_sanitize', 'm5_workflow_param_substitution', 'm6_workflow_turbo_send_confirmation',
+  ]
+  assert.deepEqual(tasks.filter((t) => t.status === 'failed').map((t) => [t.id, t.error]), [])
+  assert.deepEqual(tasks.filter((t) => t.status === 'unsupported').map((t) => t.id), expectedMissing)
+  assert.equal(report.summary.passed, 30 - expectedMissing.length)
+  assert.equal(report.summary.untested, 0)
 
   const m = report.metrics
   for (const key of [
@@ -69,6 +83,9 @@ test('runBenchmarkSuite produces complete 30-task schema with strict provenance 
     assert.equal(m[key].unit, 'ms')
     assert.equal(typeof m[key].n, 'number')
   }
+  assert.equal(m.speechColdStartMs.n, 0)
+  assert.equal(m.speechEndToFirstProposalMs.n, 0)
+  assert.equal(m.interruptToStopMs.n, 15)
   assert.equal(m.duplicateInputs.count, 0)
   assert.equal(m.duplicateInputs.passed, true)
   assert.equal(m.postCancelActions.count, 0)
@@ -84,243 +101,20 @@ test('runBenchmarkSuite produces complete 30-task schema with strict provenance 
   assert.match(md, /Post-cancel actions \(target 0\)/)
 })
 
-test('runBenchmarkSuite executes all 30 tasks against real-shaped v0.7.0 module contracts', async () => {
-  // Real-shaped 07b desktop/control-numbers.mjs contract
-  const mockControlNumbers = {
-    selectControlNumberTargets: (obs) => {
-      assert.ok(Array.isArray(obs.candidates), 'observation.candidates required')
-      assert.ok(obs.bindings && typeof obs.bindings === 'object', 'observation.bindings required')
-      const items = obs.candidates.slice(0, 48).map((c, idx) => ({ ...c, number: idx + 1 }))
-      return {
-        items,
-        totalEligible: obs.candidates.length,
-        truncated: obs.candidates.length > 48,
-        readOnly: Boolean(obs.readOnly),
-        occlusionVerified: obs.occlusionVerified !== false,
-        reason: null,
-      }
-    },
-    createControlNumberController: ({ localAx, getConfig }) => {
-      let active = null
-      return {
-        show: async () => {
-          const cfg = getConfig()
-          assert.equal(cfg.desktop, true)
-          assert.equal(cfg.localAx, true)
-          const res = await localAx.snapshot()
-          active = res.observation.candidates.slice(0, 48).map((c, idx) => ({ ...c, number: idx + 1 }))
-          return { ok: true, count: active.length, items: active }
-        },
-        invalidate: () => {
-          active = null
-          return true
-        },
-        resolveNumber: async (num, gesture) => {
-          if (!active) throw Error('invalidated')
-          const found = active.find((c) => c.number === num)
-          if (!found) throw Error('missing')
-          return {
-            status: 'resolved',
-            action: { name: gesture || 'click', x: found.x, y: found.y },
-            item: found,
-          }
-        },
-        resolveByName: async (label, gesture) => {
-          assert.equal(gesture, 'click')
-          const res = await localAx.snapshot()
-          const matches = res.observation.candidates
-            .filter((c) => c.name === label)
-            .map((c, idx) => ({ ...c, number: idx + 1 }))
-          if (matches.length >= 2) {
-            active = matches
-            return {
-              status: 'disambiguate',
-              count: matches.length,
-              items: matches,
-              message: `Found ${matches.length} ${label} controls`,
-            }
-          }
-          return { status: 'resolved', action: { name: gesture, x: matches[0].x, y: matches[0].y }, item: matches[0] }
-        },
-      }
-    },
+test('pointer benchmark rejects a missing or duplicated click even when the cursor returns', async (t) => {
+  const perform = Control.prototype.perform
+  for (const clicks of [0, 2]) {
+    const fake = t.mock.method(Control.prototype, 'perform', async function (...args) {
+      for (let i = 0; i < clicks; i++) await perform.apply(this, args)
+    })
+    const report = await runBenchmarkSuite({ skipSpeech: true })
+    fake.mock.restore()
+    const task = report.categories.flatMap((c) => c.tasks).find((item) => item.id === 'g3_pointer_borrow_return')
+    assert.equal(task.status, 'failed')
+    assert.match(task.error, /one left click/)
+    assert.equal(report.metrics.duplicateInputs.count, clicks === 2 ? 1 : 0)
+    assert.equal(report.metrics.pointerBorrowReturnMs.n, 0)
   }
-
-  // Real-shaped 03 desktop/ax-windows.mjs contract
-  const mockAxWindows = {
-    WIN_CONTROL_TYPE: { WINDOW: 50032, GROUP: 50026, BUTTON: 50000, EDIT: 50004 },
-    createWindowsAxReader: (api) => ({
-      snapshot: () => {
-        const winRef = api.elementFromHandle(api.getForegroundWindow()).ref
-        api.release(winRef)
-        return {
-          ok: true,
-          observation: {
-            windowId: '5000:1001',
-            candidates: [{ id: 'c1', role: 'button', name: 'Save', context: 'Profile' }],
-            protectedRects: [{ x: 40, y: 200, width: 220, height: 32 }],
-          },
-        }
-      },
-    }),
-  }
-
-  // Real-shaped 03 desktop/ax-linux.mjs contract
-  const mockAxLinux = {
-    LINUX_ROLE: { APPLICATION: 75, FRAME: 23, PANEL: 38, PUSH_BUTTON: 43, PASSWORD_TEXT: 39 },
-    createLinuxAxReader: (api) => ({
-      snapshot: () => {
-        const d = api.getDesktop()
-        api.release(d)
-        return {
-          ok: true,
-          observation: {
-            windowId: '5000:win1',
-            candidates: [{ id: 'c1', role: 'button', name: 'Save', context: 'Preferences' }],
-            protectedRects: [{ x: 40, y: 200, width: 200, height: 30 }],
-          },
-        }
-      },
-    }),
-  }
-
-  // Real-shaped 09 src/workflows.mjs contract
-  const mockWorkflows = {
-    extractWorkflowDraft: (rec) => {
-      const kept = []
-      let excludedSensitiveCount = 0
-      for (const s of rec.steps) {
-        if (s.sensitiveFocused || s.role === 'AXSecureTextField' || /sk-proj-/.test(s.text || '')) {
-          excludedSensitiveCount++
-        } else if (s.name === 'type') {
-          kept.push({ ...s, text: `{{${s.target}}}` })
-        } else {
-          kept.push(s)
-        }
-      }
-      return {
-        excludedSensitiveCount,
-        warnings: [],
-        workflow: {
-          name: rec.goal,
-          scope: 'desktop',
-          steps: kept,
-          params: [{ name: 'Title', label: 'Title', defaultValue: '' }],
-        },
-      }
-    },
-    validateWorkflow: (wf) => wf,
-    assertNoSensitivePayload: (serialized) => {
-      if (/sk-proj-|SuperSecretPass/.test(serialized)) throw Error('sensitive payload')
-    },
-    extractPlaceholders: (wf) =>
-      wf.steps
-        .flatMap((s) => [...String(s.text || '').matchAll(/\{\{([^}]+)\}\}/g)].map((m) => m[1])),
-    resolveWorkflowParams: (wf, vals) => ({
-      missing: wf.params.filter((p) => !vals[p.name] && !p.defaultValue),
-    }),
-    renderWorkflowSteps: (wf, vals) =>
-      wf.steps.map((s) =>
-        s.text ? { ...s, text: s.text.replace(/\{\{([^}]+)\}\}/g, (_, k) => vals[k] ?? '') } : s,
-      ),
-  }
-
-  // Real-shaped 08 desktop/walkthrough.mjs contract
-  class MockGuidedWalkthrough {
-    constructor({ observe, inspect, overlay, sleep }) {
-      this.observe = observe
-      this.inspect = inspect
-      this.overlay = overlay
-      this.sleep = sleep
-      this.generationId = 0
-    }
-    scopeChange() {
-      this.generationId++
-      this.overlay({ name: 'clear' })
-      return this.generationId
-    }
-    cancel() {
-      return this.scopeChange()
-    }
-    async run({ goal, update }) {
-      this.generationId++
-      for (let i = 0; i < 4; i++) {
-        const obs = await this.observe()
-        const dec = await this.inspect({ goal }, obs)
-        if (dec.status === 'complete') {
-          update?.('done', dec.message, { walkthrough: { status: 'complete' } })
-          return dec
-        }
-        if (dec.status === 'paused') {
-          update?.('paused', dec.message, { walkthrough: { status: 'paused', reason: dec.reason } })
-          return dec
-        }
-        if (dec.status === 'step' && dec.highlight) {
-          this.overlay(dec.highlight)
-          await this.sleep()
-        }
-      }
-    }
-  }
-  const mockWalkthrough = {
-    sanitizeWalkthroughProposal: (raw) =>
-      raw?.highlight?.name === 'type'
-        ? { status: 'paused', reason: 'input_blocked', blockedInput: true, sanitizedFromInput: true }
-        : raw,
-    GuidedWalkthrough: MockGuidedWalkthrough,
-  }
-
-  // Real-shaped 06 src/background-browser.mjs contract
-  const mockBgBrowser = {
-    normalizeBackgroundSearchRequest: ({ url, query }) => {
-      const parsed = new URL(url)
-      return {
-        domain: parsed.hostname,
-        entryUrl: parsed.href,
-        query,
-        policy: { allowedHosts: [parsed.hostname] },
-      }
-    },
-    createScopePolicy: ({ entryUrl }) => {
-      const parsed = new URL(entryUrl)
-      return { allowedHosts: [parsed.hostname], protocol: 'https:' }
-    },
-    isBackgroundUrlAllowed: (rawUrl, policy) => {
-      const u = new URL(rawUrl)
-      const allowed = u.protocol === 'https:' && policy.allowedHosts.includes(u.hostname)
-      return { allowed }
-    },
-    isReadOnlyMethod: (m) => ['GET', 'HEAD'].includes(String(m).toUpperCase()),
-    verifyBackgroundSnapshot: (snap, req) => {
-      if (snap.signals?.hasCaptcha) return { status: 'blocked', blockCode: 'captcha', sources: [] }
-      if (snap.signals?.hasPasswordInput || snap.signals?.hasLoginForm) {
-        return { status: 'blocked', blockCode: 'login_required', sources: [] }
-      }
-      const sources = (snap.links || [])
-        .filter((l) => new URL(l.href).hostname === req.domain)
-        .map((l) => ({ url: l.href, title: l.text }))
-      return { status: 'matched', verified: true, sources }
-    },
-  }
-
-  const report = await runBenchmarkSuite({
-    skipSpeech: true,
-    modules: {
-      controlNumbers: mockControlNumbers,
-      axWindows: mockAxWindows,
-      axLinux: mockAxLinux,
-      linuxAxWired: true,
-      workflowsSrc: mockWorkflows,
-      walkthrough: mockWalkthrough,
-      bgBrowserSrc: mockBgBrowser,
-    },
-  })
-
-  assert.equal(report.summary.total, 30)
-  assert.equal(report.summary.passed, 30)
-  assert.equal(report.summary.failed, 0)
-  assert.equal(report.summary.unsupported, 0)
-  assert.equal(report.summary.untested, 0)
 })
 
 test('compareWithBaseline supports v0.6.2 frozen baseline format and blocks cross-hardware speedup deltas', async () => {
@@ -370,6 +164,25 @@ test('compareWithBaseline supports v0.6.2 frozen baseline format and blocks cros
   assert.equal(firstTrialRow.comparable, false)
   assert.equal(firstTrialRow.reason, 'missing_in_baseline')
 
+  const unknown = { ...report, environment: { ...report.environment, cpu: 'unknown' } }
+  assert.equal(compareWithBaseline(unknown, unknown).sameHardware, false)
+  const noRam = { ...report, environment: { ...report.environment, ramBytes: 0 } }
+  assert.equal(compareWithBaseline(noRam, noRam).sameHardware, false)
+  assert.throws(() => compareWithBaseline(report, {}), /baseline/)
+  assert.throws(() => compareWithBaseline(report, { summary: { ...report.summary, passed: 31 } }), /baseline/)
+  const cold = compareWithBaseline(
+    { ...report, metrics: { ...report.metrics, speechColdStartMs: { n: 1, p50: 1200, source: 'real_device' } } },
+    { ...sameHwBaseline, metrics: { speech: { coldStartMs: 0.47 } } },
+  ).metrics.find((row) => row.metric === 'speechColdStartMs')
+  assert.equal(cold.reason, 'different_method')
+  assert.equal(cold.p50DeltaMs, null)
+
+  const wrongUnits = structuredClone(report)
+  wrongUnits.metrics.pointerBorrowReturnMs.unit = 's'
+  const pointer = compareWithBaseline(report, wrongUnits).metrics.find((row) => row.metric === 'pointerBorrowReturnMs')
+  assert.equal(pointer.reason, 'different_unit')
+  assert.equal(pointer.p50DeltaMs, null)
+
   const diffHwBaseline = {
     ...sameHwBaseline,
     environment: {
@@ -414,10 +227,15 @@ test('CLI flags write valid JSON and Markdown reports cleanly with --skip-speech
     skipSpeech: true,
   })
 
+  assert.throws(() => parseCliArgs(['--out-json', '--skip-speech']), /Missing value/)
+  assert.throws(() => parseCliArgs(['--baseline', 'b.json', '--json', './b.json']), /different/)
+  assert.throws(() => parseCliArgs(['--skip-speach']), /Unknown option/)
+  assert.throws(() => parseCliArgs(['--format', 'csv']), /Invalid format/)
+
   const dir = mkdtempSync(join(tmpdir(), 'skydive-bench-cli-'))
   try {
-    const jsonPath = join(dir, 'report.json')
-    const mdPath = join(dir, 'report.md')
+    const jsonPath = join(dir, 'out', 'report.json')
+    const mdPath = join(dir, 'out', 'report.md')
     const basePath = join(dir, 'baseline.json')
     writeFileSync(
       basePath,
@@ -427,6 +245,9 @@ test('CLI flags write valid JSON and Markdown reports cleanly with --skip-speech
         thirtyTaskBaseline: { total: 30, passed: 16, failed: 0, unsupported: 14, untested: 0, categories: [] },
       }),
     )
+    const alias = join(dir, 'also-baseline.json')
+    linkSync(basePath, alias)
+    assert.throws(() => parseCliArgs(['--baseline', basePath, '--json', alias]), /different/)
     execFileSync(
       process.execPath,
       ['tools/benchmark-suite.mjs', '--skip-speech', '--baseline', basePath, '--json', jsonPath, '--md', mdPath],
