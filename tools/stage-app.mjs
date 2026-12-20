@@ -78,6 +78,7 @@ const sources = {
     'wayland.mjs',
     'window-policy.mjs',
     'windows.mjs',
+    'workflows.mjs',
     'x11.mjs',
   ],
   src: [
@@ -93,6 +94,7 @@ const sources = {
     'session.mjs',
     'viewport.mjs',
     'voice-test.mjs',
+    'workflows.mjs',
   ],
   ui: [
     'activity.mjs',

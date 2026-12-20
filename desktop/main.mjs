@@ -58,6 +58,8 @@ import { assertScreenUnlocked, registerShortcuts, sameWindowUrl, shouldMinimizeO
 import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { extractWorkflowDraft, parseWorkflowTrigger } from '../src/workflows.mjs'
+import { createWorkflowRunner, createWorkflowStore, resolveWorkflowAxTarget } from './workflows.mjs'
 
 const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -73,6 +75,8 @@ let config = base,
   fastGoalVerifier,
   setup,
   updater,
+  workflowStore,
+  workflowRunner,
   installing = false
 
 function syncDeciders(next = config) {
@@ -208,10 +212,45 @@ function timing(stage, start) {
 }
 
 function getAxCollector() {
-  if (!control || !session.config.axTree || !supportsAxTree()) return null
+  if (!control || !(session.config.axTree || session.config.localAx) || !supportsAxTree()) return null
   control.assertUnlocked()
   if (!axCollector) axCollector = createAxCollector()
   return axCollector
+}
+
+const workflowLocalAx = {
+  isAuthorized: () => Boolean(control && (session.config.axTree || session.config.localAx) && supportsAxTree()),
+  async snapshot(options = {}, signal) {
+    if (!this.isAuthorized()) return { ok: false, reason: 'local_ax_disabled' }
+    control.assertDisplay()
+    const collector = getAxCollector()
+    if (!collector) return { ok: false, reason: 'ax_unavailable' }
+    const sessionType = process.platform === 'linux' && isWaylandSession(process.env) ? 'wayland' : null
+    const target = resolveWorkflowAxTarget(focusToken(), {
+      platform: process.platform,
+      resolvePid: (id) => control?.driver?.focusPid?.(id),
+      excludePid: process.pid,
+      sessionType,
+    })
+    if (!target) {
+      return { ok: false, reason: 'invalid_target' }
+    }
+    const panels = win && !win.isDestroyed() ? [win.getBounds()] : []
+    return collector.snapshot(
+      {
+        ...target,
+        area: control.area,
+        panels,
+        display: control.display,
+        excludePid: process.pid,
+        ...(options.budgetMs != null ? { budgetMs: options.budgetMs } : {}),
+      },
+      signal,
+    )
+  },
+  hitTest(req, signal) {
+    return host.hitTest(req, signal)
+  },
 }
 
 // Only a digest crosses the observation boundary. Never cache a previous frame as new evidence.
@@ -233,11 +272,14 @@ async function observeFrame(task, signal, compact) {
     hasControl: !!control,
     digest,
     describeFrame: (sample) => targets.describeFrame(sample),
-    allowListUpdate: task.flow
+    allowListUpdate: task.flow && typeof task.flow === 'object'
       ? !task.flow.tail && task.flow.index < task.flow.units.length
       : task.history.length < (literal?.length ?? 0),
     allowDistantChange: Boolean(control && task.config.fastDecision && !task.voice && !task.flow && !literal),
-    earlyCheckWait: Boolean(task.config.fastDecision && (literal || task.flow?.sequence || task.flow?.started)),
+    earlyCheckWait: Boolean(
+      task.config.fastDecision &&
+        (literal || (typeof task.flow === 'object' && (task.flow?.sequence || task.flow?.started))),
+    ),
     canRecordAx: () => Boolean(control && task.config.axTree && session.config.axTree && supportsAxTree()),
     async captureSample() {
       const sample = await captureDesktopSample({
@@ -271,7 +313,7 @@ async function observeFrame(task, signal, compact) {
       return sample
     },
     fallbackCheck(evidence, prev) {
-      const { flow } = task
+      const flow = task.flow && typeof task.flow === 'object' ? task.flow : null
       const ack = executedActions.get(task.activity)
       const completed =
         flow?.ended && flow.sequence && !flow.tail && flow.index === flow.units.length
@@ -642,7 +684,7 @@ const host = {
   },
   discardPlan(task) {
     currentDraft(task)?.cancel()
-    task.flow?.discardProposal()
+    task.flow?.discardProposal?.()
     decisionScenes.delete(task.activity)
     observedFrames.delete(task.activity)
     if (stream.active) stream.invalidate()
@@ -665,7 +707,7 @@ const host = {
     mark({ name: 'clearPreview' })
   },
   hitTest(request, signal) {
-    if (!control || !session.config.axTree || !supportsAxTree() || !axCollector) {
+    if (!control || !(session.config.axTree || session.config.localAx) || !supportsAxTree() || !axCollector) {
       return Promise.resolve({ ok: false, reason: 'ax_unavailable' })
     }
     return axCollector.hitTest({ ...request, excludePid: process.pid }, signal)
@@ -766,7 +808,7 @@ const host = {
   },
   async plan(task, signal) {
     if (task.live) return planLiveProposal(task, signal)
-    const flow = task.flow
+    const flow = task.flow && typeof task.flow === 'object' ? task.flow : null
     let feedback
     if (flow) {
       if (flow.issued)
@@ -1007,7 +1049,7 @@ const host = {
     }
   },
   cancel() {
-    session.task?.flow?.cancel()
+    session.task?.flow?.cancel?.()
     const draft = turns.current?.draft
     if (draft && session.task?.activity === draft.activity) draft.cancel()
     control?.release()
@@ -1066,7 +1108,7 @@ function speakState(state) {
 
 const session = new Session(host, (state) => {
   if (state.checkingTarget || !['thinking', 'running'].includes(state.phase)) stream.stop()
-  else if (state.phase === 'thinking' && session.task?.flow) startStream(turns.current)
+  else if (state.phase === 'thinking' && session.task?.flow && typeof session.task.flow === 'object') startStream(turns.current)
   speakState(state)
   // Growing the panel before the fresh screenshot would invalidate a valid
   // draft by changing the mask. Only the first planning status stays inline.
@@ -1230,7 +1272,18 @@ const turns = new SpeechTurns({
     }
     const draft = turns.current?.draft
     const flow = turns.current?.flow
-    const result = session.submit(flow?.finalText || text, {
+    const commandText = flow?.finalText || text
+    if (workflowRunner && parseWorkflowTrigger(commandText)) {
+      draft?.cancel()
+      flow?.cancel?.()
+      try {
+        workflowRunner.handleCommand(commandText, { voice: true })
+      } catch (e) {
+        send('error', e.message)
+      }
+      return
+    }
+    const result = session.submit(commandText, {
       voice: true,
       voiceActivity: draft?.activity,
       flow,
@@ -1247,6 +1300,14 @@ const ptt = new PttSession({
   onCommit: (text) => {
     send('voiceStage', '')
     send('transcript', { text: '', final: true, ptt: true })
+    if (workflowRunner && parseWorkflowTrigger(text)) {
+      try {
+        workflowRunner.handleCommand(text, { voice: true })
+      } catch (e) {
+        send('error', e.message)
+      }
+      return
+    }
     session.submit(text, { voice: true })
   },
   onDiscard: (reason) => {
@@ -1517,7 +1578,7 @@ function stopMic(reason = 'mic-stop') {
   ptt.cancel(reason)
   targets.clear()
   stream.stop()
-  if (session.task?.flow && session.controller) session.stop()
+  if (session.task?.flow && typeof session.task.flow === 'object' && session.controller) session.stop()
   turns.reset()
   mic = false
   openedMicAt = -Infinity
@@ -1971,6 +2032,7 @@ function capabilities() {
         : null,
     controlCapabilities: control?.capabilities ?? null,
     displays: listDisplays(screen),
+    workflows: workflowStore ? workflowStore.list() : [],
     axTree: {
       supported: axSupported,
       disabledByEnv: process.env.SKYDIVE_AX_TREE === '0',
@@ -2023,7 +2085,7 @@ function register() {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume'].includes(op) ||
+        ['configure', 'submit', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume', 'workflowRun', 'workflowDisambiguate'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -2211,9 +2273,68 @@ function register() {
           if (typeof data === 'string') {
             supersedeSpeech()
             geminiLive?.interrupt('superseded')
-            session.submit(data)
+            if (workflowRunner && parseWorkflowTrigger(data)) {
+              workflowRunner.handleCommand(data, { voice: false })
+            } else {
+              session.submit(data)
+            }
           }
           break
+        case 'workflowList':
+          return workflowStore ? workflowStore.list() : []
+        case 'workflowLastDraft':
+          return session.lastCompletedTask ? extractWorkflowDraft(session.lastCompletedTask) : null
+        case 'workflowSave': {
+          if (!workflowStore) throw Error('工作流存储未初始化')
+          const saved = workflowStore.save(data)
+          send('workflowsChanged', workflowStore.list())
+          return saved
+        }
+        case 'workflowDelete': {
+          if (!workflowStore) throw Error('工作流存储未初始化')
+          const removed = workflowStore.remove(data)
+          send('workflowsChanged', removed.workflows)
+          return removed
+        }
+        case 'workflowExport':
+          if (!workflowStore) throw Error('工作流存储未初始化')
+          return workflowStore.exportJson(Array.isArray(data) ? data : data ? [data] : null)
+        case 'workflowImport': {
+          if (!workflowStore) throw Error('工作流存储未初始化')
+          const rawJson = typeof data === 'string' ? data : data?.json
+          const imported = workflowStore.importJson(rawJson, { replace: data?.replace === true })
+          send('workflowsChanged', imported.workflows)
+          return imported
+        }
+        case 'workflowRun': {
+          if (!workflowRunner) throw Error('工作流运行器未初始化')
+          supersedeSpeech()
+          geminiLive?.interrupt('superseded')
+          const res = data?.fromPending
+            ? workflowRunner.submitPendingParams({
+                id: data.id,
+                params: data.params,
+                voice: data.voice === true,
+              })
+            : workflowRunner.trigger(data?.id || data?.name, {
+                providedParams: data?.params || {},
+                voice: data?.voice === true,
+                source: data?.source || 'ui',
+              })
+          return {
+            status: res.status,
+            workflow: res.workflow,
+            ...(res.missing ? { missing: res.missing } : {}),
+            voice: res.voice === true,
+          }
+        }
+        case 'workflowDisambiguate':
+          if (!data?.candidateId) throw Error('请选择要操作的目标控件')
+          session.resolveWorkflowDisambiguation(data.candidateId)
+          return { ok: true }
+        case 'workflowCancelPending':
+          workflowRunner?.cancelPendingParams()
+          return { ok: true }
         case 'erase':
           mark({ name: 'clear' })
           break
@@ -2327,6 +2448,76 @@ else app.whenReady().then(async () => {
     safeStorage: electron.safeStorage,
     directory: app.getPath('userData'),
     base,
+  })
+  workflowStore = createWorkflowStore({
+    directory: app.getPath('userData'),
+  })
+  workflowRunner = createWorkflowRunner({
+    session,
+    store: workflowStore,
+    getConfig: () => session.config,
+    hasControl: () => Boolean(control),
+    assertDisplay: () => control?.assertDisplay(),
+    getArea: () => control?.area ?? null,
+    getFocusToken: focusToken,
+    getFocusName: (token) => control?.driver?.focusName?.(token),
+    getLocalAx: () => workflowLocalAx,
+    getCanvasControls: (signal) => request('controls', null, signal),
+    locateOcr: (cmd, signal) => host.locate(cmd, signal),
+    hasAuthorizedVisionModel: () => {
+      if (standby || session.config.mode !== 'vision') return false
+      try {
+        const provider = selectModel(config, session.config.modelSlot)
+        return Boolean(provider && !provider.textOnly)
+      } catch {
+        return false
+      }
+    },
+    async relocateWithVision({ step, task, config: cfg, axContext, signal }) {
+      const provider = selectModel(config, cfg.modelSlot)
+      const frame = await image(signal, cfg.speed === 'fast' && !cfg.localOcr)
+      signal.throwIfAborted()
+      const planner = nativePlanner(cfg.modelSlot, provider)
+      const hint = [
+        `Relocate single workflow step (${step.name})`,
+        step.target ? `target="${step.target}"` : '',
+        step.role ? `role="${step.role}"` : '',
+        step.context ? `panel="${step.context}"` : '',
+        step.expectedEffect ? `expectedEffect="${step.expectedEffect}"` : '',
+        step.relativePos ? `hintRelativePos=(${step.relativePos.x},${step.relativePos.y})` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+      const actions = await planner(
+        {
+          ...task,
+          goal: hint,
+          rounds: 1,
+          history: [],
+          memory: [],
+          axContext: axContext ?? undefined,
+        },
+        frame,
+        signal,
+      )
+      signal.throwIfAborted()
+      const match = Array.isArray(actions) ? actions.find((a) => a.name === step.name) : null
+      if (!match) {
+        return {
+          status: 'pause',
+          reason: 'target_not_found',
+          message: `视觉定位未能确认目标“${step.target || step.name}”，已暂停重放。`,
+        }
+      }
+      return { status: 'ready', action: match, controlLabel: step.target || '' }
+    },
+    async captureEvidence(signal) {
+      if (!control) return null
+      const frame = await image(signal, true)
+      return visualEvidence(electron.nativeImage, frame)
+    },
+    compareEvidence,
+    onEvent: (op, value) => send(op, value),
   })
   updater = createUpdater({
     currentVersion: app.getVersion(),
