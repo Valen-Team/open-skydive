@@ -35,6 +35,7 @@ const practiceHint = $('hint').textContent
 let caps = {},
   cfg = { ...defaults },
   phase = 'idle',
+  walkthroughState = null,
   reviewId,
   region = null,
   selectedDisplayId = null,
@@ -173,7 +174,7 @@ function refresh() {
           : '在这里试用语音或文字指令，操作仅作用于这张海报。',
   )
   $('home').disabled = active || micOn || $('mic').disabled
-  $('pause').hidden = !cfg.desktop || !['running', 'thinking'].includes(phase)
+  $('pause').hidden = !(cfg.desktop || walkthroughState?.active) || !['running', 'thinking'].includes(phase)
   $('stop').hidden = !active
   $('stopTts').hidden = !native || !ttsState.speaking
   $('submit').hidden = active && !field.value.trim()
@@ -261,6 +262,7 @@ function render(state) {
   clearInterval(countdownTimer)
   countdownTimer = null
   phase = state.phase
+  walkthroughState = state.walkthrough?.active ? state.walkthrough : null
   // The first fresh desktop frame must mask the same panel bounds as the
   // draft. Reserve any previous report's height before replacing its DOM.
   if (
@@ -277,24 +279,56 @@ function render(state) {
   const review = phase === 'review'
   if (review || phase === 'error') clearVoiceHints()
   $('feedback').dataset.phase = phase
+  $('feedback').dataset.walkthrough = state.walkthrough?.status || ''
   $('feedback').hidden = compactVoice || !state.text
   if (state.text) {
-    const prefix =
-      (en
-        ? {
-            done: state.report?.requests.length ? 'Model reply  ·  ' : '',
-            thinking: 'Observing  ·  ',
-            review: 'Review  ·  ',
-            running: 'Acting  ·  ',
-          }
-        : {
-            done: state.report?.requests.length ? '模型回复  ·  ' : '',
-            thinking: '正在观察  ·  ',
-            review: '请确认  ·  ',
-            running: '执行中  ·  ',
-          })[phase] || ''
+    const wt = state.walkthrough
+    let prefix = ''
+    if (wt?.status === 'guiding') {
+      const stepNum = Number.isInteger(wt.stepNumber) && wt.stepNumber > 0 ? wt.stepNumber : 1
+      prefix = en ? `Step ${stepNum}  ·  ` : `第 ${stepNum} 步  ·  `
+    } else if (wt?.status === 'observing') {
+      prefix = en ? 'Guide  ·  ' : '引导观察  ·  '
+    } else if (wt?.status === 'paused') {
+      prefix = en ? 'Guide paused  ·  ' : '引导已暂停  ·  '
+    } else if (wt?.status === 'complete') {
+      prefix = en ? 'Guide complete  ·  ' : '引导完成  ·  '
+    } else {
+      prefix =
+        (en
+          ? {
+              done: state.report?.requests.length ? 'Model reply  ·  ' : '',
+              thinking: 'Observing  ·  ',
+              review: 'Review  ·  ',
+              running: 'Acting  ·  ',
+            }
+          : {
+              done: state.report?.requests.length ? '模型回复  ·  ' : '',
+              thinking: '正在观察  ·  ',
+              review: '请确认  ·  ',
+              running: '执行中  ·  ',
+            })[phase] || ''
+    }
     $('status').textContent = prefix + t(state.text)
     $('status').title = state.text
+  }
+  const wtMeta = $('walkthroughMeta')
+  if (wtMeta) {
+    const wt = state.walkthrough
+    if (wt?.active) {
+      wtMeta.hidden = false
+      const metaText =
+        wt.status === 'guiding'
+          ? t('请你操作 — 等待界面变化确认')
+          : wt.status === 'paused'
+            ? t('已暂停 — 准备好后点击「继续引导」')
+            : t('只读观察中 — 不会控制鼠标或键盘')
+      wtMeta.textContent = metaText
+      wtMeta.title = metaText
+    } else {
+      wtMeta.hidden = true
+      wtMeta.textContent = ''
+    }
   }
   const badge = $('approvedApp')
   badge.hidden = !state.approvedApp
@@ -304,6 +338,8 @@ function render(state) {
   $('messageRecipient').hidden = !review || !state.messageReview
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
   $('resume').hidden = phase !== 'paused'
+  const resumeLabel = $('resumeLabel')
+  if (resumeLabel) resumeLabel.textContent = t(walkthroughState?.active ? '继续引导' : '继续执行')
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
@@ -1067,6 +1103,12 @@ function event(op, data) {
       }[data]
       $('voiceStage').hidden = !acceptsVoiceHints() || !!field.value || !stage
       $('voiceStage').textContent = t(stage) || ''
+      break
+    }
+    case 'walkthroughMark': {
+      if (!cfg.desktop && data && ['mark', 'arrow', 'draw', 'clear'].includes(data.name)) {
+        ink($('ink'), data)
+      }
       break
     }
     case 'voicePreview': {
@@ -2422,7 +2464,7 @@ if (native) {
 }
 setupLab(
   () => {
-    if (['running', 'thinking'].includes(phase)) call('pause')
+    if (['running', 'thinking'].includes(phase) && !walkthroughState?.active) call('pause')
   },
   (a) => {
     if (native && a) call('anchors', a)

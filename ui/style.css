@@ -617,6 +617,24 @@ footer {
   user-select: text;
   white-space: pre-wrap;
 }
+#walkthroughMeta {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 7px;
+  padding: 3px 9px;
+  border-radius: 12px;
+  color: #1f47b8;
+  background: #e9f0ff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#feedback[data-walkthrough='paused'] #walkthroughMeta {
+  color: #8f4d00;
+  background: #fff2de;
+}
 #approvedApp {
   width: fit-content;
   max-width: 100%;

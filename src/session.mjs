@@ -735,6 +735,7 @@ export class Session {
     this.approval = null
     this.controller?.abort()
     this.controller = null
+    this.host.walkthrough?.cancel?.(reason)
     this.host.cancel?.()
   }
 
@@ -764,7 +765,20 @@ export class Session {
 
   takeOver(reason = '已由你接管') {
     if (!this.controller || !this.task) return
+    const isWalkthrough = Boolean(this.task.walkthrough)
+    const prevWalkthrough = this.state.walkthrough
     this.interrupt('takeover')
+    if (isWalkthrough) {
+      this.update('paused', reason === '已由你接管' ? '引导教学已暂停，准备好后可继续' : reason, {
+        walkthrough: {
+          ...(prevWalkthrough ?? {}),
+          active: true,
+          status: 'paused',
+          paused: true,
+        },
+      })
+      return
+    }
     this.update('paused', reason)
   }
 
@@ -817,6 +831,10 @@ export class Session {
         this.task.stepLimit = Math.min(this.maxSteps, this.task.stepLimit + this.stepsPerCheckpoint)
       }
       this.task.checkpoint = null
+    }
+    if (this.task.walkthrough) {
+      this.task.resumed = true
+      return this.advance()
     }
     if (!this.task.local) this.task.pending = []
     return this.advance()
@@ -886,6 +904,59 @@ export class Session {
       return this.stop()
     if (!live && /^(继续|resume)[。.!！]?$/i.test(text) && this.state.phase === 'paused') return this.resume()
     const prev = this.task
+    if (!live && prev?.walkthrough && this.host.walkthrough?.isPause?.(text)) {
+      return this.takeOver('引导教学已暂停，准备好后可继续')
+    }
+    if (!live && this.config.guide && this.host.walkthrough) {
+      const wtRevision =
+        prev?.walkthrough
+          ? (this.host.walkthrough.parseRevision?.(text) ?? (route === 'revise' ? text : null))
+          : null
+      if (wtRevision) {
+        const goal = prev.goal
+        const revisions = [...(prev.revisions ?? []), wtRevision]
+        if (JSON.stringify(modelGoal(goal, revisions)).length > 2500)
+          return this.stop('改口后的任务太长，请重新输入完整要求')
+        this.interrupt('superseded')
+        this.scroll = null
+        this.task = {
+          activity: new Activity(),
+          goal,
+          revisions,
+          voice: Boolean(voice),
+          walkthrough: true,
+          completedSteps: [],
+          history: [],
+          pending: [],
+          rounds: 0,
+          roundLimit: this.roundsPerCheckpoint,
+          stepLimit: this.stepsPerCheckpoint,
+          checkpoint: null,
+          local: false,
+        }
+        return this.advance()
+      }
+      if (this.host.walkthrough.shouldStart?.(text, this.config)) {
+        this.interrupt('superseded')
+        if (prev) this.remember(prev, '已被新指令打断')
+        this.scroll = null
+        this.task = {
+          activity: (voice && voiceActivity) || new Activity(),
+          goal: text,
+          voice: Boolean(voice),
+          walkthrough: true,
+          completedSteps: [],
+          history: [],
+          pending: [],
+          rounds: 0,
+          roundLimit: this.roundsPerCheckpoint,
+          stepLimit: this.stepsPerCheckpoint,
+          checkpoint: null,
+          local: false,
+        }
+        return this.advance()
+      }
+    }
     const correction =
       !live && this.config.reviseGoal ? (goalCorrection(text) ?? (route === 'revise' ? text : undefined)) : undefined
     let goal = text
@@ -1076,6 +1147,66 @@ export class Session {
     }
   }
 
+  async runWalkthrough(task, cfg, parent) {
+    if (!cfg.guide || !this.host.walkthrough?.run) {
+      throw Error('当前模式不支持引导教学')
+    }
+    task.activity.route = cfg.mode === 'vision' ? 'vision' : 'local'
+    const resumed = Boolean(task.resumed)
+    task.resumed = false
+    const result = await untilAbort(
+      this.host.walkthrough.run({
+        goal: task.goal,
+        revisions: task.revisions,
+        resumed,
+        completedSteps: task.completedSteps ?? [],
+        signal: parent,
+        update: (phase, text, extra = {}) => {
+          if (parent.aborted || this.task !== task) return
+          this.update(phase, text, extra)
+        },
+      }),
+      parent,
+    )
+    parent.throwIfAborted()
+    if (this.task !== task) return
+    if (Array.isArray(result?.completedSteps)) task.completedSteps = result.completedSteps
+    if (result?.status === 'cancelled') return
+    if (result?.status === 'paused') {
+      this.controller = null
+      this.update('paused', result.message || '引导教学已暂停，准备好后可继续', {
+        walkthrough: {
+          active: true,
+          status: 'paused',
+          paused: true,
+          reason: result.reason || 'ambiguous',
+          stepNumber: result.step?.stepNumber,
+          generationId: result.generationId,
+          blockedInput: Boolean(result.blockedInput),
+        },
+      })
+      return
+    }
+    if (result?.status === 'complete') {
+      const message = result.message || '引导教学已完成'
+      this.remember(task, message)
+      this.update('done', message, {
+        walkthrough: {
+          active: false,
+          status: 'complete',
+          paused: false,
+          alreadyComplete: Boolean(result.alreadyComplete),
+          completedSteps: result.completedSteps?.length ?? 0,
+          generationId: result.generationId,
+        },
+      })
+      parent.throwIfAborted()
+      this.controller = this.task = null
+      return
+    }
+    throw Error('无法确认引导教学进度，请重试')
+  }
+
   async runTask(task, cfg, previous, parent) {
     if (task.navigation) {
       task.activity.route = 'local'
@@ -1085,6 +1216,10 @@ export class Session {
       parent.throwIfAborted()
       this.update('done', '已将网址交给浏览器')
       this.controller = this.task = null
+      return
+    }
+    if (task.walkthrough) {
+      await this.runWalkthrough(task, cfg, parent)
       return
     }
     while (true) {

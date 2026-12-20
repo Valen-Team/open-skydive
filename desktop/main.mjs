@@ -43,7 +43,8 @@ import {
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
 import { createOcrReader, resolveLabel } from './ocr.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
-import { nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
+import { inspectWalkthroughScreen, nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
+import { GuidedWalkthrough, isWalkthroughPauseCommand, isWalkthroughRequest, parseWalkthroughRevision, sanitizeWalkthroughProposal } from './walkthrough.mjs'
 import { landmarks, tagLiveFrame } from './landmarks.mjs'
 import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
@@ -604,10 +605,94 @@ async function planNativeDual(task, scene, native, signal, retried = false) {
   })
 }
 
+const walkthroughEngine = new GuidedWalkthrough({
+  async observe(signal) {
+    const frame = await image(signal, true)
+    signal.throwIfAborted()
+    const hash = digest(frame)
+    if (!control) {
+      const controls = await request('controls', null, signal)
+      signal.throwIfAborted()
+      return { frame, hash, controls, state: {} }
+    }
+    const provider = session.config.mode === 'vision' ? selectModel(config, session.config.modelSlot) : null
+    if (provider?.textOnly) {
+      const labels = await ocr.scan(frame, signal, config.ocrLang)
+      signal.throwIfAborted()
+      const ocrRows = screenRows(labels ?? []).map((row) => row.map(([, text]) => text))
+      return { frame, hash, labels, state: { ocrRows } }
+    }
+    return { frame, hash, state: {} }
+  },
+  async inspect(context, observation, signal) {
+    if (session.config.mode !== 'vision') {
+      throw Error('桌面多步引导教学需要视觉模型，请先在设置中连接视觉模型')
+    }
+    if (session.config.modelSlot === 'valen') {
+      throw Error('Valen-Decision 仅支持单步定位，多步引导教学请切换到视觉模型')
+    }
+    const provider = selectModel(config, session.config.modelSlot)
+    if (provider.textOnly) {
+      const raw = await textPlan(
+        provider,
+        {
+          goal: context.goal,
+          config: { ...session.config, guide: true, speed: 'fast', incremental: false },
+          history: [],
+          memory: [],
+          rounds: 1,
+          activity: session.task?.activity,
+          walkthrough: context,
+          controls: observation.controls,
+        },
+        observation.labels,
+        signal,
+      )
+      signal.throwIfAborted()
+      return sanitizeWalkthroughProposal(raw, {
+        language: context.language,
+        currentStep: context.currentStep ?? null,
+      })
+    }
+    const planner = nativePlanner(session.config.modelSlot, provider)
+    return inspectWalkthroughScreen(
+      planner,
+      {
+        goal: context.goal,
+        config: session.config,
+        activity: session.task?.activity,
+        walkthrough: context,
+        controls: observation.controls,
+      },
+      observation,
+      signal,
+    )
+  },
+  overlay(a) {
+    if (control) {
+      mark(a)
+      return
+    }
+    send('walkthroughMark', a)
+  },
+  async movePanel(a, signal) {
+    if (!control) return
+    await control.dodgePanelFor(a, signal)
+  },
+})
+
 const host = {
   timing,
   focusToken,
   focusName: (focus) => control?.driver.focusName?.(focus),
+  walkthrough: {
+    shouldStart: (text, cfg) =>
+      Boolean(cfg?.guide && !(cfg.mode === 'vision' && cfg.modelSlot === 'valen') && isWalkthroughRequest(text)),
+    parseRevision: (text) => parseWalkthroughRevision(text),
+    isPause: (text) => isWalkthroughPauseCommand(text),
+    cancel: (reason) => walkthroughEngine.cancel(reason),
+    run: (options) => walkthroughEngine.run(options),
+  },
   async openAddress({ url, edge }, signal) {
     signal.throwIfAborted()
     try {
@@ -1611,7 +1696,11 @@ async function chooseRegion(options) {
   if (selecting) return
   checkDesktopStart()
   stopMic()
-  session.takeOver()
+  if (session.task?.walkthrough) {
+    session.stop('正在切换共享区域，引导教学已停止', 'region-picker')
+  } else {
+    session.takeOver()
+  }
   const request = typeof options === 'string' ? { language: options } : (options ?? {})
   const display = resolveDisplay(screen, request.displayId ?? null)
   const picker = (selecting = new BrowserWindow({
@@ -1779,6 +1868,7 @@ async function configure(options, notify = true) {
       control = new Control(electron, win, {
         displayId: targetDisplay.id,
         region,
+        guide: settings.guide,
         timing,
         overlay: mark,
         locate: host.locate,
@@ -1797,6 +1887,7 @@ async function configure(options, notify = true) {
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
               navigation: Boolean(session.task?.navigation),
+              guide: Boolean(session.config.guide),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
               changedFocus,

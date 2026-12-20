@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { MAC_SETTINGS_URLS, runDoctor } from '../desktop/doctor.mjs'
+import { GuidedWalkthrough } from '../desktop/walkthrough.mjs'
 import { openPractice } from './launch-practice.mjs'
 
 // Exercise the renderer through the same IPC events as Electron. Stub media
@@ -1499,7 +1503,196 @@ export async function checkIncrementalUI(browser, origin, lang) {
   )
   await page.evaluate(() => localStorage.removeItem('voiceInputMode'))
 
+  // Guided walkthrough UI states and controls (Guide-only mode).
+  await emit('configured', {
+    ...config,
+    desktop: true,
+    mode: 'vision',
+    modelSlot: 'deepseek',
+    guide: true,
+    askPolicy: 'always',
+    region: { width: 640, height: 480 },
+  })
+  await emit('state', {
+    phase: 'running',
+    text: lang === 'en' ? 'Click Settings to open the settings panel.' : '请点击右上角的「设置」按钮',
+    walkthrough: {
+      active: true,
+      status: 'guiding',
+      stepNumber: 1,
+      stepKey: 'open-settings',
+      paused: false,
+      generationId: 1,
+    },
+  })
+  assert(await $('feedback').isVisible())
+  assert.equal(await $('feedback').getAttribute('data-walkthrough'), 'guiding')
+  assert.match(await $('status').innerText(), lang === 'en' ? /^Step 1\s+·\s+Click Settings/ : /^第 1 步\s+·\s+请点击右上角的「设置」按钮/)
+  assert.doesNotMatch(await $('status').innerText(), /caption|字幕/i)
+  assert(await $('walkthroughMeta').isVisible())
+  assert.equal(
+    await $('walkthroughMeta').innerText(),
+    lang === 'en' ? 'Your turn — waiting for visible change' : '请你操作 — 等待界面变化确认',
+  )
+  assert(await $('pause').isVisible())
+  assert(await $('stop').isVisible())
+  assert(await $('resume').isHidden())
+  await page.evaluate(() => {
+    window.calls.length = 0
+  })
+  await $('pause').click()
+  assert.deepEqual(
+    await page.evaluate(() => window.calls.filter((op) => op !== 'layout')),
+    ['pause'],
+  )
+
+  await emit('state', {
+    phase: 'paused',
+    text: lang === 'en' ? 'Guided walkthrough paused. Click Resume guide when ready.' : '引导教学已暂停，准备好后可继续',
+    walkthrough: {
+      active: true,
+      status: 'paused',
+      stepNumber: 1,
+      paused: true,
+      reason: 'wrong_panel',
+      generationId: 2,
+    },
+  })
+  assert.equal(await $('feedback').getAttribute('data-walkthrough'), 'paused')
+  assert(await $('pause').isHidden())
+  assert(await $('resume').isVisible())
+  assert.equal(await $('resumeLabel').innerText(), lang === 'en' ? 'Resume guide' : '继续引导')
+  assert(await $('stop').isVisible())
+  await page.evaluate(() => {
+    window.calls.length = 0
+  })
+  await $('resume').click()
+  assert.deepEqual(
+    await page.evaluate(() => window.calls.filter((op) => op !== 'layout')),
+    ['resume'],
+  )
+
+  await page.evaluate(() => {
+    window.calls.length = 0
+  })
+  await $('stop').click()
+  assert.deepEqual(
+    await page.evaluate(() => window.calls.filter((op) => op !== 'layout')),
+    ['stop'],
+  )
+
+  await emit('state', {
+    phase: 'done',
+    text: lang === 'en' ? 'Captions are already turned on.' : '字幕已经开启，无需再操作。',
+    walkthrough: {
+      active: false,
+      status: 'complete',
+      paused: false,
+      alreadyComplete: true,
+      generationId: 3,
+    },
+  })
+  assert.equal(await $('feedback').getAttribute('data-walkthrough'), 'complete')
+  assert(await $('walkthroughMeta').isHidden())
+  assert(await $('pause').isHidden())
+  assert(await $('resume').isHidden())
+  assert(await $('stop').isHidden())
+
   assert.deepEqual(errors, [])
   await page.close()
+
+  // Live Playwright check of the local Settings -> Captions fixture driven by GuidedWalkthrough.
+  const fixtureUrl = pathToFileURL(resolve('tools/fixtures/captions-walkthrough.html')).href
+  const fixturePage = await browser.newPage({ viewport: { width: 960, height: 700 } })
+  const fixtureErrors = []
+  fixturePage.on('pageerror', (error) => fixtureErrors.push(error.message))
+  try {
+    await fixturePage.goto(`${fixtureUrl}?lang=${lang}`)
+    const overlays = []
+    const states = []
+    let polls = 0
+    const engine = new GuidedWalkthrough({
+      backoffMs: [10, 15, 25],
+      maxIdlePolls: 20,
+      maxVerifyCallsPerStep: 10,
+      async observe(signal) {
+        signal.throwIfAborted()
+        const shot = await fixturePage.screenshot({ type: 'jpeg', quality: 60 })
+        signal.throwIfAborted()
+        const dom = await fixturePage.evaluate(() => window.__walkthroughFixture.getState())
+        return {
+          frame: 'data:image/jpeg;base64,' + shot.toString('base64'),
+          hash: createHash('sha256').update(shot).digest('hex'),
+          state: dom,
+        }
+      },
+      async inspect(context, obs) {
+        const s = obs.state
+        const zh = lang === 'zh'
+        if (s.captionsOn) {
+          return {
+            status: 'complete',
+            message: zh ? '字幕已开启，教学完成。' : 'Captions are now on. Walkthrough complete.',
+          }
+        }
+        if (s.view !== 'player') {
+          return {
+            status: 'paused',
+            reason: 'wrong_panel',
+            message: zh ? '当前在帮助面板，请返回播放器后继续。' : 'On Help panel. Return to Player and resume.',
+          }
+        }
+        if (!s.settingsOpen) {
+          return {
+            status: 'step',
+            stepNumber: 1,
+            stepKey: 'open-settings',
+            instruction: zh ? '请点击「设置」按钮' : 'Click Settings',
+            expectedVisibleState: zh ? '设置面板已展开' : 'Settings panel is visible',
+            highlight: { name: 'mark', ...s.settingsRect, shape: 'box', color: 'blue', label: zh ? '设置' : 'Settings' },
+          }
+        }
+        return {
+          status: 'step',
+          stepNumber: 2,
+          stepKey: 'toggle-captions',
+          instruction: zh ? '请开启「字幕」开关' : 'Turn on Captions',
+          expectedVisibleState: zh ? '字幕开关显示已开启' : 'Captions switch is On',
+          highlight: { name: 'mark', ...s.captionsRect, shape: 'box', color: 'blue', label: zh ? '字幕' : 'Captions' },
+        }
+      },
+      overlay: (a) => overlays.push(a),
+      sleep: async () => {
+        polls++
+        if (polls === 1) await fixturePage.evaluate(() => window.__walkthroughFixture.tickAnimation())
+        if (polls === 2) await fixturePage.evaluate(() => window.__walkthroughFixture.shiftLayout(48))
+        if (polls === 3) await fixturePage.click('#settingsBtn')
+        if (polls === 4) await fixturePage.click('#captionsToggle')
+      },
+    })
+    const outcome = await engine.run({
+      goal: lang === 'zh' ? '教我怎么开启字幕，我自己来点' : 'Show me how to turn on captions. Let me do the clicking.',
+      update: (phase, text, extra) => states.push({ phase, text, ...extra }),
+    })
+    assert.equal(outcome.status, 'complete')
+    assert.equal(outcome.alreadyComplete, false)
+    assert.equal(states.some((s) => s.walkthrough?.stepKey === 'open-settings'), true)
+    assert.equal(states.some((s) => s.walkthrough?.stepKey === 'toggle-captions'), true)
+    assert.equal(overlays.at(-1)?.name, 'clear')
+
+    // Verify already-enabled initial state finishes immediately without highlights.
+    await fixturePage.goto(`${fixtureUrl}?lang=${lang}&captions=on`)
+    overlays.length = 0
+    const alreadyDone = await engine.run({
+      goal: lang === 'zh' ? '教我怎么开启字幕，我自己来点' : 'Show me how to turn on captions. Let me do the clicking.',
+      update() {},
+    })
+    assert.equal(alreadyDone.status, 'complete')
+    assert.equal(alreadyDone.alreadyComplete, true)
+    assert.equal(overlays.filter((a) => a.name === 'mark').length, 0)
+    assert.deepEqual(fixtureErrors, [])
+  } finally {
+    await fixturePage.close()
+  }
   console.log(lang, 'incremental speech consent, hints and canvas isolation OK')
 }

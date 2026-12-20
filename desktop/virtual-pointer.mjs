@@ -119,13 +119,14 @@ export function shouldTakeOver({
   phase,
   countdownMs = 0,
   navigation = false,
+  guide = false,
   moveTakeover = false,
   onPanel = false,
   changedFocus = false,
   duringInput = false,
   jitter = false,
 }) {
-  if (navigation) return false
+  if (navigation || guide) return false
   if (changedFocus) return true
   if (duringInput) return true
   if (onPanel) return false

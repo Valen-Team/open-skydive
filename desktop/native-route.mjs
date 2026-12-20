@@ -9,6 +9,7 @@ import { planDeepSeek } from './deepseek-vision.mjs'
 import { planCodex } from './codex-planner.mjs'
 import { voiceLabel } from './voice-intent.mjs'
 import { supportsFlow } from './voice-flow.mjs'
+import { sanitizeWalkthroughProposal } from './walkthrough.mjs'
 
 const planners = new Map([
   ['primary', infer],
@@ -53,6 +54,34 @@ export async function verifyScreenGoal(plan, { goal, config, activity }, { frame
     signal.throwIfAborted()
     return false
   }
+}
+
+export async function inspectWalkthroughScreen(
+  plan,
+  { goal, config, activity, walkthrough, controls },
+  { frame, state },
+  signal,
+  { timeoutMs = 14000 } = {},
+) {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+  const readTask = {
+    goal,
+    activity,
+    controls,
+    history: [],
+    memory: [],
+    rounds: 1,
+    voice: false,
+    walkthrough,
+    latestScreenText: state?.ocrRows,
+    config: { ...config, guide: true, speed: 'fast', incremental: false },
+  }
+  const raw = await plan(readTask, frame, limit)
+  limit.throwIfAborted()
+  return sanitizeWalkthroughProposal(raw, {
+    language: walkthrough?.language,
+    currentStep: walkthrough?.currentStep ?? null,
+  })
 }
 
 export function executionSettings(options, config, textVerifier = false, fastDecider = false, runtime) {
