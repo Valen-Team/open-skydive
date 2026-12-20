@@ -797,6 +797,7 @@ test('Open Skydive desktop UI exposes default-off experimental toggle, pre-appro
 
   const app = await _electron.launch({
     executablePath: process.env.SKYDIVE_TEST_EXECUTABLE || createRequire(import.meta.url)('electron'),
+    chromiumSandbox: process.env.SKYDIVE_TEST_SANDBOX === '1',
     args: [...flags, '.'],
     env: { ...process.env, SKYDIVE_BG_ALLOW_LOOPBACK: '1' },
     timeout: 60000,
