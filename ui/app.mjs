@@ -1106,10 +1106,7 @@ function event(op, data) {
         },
       })
         .then((opened) => {
-          if (activeGlobalPttId !== pttId) {
-            if (opened) endMic()
-            return
-          }
+          if (activeGlobalPttId !== pttId) return
           if (!opened) {
             void call('globalPttEvent', { action: 'mic-error', pttId, reason: 'mic-open-failed' }).catch(() => {})
             return
@@ -1119,13 +1116,12 @@ function event(op, data) {
           refresh()
         })
         .catch((e) => {
+          if (activeGlobalPttId !== pttId) return
+          activeGlobalPttId = null
           endMic()
-          if (activeGlobalPttId === pttId) {
-            activeGlobalPttId = null
-            const reason = e?.name === 'NotAllowedError' ? 'mic-permission-denied' : 'mic-error'
-            void call('globalPttEvent', { action: 'mic-error', pttId, reason }).catch(() => {})
-            report(e?.name === 'NotAllowedError' ? '请允许使用麦克风并重试' : e?.message || '麦克风打开失败')
-          }
+          const reason = e?.name === 'NotAllowedError' ? 'mic-permission-denied' : 'mic-error'
+          void call('globalPttEvent', { action: 'mic-error', pttId, reason }).catch(() => {})
+          report(e?.name === 'NotAllowedError' ? '请允许使用麦克风并重试' : e?.message || '麦克风打开失败')
         })
       break
     }
@@ -1825,8 +1821,9 @@ function refreshShortcuts() {
     const recording = recordingShortcutSlot === slot
     btn.dataset.recording = recording ? 'yes' : 'no'
     btn.dataset.conflict = st.conflicts[slot] ? 'yes' : 'no'
-    btn.dataset.accelerator = st.values[slot] || ''
-    btn.textContent = recording ? t('请按下组合键…') : formatAccelerator(st.values[slot], st.platform) || '—'
+    const accelerator = st.registered[slot] || st.values[slot]
+    btn.dataset.accelerator = accelerator || ''
+    btn.textContent = recording ? t('请按下组合键…') : formatAccelerator(accelerator, st.platform) || '—'
   }
 
   const errEl = $('shortcutError')
@@ -2811,6 +2808,7 @@ if (native) {
       const mapCheck = validateShortcutMap(nextMap, {
         platform: st.platform,
         activeSlots,
+        globalPttEnabled: st.globalPttEnabled || slot === 'globalPtt',
         reservedExternal: caps.hotkey ? [caps.hotkey] : [],
       })
       if (!mapCheck.ok) {

@@ -29,6 +29,7 @@ import { createMacKeyStateReader } from '../desktop/macos.mjs'
 import { createWindowsKeyStateReader } from '../desktop/windows.mjs'
 import { createX11KeyStateReader } from '../desktop/x11.mjs'
 import { PttSession } from '../desktop/ptt.mjs'
+import { shortcutCandidates } from '../desktop/window-policy.mjs'
 import { AudioCoordinator } from '../desktop/duplex.mjs'
 
 function makeVirtualClock() {
@@ -161,6 +162,104 @@ test('shortcut validation blocks bare keys, Shift-only typing keys, system/clipb
   assert.equal(resolveAccelerator('CommandOrControl+Shift+Space', 'win32'), 'Control+Shift+Space')
   assert.equal(formatAccelerator('CommandOrControl+Shift+Space', 'darwin'), '⌘ + ⇧ + Space')
   assert.equal(formatAccelerator('CommandOrControl+Alt+Space', 'win32'), 'Ctrl + Alt + Space')
+})
+
+test('retiring an old toggle mic or panel hold does not cancel a starting global hold', async () => {
+  for (const previous of [null, 42]) {
+    const ptt = new PttSession()
+    if (previous) ptt.begin(previous)
+    const states = []
+    const controller = createGlobalPttController({
+      platform: 'darwin',
+      enabled: true,
+      createReader: () => ({ checkChord: () => ({ held: true }) }),
+      onStateChange: ({ state }) => states.push(state),
+      onStart: async (id) => {
+        const oldId = ptt.currentId()
+        ptt.cancel('mic-restart')
+        assert.equal(await controller.cancel('mic-restart', oldId), false)
+        ptt.begin(id)
+        return true
+      },
+      onCancel: (reason) => ptt.cancel(reason),
+    })
+    const hold = await controller.trigger()
+    assert.equal(hold.started, true)
+    assert.equal(ptt.currentId(), hold.pttId)
+    assert.deepEqual(states, ['starting', 'holding'])
+    assert.equal(await controller.cancel('ipc-stop', hold.pttId), true)
+    assert.equal(ptt.isActive(), false)
+    assert.equal(controller.isPolling(), false)
+    const next = await controller.trigger()
+    assert.equal(await controller.cancel('mic-lost', hold.pttId), false)
+    assert.equal(ptt.currentId(), next.pttId)
+    await controller.cancel('escape')
+  }
+})
+
+test('a dormant PTT binding cannot block other shortcuts, but is checked on enable', () => {
+  for (const [platform, env] of [
+    ['win32', {}],
+    ['linux', { DISPLAY: ':1' }],
+    ['linux', { XDG_SESSION_TYPE: 'wayland' }],
+  ]) {
+    const panelFallback = shortcutCandidates(platform).toggle[1]
+    const mgr = createShortcutManager({ platform, env, reservedExternal: [panelFallback] })
+    const edit = mgr.update({ shortcuts: { emergencyStop: 'Alt+Shift+B' } })
+    assert.equal(edit.ok, true)
+    assert.equal(edit.status.values.emergencyStop, 'Alt+Shift+B')
+    const enabled = mgr.update({ globalPttEnabled: true })
+    if (env.XDG_SESSION_TYPE === 'wayland') {
+      assert.equal(enabled.ok, true)
+    } else {
+      assert.equal(enabled.ok, false)
+      assert.equal(enabled.errors.globalPtt.reason, 'external-conflict')
+    }
+    assert.equal(mgr.status().globalPttEnabled, false)
+    assert.equal(mgr.update({ shortcuts: { globalPtt: 'A' } }).ok, false)
+  }
+  const mgr = createShortcutManager({ platform: 'darwin' })
+  const edit = mgr.update({ shortcuts: { voiceToggle: 'Command+Shift+Space' } })
+  assert.equal(edit.ok, true)
+  const normalized = normalizeShortcutConfig({ shortcuts: edit.status.values }, { platform: 'darwin' })
+  assert.equal(normalized.shortcuts.voiceToggle, 'Command+Shift+Space')
+  assert.equal(mgr.update({ globalPttEnabled: true }).errors.globalPtt.reason, 'internal-conflict')
+})
+
+test('default voice shortcuts fall back without replacing preferences or taking explicit bindings', () => {
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const [primary, fallback] = shortcutCandidates(platform).voice
+    const active = new Map()
+    const voiceToggle = () => {}
+    const emergencyStop = () => {}
+    const mgr = createShortcutManager({
+      platform,
+      handlers: { voiceToggle, emergencyStop },
+      globalShortcut: {
+        register(key, fn) {
+          if (key === primary || key === 'Alt+Shift+B' || active.has(key)) return false
+          active.set(key, fn)
+          return true
+        },
+        unregister: (key) => active.delete(key),
+      },
+    })
+    assert.equal(mgr.status().values.voiceToggle, primary)
+    assert.equal(mgr.status().registered.voiceToggle, fallback)
+    assert.equal(mgr.status().conflicts.voiceToggle, false)
+    assert.equal(active.get(fallback), voiceToggle)
+    mgr.setSuspended(true)
+    assert.equal(active.size, 0)
+    mgr.setSuspended(false)
+    assert.equal(active.get(fallback), voiceToggle)
+    const custom = mgr.update({ shortcuts: { voiceToggle: 'Alt+Shift+B' } })
+    assert.equal(custom.status.conflicts.voiceToggle, true)
+    assert.equal(active.has(fallback), false)
+    mgr.reset()
+    const reserved = mgr.update({ shortcuts: { emergencyStop: fallback } })
+    assert.equal(reserved.status.conflicts.voiceToggle, true)
+    assert.equal(active.get(fallback), emergencyStop)
+  }
 })
 
 test('Global PTT submits once on release while user types in another app, with zero focus change and key-repeat idempotency', async () => {

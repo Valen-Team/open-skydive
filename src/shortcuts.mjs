@@ -649,6 +649,7 @@ export function validateShortcutMap(
   {
     platform = 'darwin',
     activeSlots = VISIBLE_SHORTCUT_SLOTS,
+    globalPttEnabled = true,
     reservedExternal = [],
     allowEmptySlots = [],
   } = {},
@@ -669,7 +670,7 @@ export function validateShortcutMap(
     normalized[slot] = res.normalized
     if (!res.ok) {
       errors[slot] = { reason: res.reason, message: res.message }
-    } else if (res.resolved) {
+    } else if (res.resolved && (slot !== 'globalPtt' || globalPttEnabled)) {
       resolvedBySlot[slot] = res.resolved
     }
   }
@@ -742,7 +743,7 @@ export function normalizeShortcutConfig(raw, { platform = 'darwin' } = {}) {
     merged[slot] = check.ok ? check.normalized : defaults[slot]
   }
   // Ensure persisted config never retains internal conflicts across active slots.
-  const mapCheck = validateShortcutMap(merged, { platform, activeSlots: VISIBLE_SHORTCUT_SLOTS })
+  const mapCheck = validateShortcutMap(merged, { platform, globalPttEnabled: input.globalPttEnabled === true })
   if (!mapCheck.ok) {
     for (const slot of Object.keys(mapCheck.errors)) {
       merged[slot] = defaults[slot]

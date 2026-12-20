@@ -18,6 +18,7 @@ import {
 import { createMacKeyStateReader } from './macos.mjs'
 import { createWindowsKeyStateReader } from './windows.mjs'
 import { createX11KeyStateReader } from './x11.mjs'
+import { shortcutCandidates } from './window-policy.mjs'
 import { isWaylandSession } from './wayland.mjs'
 
 export const DEFAULT_POLL_INTERVAL_MS = 15
@@ -376,8 +377,8 @@ export function createGlobalPttController({
     }
   }
 
-  async function cancel(reason = 'cancelled') {
-    if (state === 'idle') return false
+  async function cancel(reason = 'cancelled', expectedId = activePttId) {
+    if (state === 'idle' || expectedId !== activePttId) return false
     const pttId = activePttId
     generation++
     clearTimers()
@@ -493,21 +494,25 @@ export function createShortcutManager({
       const accel = prefs.shortcuts[slot]
       const handler = handlers[slot]
       if (!accel || typeof handler !== 'function') return
-      if (externalResolved.has(resolveAccelerator(accel, platform))) {
-        osConflicts[slot] = true
-        return
+      const candidates =
+        slot === 'voiceToggle' && accel === defaultShortcuts(platform).voiceToggle
+          ? shortcutCandidates(platform).voice
+          : [accel]
+      for (const candidate of candidates) {
+        if (externalResolved.has(resolveAccelerator(candidate, platform))) continue
+        if (tryRegister(candidate, handler)) {
+          registeredBySlot[slot] = candidate
+          return
+        }
       }
-      if (tryRegister(accel, handler)) {
-        registeredBySlot[slot] = accel
-      } else {
-        osConflicts[slot] = true
-      }
+      osConflicts[slot] = true
     }
 
     registerSlot('globalPtt', cap.supported && prefs.globalPttEnabled === true)
-    registerSlot('voiceToggle', true)
     registerSlot('emergencyStop', true)
     registerSlot('controlNumbers', controlNumbersEnabled() === true)
+    // A default voice fallback must never take an explicitly bound key.
+    registerSlot('voiceToggle')
   }
 
   function status() {
@@ -541,6 +546,7 @@ export function createShortcutManager({
     const check = validateShortcutMap(nextShortcuts, {
       platform,
       activeSlots: activeSlots(),
+      globalPttEnabled: nextEnabled || patch.shortcuts?.globalPtt !== undefined,
       reservedExternal: ext,
     })
     if (!check.ok) {

@@ -1543,8 +1543,10 @@ function stopMic(reason = 'mic-stop') {
   testingMic = false
   stopSpeaking(reason)
   audio.releaseInput('local-mic')
-  if (globalPttController?.isActive()) void globalPttController.cancel(reason)
+  // A global hold can be starting while we retire a panel hold or toggle mic.
+  const pttId = ptt.currentId()
   ptt.cancel(reason)
+  void globalPttController?.cancel(reason, pttId)
   targets.clear()
   stream.stop()
   if (session.task?.flow && session.controller) session.stop()
@@ -2085,6 +2087,29 @@ function capabilities() {
   }
 }
 
+function setShortcutRecording(active) {
+  const want = active === true
+  if (recordingShortcuts === want) return recordingShortcuts
+  recordingShortcuts = want
+  if (want) {
+    void globalPttController?.cancel('recording-shortcuts')
+    if (shortcut) {
+      try {
+        globalShortcut.unregister(shortcut)
+      } catch {}
+    }
+    shortcutManager?.setSuspended(true)
+  } else {
+    if (shortcut && toggleShortcutHandler) {
+      try {
+        globalShortcut.register(shortcut, toggleShortcutHandler)
+      } catch {}
+    }
+    shortcutManager?.setSuspended(false)
+  }
+  return recordingShortcuts
+}
+
 function register() {
   let probing = false
   let verifiedLocal = null
@@ -2440,9 +2465,7 @@ function register() {
         case 'globalPttEvent': {
           if (!globalPttController || !data || typeof data !== 'object') return false
           if (data.action === 'mic-lost' || data.action === 'mic-error' || data.action === 'cancel') {
-            if (!data.pttId || globalPttController.activeId() === data.pttId) {
-              return await globalPttController.cancel(data.reason || data.action)
-            }
+            return await globalPttController.cancel(data.reason || data.action, data.pttId ?? undefined)
           }
           return false
         }
@@ -2586,28 +2609,6 @@ else app.whenReady().then(async () => {
     session.stop()
     mark({ name: 'clear' })
   }
-  function setShortcutRecording(active) {
-    const want = active === true
-    if (recordingShortcuts === want) return recordingShortcuts
-    recordingShortcuts = want
-    if (want) {
-      void globalPttController?.cancel('recording-shortcuts')
-      if (shortcut) {
-        try {
-          globalShortcut.unregister(shortcut)
-        } catch {}
-      }
-      shortcutManager?.setSuspended(true)
-    } else {
-      if (shortcut && toggleShortcutHandler) {
-        try {
-          globalShortcut.register(shortcut, toggleShortcutHandler)
-        } catch {}
-      }
-      shortcutManager?.setSuspended(false)
-    }
-    return recordingShortcuts
-  }
   toggleShortcutHandler = () => {
     if (!win || win.isDestroyed() || selecting || recordingShortcuts) return
     if (win.isVisible() && !trayController.isHidden()) {
@@ -2646,9 +2647,7 @@ else app.whenReady().then(async () => {
     },
     onCommit: async (pttId) => await commitPttMic(pttId),
     onCancel: async (reason, pttId) => {
-      if (ptt.currentId() === pttId || (mic && ptt.isActive())) {
-        stopMic(reason)
-      }
+      if (ptt.currentId() === pttId) stopMic(reason)
     },
     onBlocked: (reason, detail) => {
       send('globalPttBlocked', { reason, detail })

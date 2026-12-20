@@ -61,6 +61,24 @@ try {
   // the OS pointer and correctly trigger takeover mid-command on macOS.
   await page.bringToFront()
   assert.equal(await page.evaluate(() => window.process?.env), undefined)
+  // Exercise the real preload and main-process handlers, including recorder suspension.
+  const shortcuts = (op, data) => page.evaluate(([op, data]) => window.sky.call(op, data), [op, data])
+  const initial = await shortcuts('getShortcuts')
+  assert.equal(initial.shortcuts.globalPttEnabled, false)
+  assert.equal(await shortcuts('setShortcutRecording', true), true)
+  assert.equal(await shortcuts('setShortcutRecording', false), false)
+  const changed = await shortcuts('setShortcuts', {
+    globalPttEnabled: true,
+    shortcuts: { globalPtt: 'Alt+Shift+V' },
+  })
+  assert.equal(changed.ok, true)
+  assert.equal(changed.status.globalPttEnabled, initial.globalPtt.supported)
+  assert.equal((await shortcuts('getShortcuts')).shortcuts.values.globalPtt, 'Alt+Shift+V')
+  const reset = await shortcuts('resetShortcuts')
+  assert.equal(reset.ok, true)
+  assert.equal(reset.status.globalPttEnabled, false)
+  assert.deepEqual(reset.status.values, initial.shortcuts.defaults)
+  console.log('Desktop shortcut recording, update and reset passed')
   await take('studio')
   await $('#ideas button').last().press('Enter')
   await $('#ink .annotation').waitFor()

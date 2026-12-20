@@ -174,6 +174,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
             standby: location.search.includes('standby'),
             axTree: { supported: true, disabledByEnv: false, trusted: false },
             platform: location.search.includes('wayland') ? 'linux' : 'darwin',
+            hotkey: location.search.includes('wayland') ? 'Control+Shift+Space' : 'Control+Space',
             linuxSession: location.search.includes('wayland')
               ? { wayland: true, emergencyStop: false, portalDisabled: false }
               : null,
@@ -323,7 +324,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
               state: 'idle',
               fallbackModes: ['ptt', 'toggle'],
             },
-            hotkey: 'Control+Space',
+            hotkey: wayland ? 'Control+Shift+Space' : 'Control+Space',
             voiceHotkey: prev.registered.voiceToggle,
             shortcutConflicts: { toggle: false, voice: false, globalPtt: false, emergencyStop: false },
           }
@@ -2034,6 +2035,23 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await emit('globalPttState', { state: 'idle', reason: 'committed' })
   assert.deepEqual(await page.evaluate(() => window.globalPttEvents), [])
 
+  // A previous device request can still reject after a new hold opens its mic.
+  await page.evaluate(() => {
+    window.mockOpenMicGate = new Promise((_, reject) => {
+      window.failOldMic = () => reject(new DOMException('Device gone', 'NotReadableError'))
+    })
+  })
+  await emit('globalPttStart', { pttId: 'old-hold', sampleRate: 16000 })
+  await emit('globalPttState', { state: 'idle', reason: 'escape' })
+  await page.evaluate(() => { window.mockOpenMicGate = null })
+  await emit('globalPttStart', { pttId: 'new-hold', sampleRate: 16000 })
+  await emit('globalPttState', { state: 'holding', pttId: 'new-hold' })
+  const stopsBeforeFailure = await page.evaluate(() => window.micStops)
+  await page.evaluate(() => window.failOldMic())
+  assert.equal(await page.evaluate(() => window.micStops), stopsBeforeFailure)
+  assert.deepEqual(await page.evaluate(() => window.globalPttEvents), [])
+  await emit('globalPttState', { state: 'idle', reason: 'escape' })
+
   // While Global PTT is holding, clicking #mic or receiving voiceToggle cancels Global PTT cleanly instead of competing.
   await emit('globalPttState', { state: 'holding', pttId: 'global-ptt-1' })
   assert(await $('panelAudioState').isVisible())
@@ -2103,6 +2121,11 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await $('globalPttEnabled').isDisabled(), true)
   assert.equal(await $('globalPttEnabled').isChecked(), false)
   assert.match(await $('globalPttNote').innerText(), lang === 'en' ? /Wayland.*in-panel/i : /Wayland.*面板内按住说话/)
+  // The panel uses the inactive PTT default here. Unrelated edits must still reach IPC.
+  await $('recordEmergencyStop').click()
+  await page.keyboard.press('Alt+Shift+KeyB')
+  assert.equal(await $('recordEmergencyStop').getAttribute('data-accelerator'), 'Alt+Shift+B')
+  assert(await $('shortcutError').isHidden())
   await $('closeSettings').click()
   await emit('configured', {
     ...config,
