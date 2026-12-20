@@ -71,7 +71,25 @@ function windowReader(koffi, display, root) {
       if (pos) koffi.free(pos)
     }
   }
-  return { focusName, windowRect }
+  function windowAt({ x, y }, id) {
+    // Descend through window-manager frames to the focused client. XCB's
+    // translate_coordinates reply identifies the top mapped child at the point.
+    if (!connection || x < -32768 || x > 32767 || y < -32768 || y > 32767) return null
+    let parent = root
+    while (parent) {
+      const pos = translateReply(connection, translate(connection, root, parent, x, y), null)
+      if (!pos) return null
+      try {
+        if (!koffi.decode(pos, 1, 'uint8_t')) return null
+        parent = koffi.decode(pos, 8, 'uint32_t')
+        if (parent === id) return id
+      } finally {
+        koffi.free(pos)
+      }
+    }
+    return null
+  }
+  return { focusName, windowRect, windowAt }
 }
 
 function x11Api() {
@@ -111,6 +129,7 @@ function x11Api() {
     },
     focusName: (id) => windows().focusName(id),
     windowRect: (id) => windows().windowRect(id),
+    windowAt: (pos, id) => windows().windowAt(pos, id),
     activate(id) {
       setFocus(connection, id, 2, 0)
       flush()
@@ -216,6 +235,7 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
 
   return {
     foreground,
+    trialWindowAt: (pos, id) => closed ? null : api.windowAt(toPhysical(pos), id),
     focusName: (id) => !closed && validWindow(id) && api.focusName?.(id),
     activate(id) {
       if (closed || !validWindow(id)) throw Error('无法确认目标窗口，已取消输入')

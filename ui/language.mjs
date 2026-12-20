@@ -45,7 +45,8 @@ const translations = {
   '确认预演位置后点击实际执行。系统仅在此时按需检查控制权限并复核目标窗口位置。':
     'Click Run for real after checking the preview. System permissions and target window bounds are checked only when you execute.',
   实际执行: 'Run for real',
-  '向上滚动（恢复原位）': 'Scroll back up (undo)',
+  '反向滚动（撤回）': 'Reverse scroll (undo)',
+  '当前会话无法核对目标窗口，请继续预演模式': 'This session cannot verify the target window. Continue in dry-run mode.',
   重新选择区域: 'Reselect area',
   需要系统桌面控制权限: 'Desktop control permission required',
   打开辅助功能设置: 'Open Accessibility settings',

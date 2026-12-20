@@ -335,42 +335,32 @@ export class Control {
     this.assertUnlocked()
     this.driver.assertActive?.()
     if (!this.isDisplayValid()) throw Error('显示器已变化，请重新打开电脑控制')
-    const hasWindowBounds = typeof this.driver.windowBounds === 'function'
-    let id = this.capabilities.focusTracking
-      ? this.panel.isFocused()
-        ? this.target
-        : this.driver.foreground()
-      : null
-    let bounds = null
-    if (this.capabilities.focusTracking) {
-      if (hasWindowBounds) {
-        bounds = id ? this.targetWindowBounds(id) : null
-        if (!bounds && this.panel.isFocused() && typeof this.driver.topWindowInArea === 'function') {
-          const top = this.driver.topWindowInArea(this.area)
-          if (top?.ownerPid && validRect(top.bounds)) {
-            id = top.ownerPid
-            this.target = id
-            bounds = { ...top.bounds }
-          }
-        }
-        if (!id || !bounds) throw Error('请先点击共享区域内一个可滚动的普通窗口，然后再实际执行')
-        if (!rectsOverlap(bounds, this.area)) {
-          if (this.lostTarget !== id) {
-            this.lostTarget = id
-            this.events.displayLost?.(TARGET_OUTSIDE_AREA_MESSAGE)
-          }
-          throw Error(TARGET_OUTSIDE_AREA_MESSAGE)
-        }
-        this.inAreaTarget = id
-        this.lostTarget = null
-      } else if (!id) {
-        throw Error('请先点击共享区域内一个可滚动的普通窗口，然后再实际执行')
+    if (!this.capabilities.focusTracking || !this.capabilities.pointerSample || !this.driver.trialWindowAt)
+      throw Error('当前会话无法核对目标窗口，请继续预演模式')
+    const focused = this.panel.isFocused()
+    let id = focused ? this.target : this.driver.foreground()
+    let bounds = this.targetWindowBounds(id)
+    if (!bounds && focused) {
+      const top = this.driver.topWindowInArea?.(this.area)
+      if (top?.ownerPid && validRect(top.bounds)) {
+        this.target = id = top.ownerPid
+        bounds = { ...top.bounds }
       }
     }
-    const left = bounds ? Math.max(this.area.x, bounds.x) : this.area.x
-    const top = bounds ? Math.max(this.area.y, bounds.y) : this.area.y
-    const right = bounds ? Math.min(this.area.x + this.area.width, bounds.x + bounds.width) : this.area.x + this.area.width
-    const bottom = bounds ? Math.min(this.area.y + this.area.height, bounds.y + bounds.height) : this.area.y + this.area.height
+    if (!id || !bounds) throw Error('请先点击共享区域内一个可滚动的普通窗口，然后再实际执行')
+    if (!rectsOverlap(bounds, this.area)) {
+      if (this.lostTarget !== id) {
+        this.lostTarget = id
+        this.events.displayLost?.(TARGET_OUTSIDE_AREA_MESSAGE)
+      }
+      throw Error(TARGET_OUTSIDE_AREA_MESSAGE)
+    }
+    this.inAreaTarget = id
+    this.lostTarget = null
+    const left = Math.max(this.area.x, bounds.x)
+    const top = Math.max(this.area.y, bounds.y)
+    const right = Math.min(this.area.x + this.area.width, bounds.x + bounds.width)
+    const bottom = Math.min(this.area.y + this.area.height, bounds.y + bounds.height)
     const overlap = { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
     const panel = this.panel?.getBounds?.() ?? null
     const candidates = [
@@ -389,20 +379,31 @@ export class Control {
         { x: Math.max(left + 12, panel.x - 24), y: Math.round(overlap.y + overlap.height * 0.5) },
       )
     }
-    const unpanelled = candidates.filter((pt) => contains(overlap, pt) && (!panel || !contains(panel, pt)))
-    if (!unpanelled.length) throw Error('目标窗口被控制条遮挡，请移动窗口或重新框选区域')
-    let safe = unpanelled[0]
-    if (id != null && typeof this.driver.windowOwnerAt === 'function') {
-      safe = unpanelled.find((pt) => this.driver.windowOwnerAt(pt) === id)
-      if (!safe) throw Error('目标窗口被其他窗口遮挡，请先将目标窗口置于最前或重新框选区域')
+    // Hit-test the actual rounded destination of the normalized action.
+    let covered = true
+    for (const pt of candidates) {
+      if (!contains(overlap, pt)) continue
+      const point = {
+        x: Math.round(((pt.x - this.area.x) / Math.max(1, this.area.width - 1)) * 1000),
+        y: Math.round(((pt.y - this.area.y) / Math.max(1, this.area.height - 1)) * 1000),
+      }
+      const screenPoint = toPoint(point, this.area)
+      if (!contains(overlap, screenPoint) || contains(panel, screenPoint)) continue
+      covered = false
+      const windowId = this.driver.trialWindowAt(screenPoint, id)
+      if (windowId == null) continue
+      const targetName = String(this.driver.focusName?.(id) || '').trim()
+      return { ok: true, targetId: id, windowId, targetName, bounds, overlap, point, screenPoint }
     }
-    const clamp = (value) => Math.max(0, Math.min(1000, Math.round(value)))
-    const point = {
-      x: clamp(((safe.x - this.area.x) / this.area.width) * 1000),
-      y: clamp(((safe.y - this.area.y) / this.area.height) * 1000),
-    }
-    const targetName = id && typeof this.driver.focusName === 'function' ? String(this.driver.focusName(id) || '').trim() : ''
-    return { ok: true, targetId: id, targetName, bounds, overlap, point, screenPoint: safe }
+    if (covered) throw Error('目标窗口被控制条遮挡，请移动窗口或重新框选区域')
+    throw Error('目标窗口被其他窗口遮挡，请先将目标窗口置于最前或重新框选区域')
+  }
+
+  assertTrialTarget(target, position = target.screenPoint) {
+    this.assertDisplay({ id: target.targetId, bounds: target.bounds })
+    if (!contains(target.overlap, position) || contains(this.panel.getBounds(), position) ||
+        this.driver.trialWindowAt(position, target.targetId) !== target.windowId)
+      throw Error('目标已变化，请重新下令')
   }
 
   previewDryRunAction(a, signal) {
@@ -939,7 +940,7 @@ export class Control {
         signal.throwIfAborted()
         this.assertDisplay()
         guard(this.sample)
-        assertFocus?.()
+        assertFocus?.(this.sample)
         return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
       }
       // drag

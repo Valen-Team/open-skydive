@@ -1129,6 +1129,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     show,
     openKeylessTrial: openTrial,
     isTrialActive: () => trial.isActive(),
+    stopTrial: trial.stop,
     onTrialState: (state) => trial.onState(state),
     onTrialConfigured: (nextCfg) => trial.onConfigured(nextCfg),
     endTrial: (opts) => trial.end(opts),

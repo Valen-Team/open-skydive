@@ -276,6 +276,14 @@ function render(state) {
   } else if (compactVoice) clearVoiceHints()
   showReport(state.report)
   const review = phase === 'review'
+  // The launch pane hides the dock. Keep the same review details, IDs and
+  // approval handlers in view while a trial command awaits a decision.
+  const feedback = $('feedback')
+  if (review && launch?.isTrialActive()) {
+    $('trialStatus').before(feedback)
+  } else if (feedback.parentElement === $('launchTrial')) {
+    $('panel').before(feedback)
+  }
   if (review || phase === 'error') clearVoiceHints()
   $('feedback').dataset.phase = phase
   $('feedback').hidden = compactVoice || !state.text
@@ -335,6 +343,7 @@ function render(state) {
     }
   }
   reviewId = state.id
+  if (review && launch?.isTrialActive()) feedback.scrollIntoView({ block: 'nearest' })
   if (!state.report?.requests.length && ['done', 'idle'].includes(phase) && state.text?.length < 28)
     hideTimer = setTimeout(() => {
       if (!$('activity').open) $('feedback').hidden = true
@@ -1226,7 +1235,7 @@ document.addEventListener('keydown', (e) => {
     cfg.desktop
   ) {
     e.preventDefault()
-    call('stop').catch(report)
+    void launch.stopTrial()
     return
   }
   if (

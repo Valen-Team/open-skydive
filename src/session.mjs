@@ -945,10 +945,10 @@ export class Session {
     const plan = planLocal(text.trim())
     // The last step is the local parser's completion marker.
     if (plan.length - 1 > 8) throw Error('每次必须提供 1 到 8 个动作')
-    return this.#startExternal(plan, text, onAccepted)
+    return this.#startExternal(plan, text, { onAccepted })
   }
 
-  submitActions(list, goal = 'MCP action', { onAccepted } = {}) {
+  submitActions(list, goal = 'MCP action', options = {}) {
     if (!Array.isArray(list) || !list.length || list.length > 8) {
       throw Error('每次必须提供 1 到 8 个动作')
     }
@@ -969,10 +969,10 @@ export class Session {
     if (validated.at(-1).name !== 'done') validated.push({ name: 'done', text: '已完成' })
     if (validated.slice(0, -2).some((a) => a.name === 'movePanel'))
       throw Error('移动控制条后请重新观察屏幕再提交动作')
-    return this.#startExternal(validated, goal, onAccepted)
+    return this.#startExternal(validated, goal, options)
   }
 
-  #startExternal(pending, goal, onAccepted) {
+  #startExternal(pending, goal, { onAccepted, prepare, assertTarget }) {
     if (
       this.config.guide &&
       pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
@@ -993,6 +993,8 @@ export class Session {
       voice: false,
       history: [],
       pending,
+      prepare,
+      assertTarget,
       rounds: 1,
       roundLimit: this.roundsPerCheckpoint,
       stepLimit: this.stepsPerCheckpoint,
@@ -1086,6 +1088,12 @@ export class Session {
   }
 
   async runTask(task, cfg, previous, parent) {
+    // Start external preflight under the same cancellation as the input it guards.
+    if (task.prepare) {
+      await untilAbort(task.prepare(parent), parent)
+      parent.throwIfAborted()
+      task.assertTarget?.()
+    }
     if (task.navigation) {
       task.activity.route = 'local'
       if (cfg.dryRun) {
@@ -1623,13 +1631,14 @@ export class Session {
             a,
             cfg,
             signal,
-            () => {
+            (position) => {
               // A new utterance can start during pointer travel or focus restore.
               // Never send a key or mouse-down on the preceding approval then.
               if (guardVoice && (dispatchEpoch !== task.voiceEpoch || this.voiceHold?.task === task))
                 throw Error('指令未确认，已暂停操作')
               if (axClick) verifyAx.assertBinding()
               assertFocus()
+              task.assertTarget?.(position)
             },
             beforePress,
             verifyAx,

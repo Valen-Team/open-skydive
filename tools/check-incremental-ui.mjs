@@ -224,6 +224,10 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'submit') {
           window.submittedCommands ??= []
           window.submittedCommands.push(data)
+          if (window.trialSession) {
+            window.trialSession.submit(data)
+            return
+          }
           if (window.applied?.dryRun) {
             window.receive('state', {
               phase: 'done',
@@ -249,17 +253,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
               message: '未观察到目标窗口发生可见滚动，请确认所选窗口处于可滚动位置后重试',
             }
           }
-          if (window.mockTrialScrollMode === 'slow') {
-            await new Promise((resolve) => setTimeout(resolve, 180))
-            return { ok: true, executed: true, dryRun: false, observedChange: true, targetName: 'Browser', dy: 200 }
-          }
+          if (window.mockTrialScrollMode === 'slow') await new Promise((resolve) => setTimeout(resolve, 180))
+          const scroll = data.undo ? window.trialScrolls.at(-2) : data
+          const dy = scroll.direction === 'up' ? -scroll.distance : scroll.distance
           return {
             ok: true,
             executed: true,
             dryRun: false,
             observedChange: true,
             targetName: 'Browser',
-            dy: data?.direction === 'up' ? -200 : 200,
+            dy: data.undo ? -dy : dy,
           }
         }
         if (op === 'layout') {
@@ -269,6 +272,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'review') {
           window.reviewed ??= []
           window.reviewed.push(data)
+          window.trialSession?.review(data.id, data.accept)
         }
         if (op === 'mic' && data && typeof data === 'object') {
           window.pttCalls ??= []
@@ -1656,12 +1660,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
     assert(await $('trialPermissionHelp').isHidden())
 
     // 6. Step 2: Target window outside shared area (#143) stops execution and prompts reselect without marking success.
+    await $('trialCommand').fill(lang === 'en' ? 'scroll up 50' : '向上滚动 50')
+    await $('trialSend').click()
+    assert.equal(await $('trialScrollAmount').innerText(), '↑ 50')
     await page.evaluate(() => {
       window.mockTrialPermDeny = false
       window.mockTrialScrollMode = 'outside'
     })
     await $('trialExecute').click()
     await page.waitForSelector('#trialModeBadge[data-mode="warn"]')
+    assert.deepEqual(await page.evaluate(() => window.trialScrolls.at(-1)), { direction: 'up', distance: 50 })
     assert(await $('trialReselect').isVisible())
     assert(await $('trialUndoScroll').isHidden())
     assert.match(
@@ -1669,7 +1677,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
       lang === 'en' ? /outside the shared area/ : /共享区域外/,
     )
 
-    // 7. Step 2: Real scroll down succeeds -> reveals reversible scroll up -> scroll up restores -> stop cancels cleanly -> end trial returns to Welcome.
+    // 7. Retry the previewed scroll, then undo only that scroll.
     await page.evaluate(() => {
       window.mockTrialScrollMode = 'ok'
       window.trialScrolls = []
@@ -1680,10 +1688,36 @@ export async function checkIncrementalUI(browser, origin, lang) {
     assert(await $('trialUndoScroll').isVisible())
     await $('trialUndoScroll').click()
     await page.waitForFunction(() => (window.trialScrolls?.length ?? 0) === 2)
-    assert.deepEqual(
-      await page.evaluate(() => window.trialScrolls.map((s) => s.direction)),
-      ['down', 'up'],
-    )
+    assert.deepEqual(await page.evaluate(() => window.trialScrolls), [{ direction: 'up', distance: 50 }, { undo: true }])
+    assert(await $('trialUndoScroll').isHidden())
+    for (const [command, direction, distance] of [['scroll down 50', 'down', 50], ['向上滚动 730', 'up', 730]]) {
+      await $('trialCommand').fill(command)
+      await $('trialSend').click()
+      assert.deepEqual(await page.evaluate(() => window.trialScrolls.at(-1)), { direction, distance })
+    }
+
+    // Exercise the real local parser and approval path, replacing only the OS driver.
+    await page.evaluate(async () => {
+      const { Session } = await import('/src/session.mjs')
+      window.trialKeys = []
+      window.trialSession = new Session({
+        focusToken: () => 42,
+        perform: (a) => window.trialKeys.push(a.key),
+      }, (state) => window.receive('state', state))
+      Object.assign(window.trialSession.config, window.applied)
+    })
+    for (const accept of [false, true]) {
+      await $('trialCommand').fill(lang === 'en' ? 'page down' : '下一页')
+      await $('trialSend').click()
+      await $('review').waitFor({ state: 'visible' })
+      assert(await $('allow').isVisible() && await $('deny').isVisible())
+      assert.deepEqual(await page.evaluate(() => window.trialKeys), [])
+      await $(accept ? 'allow' : 'deny').click()
+      await $('review').waitFor({ state: 'hidden' })
+      assert.deepEqual(await page.evaluate(() => window.trialKeys), accept ? ['pagedown'] : [])
+      assert.equal(await $('feedback').evaluate((el) => el.parentElement.id), 'dock')
+    }
+    await page.evaluate(() => { delete window.trialSession })
 
     // Stop during a pending slow scroll discards any late result.
     await page.evaluate(() => {
@@ -1694,6 +1728,11 @@ export async function checkIncrementalUI(browser, origin, lang) {
     await $('trialStop').click()
     await page.waitForTimeout(240)
     assert.equal(await page.evaluate(() => window.calls.includes('stop')), true)
+    assert.match(await $('trialStatus').innerText(), lang === 'en' ? /Stopped/ : /已停止/)
+    await $('trialExecute').click()
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(240)
+    assert(await $('trialUndoScroll').isHidden())
     assert.match(await $('trialStatus').innerText(), lang === 'en' ? /Stopped/ : /已停止/)
 
     // End trial returns cleanly to Welcome without flashing #launchDesktop mid-teardown.

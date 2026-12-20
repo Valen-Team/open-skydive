@@ -108,6 +108,7 @@ function macApi({ systemPreferences }) {
   const utf8Encoding = 0x08000100
   const kLayer = cfString(null, 'kCGWindowLayer', utf8Encoding)
   const kPid = cfString(null, 'kCGWindowOwnerPID', utf8Encoding)
+  const kNumber = cfString(null, 'kCGWindowNumber', utf8Encoding)
   const kOwner = cfString(null, 'kCGWindowOwnerName', utf8Encoding)
   const kBounds = cfString(null, 'kCGWindowBounds', utf8Encoding)
   const kAlpha = cfString(null, 'kCGWindowAlpha', utf8Encoding)
@@ -140,7 +141,7 @@ function macApi({ systemPreferences }) {
       release(event)
     }
   }
-  function findWindow({ pos = null, target = null, area = null, minSize = 2, excludeSystemChrome = false } = {}) {
+  function findWindow({ pos = null, target = null, area = null, minSize = 2, excludeSystemChrome = false, trial = false } = {}) {
     // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
     const list = copyWindowInfo(17, 0)
     if (!list) return null
@@ -150,7 +151,8 @@ function macApi({ systemPreferences }) {
         const dict = arrayValue(list, i)
         if (!dict) continue
         const layerRef = kLayer && dictValue(dict, kLayer)
-        if (!layerRef || !cfNumber(layerRef, 3, intBuf) || intBuf.readInt32LE(0) !== 0) continue
+        if (!layerRef || !cfNumber(layerRef, 3, intBuf)) continue
+        if (!trial && intBuf.readInt32LE(0) !== 0) continue
         const pidRef = kPid && dictValue(dict, kPid)
         if (!pidRef || !cfNumber(pidRef, 3, intBuf)) continue
         const ownerPid = intBuf.readInt32LE(0)
@@ -178,6 +180,10 @@ function macApi({ systemPreferences }) {
             continue
           }
         }
+        if (trial) {
+          const number = kNumber && dictValue(dict, kNumber)
+          return number && cfNumber(number, 3, intBuf) ? { ownerPid, windowId: intBuf.readUInt32LE(0) } : null
+        }
         return { ownerPid, bounds: { x, y, width: w, height: h } }
       }
       return null
@@ -188,11 +194,15 @@ function macApi({ systemPreferences }) {
   return {
     close() {
       release(source)
-      for (const ref of [kLayer, kPid, kOwner, kBounds, kAlpha]) {
+      for (const ref of [kLayer, kPid, kNumber, kOwner, kBounds, kAlpha]) {
         if (ref) release(ref)
       }
     },
     screenLocked: macScreenLocked,
+    trialWindowAt(pos, id) {
+      const hit = findWindow({ pos, trial: true })
+      return hit?.ownerPid === id ? hit.windowId : null
+    },
     windowOwnerAt(pos) {
       if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null
       return findWindow({ pos })?.ownerPid ?? null
@@ -288,6 +298,7 @@ export function openMac(platform, _display, api = macApi(platform)) {
   return {
     foreground,
     screenLocked: () => !closed && Boolean(api.screenLocked?.()),
+    trialWindowAt: (pos, id) => closed ? null : api.trialWindowAt?.(pos, id),
     windowOwnerAt: (pos) => (!closed && typeof api.windowOwnerAt === 'function' ? api.windowOwnerAt(pos) : null),
     windowBounds: (id) => (!closed && typeof api.windowBounds === 'function' ? api.windowBounds(id) : null),
     topWindowInArea: (area) => (!closed && typeof api.topWindowInArea === 'function' ? api.topWindowInArea(area) : null),

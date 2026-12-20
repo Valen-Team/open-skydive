@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Control, TARGET_OUTSIDE_AREA_MESSAGE, applyControlCapabilitiesToSettings, createDryRunDriver } from '../desktop/control.mjs'
 import { executionSettings } from '../desktop/native-route.mjs'
+import { runTrialScroll } from '../desktop/trial-scroll.mjs'
 import { loadConfig } from '../desktop/config.mjs'
 import { Session, defaults } from '../src/session.mjs'
 import { planLocal } from '../src/local.mjs'
@@ -35,6 +36,7 @@ function makeHarness(t, { dryRun = true, driver: driverOverrides = {}, callbacks
     foreground: () => state.foreground,
     focusName: (id) => (id === 42 ? 'Notes' : ''),
     windowBounds: (id) => (id === 42 ? state.windowBounds : null),
+    trialWindowAt: (_point, id) => id,
     activate: (id) => state.driverCalls.push(['activate', id]),
     move: (pos, dragging) => {
       state.sample = { ...state.sample, x: pos.x, y: pos.y }
@@ -255,38 +257,89 @@ test('dryRun respects AbortSignal cancellation and produces zero late actions af
   assert.equal(afterStop.some((e) => e.name === 'arrow'), false)
 })
 
-test('verifyTargetInArea enforces #143 target window bounds check, avoids panel overlap, and real scroll supports reversible up/down', async (t) => {
+function realTrial(t) {
   const { state, control } = makeHarness(t, { dryRun: false })
-  // Target window inside shared area; panel overlaps top-right.
+  const session = new Session(
+    {
+      focusToken: () => state.foreground,
+      focusName: () => 'Notes',
+      async perform(a, cfg, signal, ...checks) {
+        await control.dodgePanelFor(a, signal)
+        return control.perform(a, cfg, signal, ...checks)
+      },
+      cancel: () => control.release(),
+    },
+    () => {},
+  )
+  session.config = { ...defaults, desktop: true, mode: 'local', askPolicy: 'always', speed: 'fast' }
+  const wheels = () => state.driverCalls.filter(([kind]) => kind === 'wheel')
+  const run = (request, capture = () => wheels().length) => runTrialScroll(session, control, request, capture)
+  return { session, state, control, run, wheels }
+}
+
+test('trial stop and Escape cancel even an uncooperative first capture before any native input', async (t) => {
+  for (const op of ['stop', 'escape']) {
+    const { session, state, run } = realTrial(t)
+    const frame = Promise.withResolvers()
+    let signal
+    const pending = run({ direction: 'down' }, (s) => {
+      signal = s
+      return frame.promise
+    })
+    session[op]()
+    assert.equal(signal.aborted, true)
+    frame.resolve('late')
+    assert.equal((await pending).ok, false)
+    assert.deepEqual(state.driverCalls, [])
+    assert.equal(session.state.phase, 'idle')
+  }
+})
+
+test('trial rejects another foreground window even with identical bounds after capture or before undo', async (t) => {
+  const { control, state, run, wheels } = realTrial(t)
+  control.driver.windowBounds = () => state.windowBounds
+  const result = await run({ direction: 'down' }, () => {
+    state.foreground = 99
+    return 'before'
+  })
+  assert.equal(result.ok, false)
+  assert.deepEqual(state.driverCalls, [])
+  state.foreground = 42
+  assert.equal((await run({ direction: 'down' })).ok, true)
+  state.foreground = 99
+  await assert.rejects(run({ undo: true }), /目标已变化/)
+  assert.deepEqual(wheels(), [['wheel', 200, 0]])
+})
+
+test('trial rechecks the exact window at the wheel point after pointer travel', async (t) => {
+  const { control, state, run, wheels } = realTrial(t)
+  // Same app and bounds, but another window covers the point after the move.
+  control.driver.trialWindowAt = () => state.driverCalls.length ? 72 : 71
+  assert.equal((await run({ direction: 'down' })).ok, false)
+  assert(state.driverCalls.some(([kind]) => kind === 'move'))
+  assert.deepEqual(wheels(), [])
+  control.capabilities = { ...control.capabilities, focusTracking: false }
+  await assert.rejects(run({ direction: 'down' }), /无法核对目标窗口/)
+})
+
+test('trial uses the requested distance, reverses once at the same point and enforces #143', async (t) => {
+  const { control, state, run, wheels } = realTrial(t)
   const verified = control.verifyTargetInArea()
   assert.equal(verified.ok, true)
   assert.equal(verified.targetId, 42)
   assert.equal(verified.targetName, 'Notes')
   assert(verified.point.x >= 0 && verified.point.x <= 1000)
   assert(verified.point.y >= 0 && verified.point.y <= 1000)
-
-  // Real scroll down and reversible scroll up invoke wheel with zero leftover actions on stop.
-  const session = new Session(
-    {
-      focusToken: () => state.foreground,
-      focusName: () => 'Notes',
-      perform: (a, cfg, signal, assertFocus, beforePress, verifyAx) =>
-        control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx),
-      cancel: () => {},
-    },
-    () => {},
-  )
-  session.config = { ...defaults, desktop: true, mode: 'local', dryRun: false, speed: 'fast' }
-  await session.submitActions([{ name: 'scroll', dy: 200, x: verified.point.x, y: verified.point.y }], '向下滚动一点')
-  assert.equal(session.state.phase, 'done')
-  await session.submitActions([{ name: 'scroll', dy: -200, x: verified.point.x, y: verified.point.y }], '向上滚动一点')
-  assert.equal(session.state.phase, 'done')
-
-  const wheelEvents = state.driverCalls.filter(([kind]) => kind === 'wheel')
-  assert.deepEqual(wheelEvents, [
-    ['wheel', 200, 0],
-    ['wheel', -200, 0],
-  ])
+  for (const [direction, distance] of [['down', 200], ['down', 50], ['up', 730]]) {
+    const dy = direction === 'down' ? distance : -distance
+    assert.equal((await run({ direction, distance })).dy, dy)
+    assert.equal((await run({ undo: true })).dy, -dy)
+    assert.deepEqual(wheels().slice(-2), [['wheel', dy, 0], ['wheel', -dy, 0]])
+    await assert.rejects(run({ undo: true }), /目标已变化/)
+  }
+  for (const [, x, y] of state.driverCalls.filter(([kind]) => kind === 'move')) {
+    assert.deepEqual({ x, y }, verified.screenPoint)
+  }
 
   // Move target window outside the shared area -> #143 blocks real execution cleanly.
   state.windowBounds = { x: 1400, y: 100, width: 600, height: 500 }
@@ -336,7 +389,7 @@ test('verifyTargetInArea skips points occluded by another app and fails closed w
   const { control } = makeHarness(t, {
     dryRun: false,
     driver: {
-      windowOwnerAt: (pt) => (occluder && inRect(occluder, pt) ? 99 : 42),
+      trialWindowAt: (pt) => (occluder && inRect(occluder, pt) ? null : 42),
     },
   })
 

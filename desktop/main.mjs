@@ -31,6 +31,7 @@ import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
 import { cancelled, unfinished, voiceLabel } from './voice-intent.mjs'
 import { Control, applyControlCapabilitiesToSettings } from './control.mjs'
+import { runTrialScroll } from './trial-scroll.mjs'
 import { hasVerifiedWaylandEmergencyStop, isWaylandPortalDisabled, isWaylandSession, openWaylandPortal } from './wayland.mjs'
 import {
   createOverlayCaptureGuard,
@@ -2239,90 +2240,17 @@ function register() {
           if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
             throw Error('请先开启真实桌面控制后再实际执行')
           }
-          const direction = data?.direction === 'up' ? 'up' : 'down'
-          const rawDist = Number(data?.distance ?? 200)
-          const dist = Number.isFinite(rawDist) ? Math.max(40, Math.min(600, Math.round(rawDist))) : 200
-          const dy = direction === 'up' ? -dist : dist
-          const target = control.verifyTargetInArea()
-          const activeControl = control
-          const canCapture =
-            process.platform !== 'darwin' || systemPreferences.getMediaAccessStatus('screen') === 'granted'
-          let beforeDigest = null
-          if (canCapture) {
-            try {
-              const beforeFrame = await snapshot(
-                electron,
-                activeControl,
-                win,
-                session.config.region,
-                AbortSignal.timeout(2500),
-                false,
-                { overlay: overlayCaptureGuard },
-              )
-              beforeDigest = digest(beforeFrame)
-            } catch {
-              beforeDigest = null
-            }
-          }
-          if (control !== activeControl || activeControl.closed) {
-            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
-          }
           supersedeSpeech()
           geminiLive?.interrupt('superseded')
-          const label = direction === 'up' ? '向上滚动一点' : '向下滚动一点'
-          await session.submitActions([{ name: 'scroll', dy, x: target.point.x, y: target.point.y }], label)
-          if (control !== activeControl || activeControl.closed) {
-            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
+          const activeControl = control
+          const capture = async (signal) => {
+            if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') return null
+            const frame = await snapshot(electron, activeControl, win, session.config.region, signal, false, {
+              overlay: overlayCaptureGuard,
+            })
+            return digest(frame)
           }
-          if (session.state.phase !== 'done') {
-            return {
-              ok: false,
-              executed: false,
-              dryRun: false,
-              reason: session.state.phase,
-              message: session.state.text || '操作未完成',
-            }
-          }
-          await new Promise((resolve) => setTimeout(resolve, 160))
-          if (control !== activeControl || activeControl.closed || session.state.phase !== 'done') {
-            return { ok: false, executed: false, dryRun: false, reason: 'cancelled', message: '已取消操作' }
-          }
-          activeControl.verifyTargetInArea()
-          let observedChange = null
-          if (beforeDigest != null) {
-            try {
-              const afterFrame = await snapshot(
-                electron,
-                activeControl,
-                win,
-                session.config.region,
-                AbortSignal.timeout(2500),
-                false,
-                { overlay: overlayCaptureGuard },
-              )
-              observedChange = digest(afterFrame) !== beforeDigest
-            } catch {
-              observedChange = null
-            }
-          }
-          if (observedChange === false) {
-            return {
-              ok: false,
-              executed: true,
-              dryRun: false,
-              observedChange: false,
-              reason: 'no_visible_change',
-              message: '未观察到目标窗口发生可见滚动，请确认所选窗口处于可滚动位置后重试',
-            }
-          }
-          return {
-            ok: true,
-            executed: true,
-            dryRun: false,
-            observedChange,
-            targetName: target.targetName,
-            dy,
-          }
+          return await runTrialScroll(session, activeControl, data, capture)
         }
         case 'erase':
           mark({ name: 'clear' })

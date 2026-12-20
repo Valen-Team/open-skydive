@@ -3,6 +3,7 @@ import { planLocal } from '../src/local.mjs'
 import { defaults } from '../src/session.mjs'
 
 const $ = (id) => document.getElementById(id)
+const DEFAULT_SCROLL = 200
 
 export const SUPPORTED_LOCAL_COMMANDS = Object.freeze([
   { id: 'scroll-down', zh: '向下滚动一点', en: 'scroll down a little' },
@@ -68,6 +69,7 @@ export function createDesktopTrial({
   let runSeq = 0
   let selectedDisplayId = null
   let trialRegion = null
+  let previewDy = DEFAULT_SCROLL
   let realExecuted = false
   let statusText = ''
   let statusTone = 'normal' // 'normal' | 'ok' | 'error'
@@ -192,7 +194,7 @@ export function createDesktopTrial({
         badge.textContent = en ? 'Reselect window' : '需重选区域'
       } else if (stage === 'real-succeeded' || (effectiveDesktop && !cfg.dryRun && realExecuted)) {
         badge.dataset.mode = 'real-done'
-        badge.textContent = en ? 'Real scroll verified' : '真实滚动已完成'
+        badge.textContent = en ? 'Real scroll sent' : '已发送真实滚动'
       } else if (effectiveDesktop && !cfg.dryRun) {
         badge.dataset.mode = 'real'
         badge.textContent = en ? 'Real desktop · Local' : '真实执行 · 本地'
@@ -212,6 +214,7 @@ export function createDesktopTrial({
     $('trialReselect').hidden = stage !== 'target-lost' && !missingDisplay
     $('trialEnd').hidden = !inDesktop && stage === 'setup'
     $('trialExecute').disabled = busy || missingDisplay
+    $('trialScrollAmount').textContent = `${previewDy < 0 ? '↑' : '↓'} ${Math.abs(previewDy)}`
     $('trialStartPreview').disabled = busy || missingDisplay
     $('trialUndoScroll').disabled = busy || !realExecuted
     $('trialSend').disabled = busy || missingDisplay
@@ -259,6 +262,7 @@ export function createDesktopTrial({
       }
       if (seq !== runSeq) return false
       stage = 'dry-run'
+      previewDy = initialCommand ? verticalScroll(planLocal(initialCommand)) ?? DEFAULT_SCROLL : DEFAULT_SCROLL
       setStatus(
         en
           ? `Dry-run active (zero OS input): previewing “${initialCommand}” on the transparent overlay.`
@@ -285,62 +289,68 @@ export function createDesktopTrial({
     }
   }
 
-  async function runRealScroll(direction, seq = ++runSeq) {
+  function verticalScroll(plan) {
+    return plan.length === 2 && plan[0].name === 'scroll' && !plan[0].dx ? plan[0].dy : null
+  }
+
+  async function runRealScroll(dy, seq = ++runSeq) {
+    const undo = dy == null
     busy = true
+    realExecuted = false
+    stage = 'real'
     hidePermissionHelp()
     hideUnsupported()
     setStatus(
-      direction === 'up'
+      undo
         ? en
-          ? 'Scrolling back up to restore position…'
-          : '正在向上滚动恢复原位…'
+          ? 'Reversing the last scroll…'
+          : '正在原窗口反向滚动…'
         : en
-          ? 'Checking target window and running real scroll down…'
-          : '正在复核目标窗口并实际执行向下滚动…',
+          ? 'Checking the target window before scrolling…'
+          : '正在复核目标窗口并实际执行滚动…',
     )
     update()
     try {
-      const result = await call('trialRunScroll', { direction, distance: 200 })
+      const request = undo ? { undo: true } : { direction: dy < 0 ? 'up' : 'down', distance: Math.abs(dy) }
+      const result = await call('trialRunScroll', request)
       if (seq !== runSeq) return false
       if (result?.ok === true && result.executed === true && result.dryRun === false) {
-        realExecuted = true
+        realExecuted = !undo
         stage = 'real-succeeded'
         const targetLabel = result.targetName
           ? en
             ? ` in ${result.targetName}`
             : `（目标窗口：${result.targetName}）`
           : ''
-        if (direction === 'up') {
+        if (undo) {
           setStatus(
             en
-              ? `Scrolled back up${targetLabel}. Try more offline local commands below or end the trial.`
-              : `已向上滚动恢复原位${targetLabel}。可继续试用其他本地指令，或点击「结束试用」。`,
+              ? `Sent the reverse scroll${targetLabel}.`
+              : `已发送反向滚动${targetLabel}。`,
             'ok',
           )
         } else {
           const verifiedNote =
             result.observedChange === true
               ? en
-                ? ' Visible scroll confirmed.'
-                : ' 已观测到画面滚动。'
+                ? ' The screen changed.'
+                : ' 已观测到画面变化。'
               : ''
           setStatus(
             en
-              ? `Real scroll down completed${targetLabel}.${verifiedNote} Click “Scroll back up (undo)” to restore, or try more local commands.`
-              : `已完成真实向下滚动${targetLabel}。${verifiedNote}点击「向上滚动（恢复原位）」即可撤回，或继续试用下方本地指令。`,
+              ? `Sent a scroll ${result.dy < 0 ? 'up' : 'down'}${targetLabel}.${verifiedNote} Use “Reverse scroll” to undo.`
+              : `已发送向${result.dy < 0 ? '上' : '下'}滚动${targetLabel}。${verifiedNote}点击「反向滚动」可撤回。`,
             'ok',
           )
         }
         return true
       }
-      if (direction === 'down') realExecuted = false
       const message = result?.message || (en ? 'Scroll did not complete.' : '未完成真实滚动，请检查目标窗口后重试。')
       if (isTargetAreaErrorMessage(message) || result?.reason === 'no_visible_change') stage = 'target-lost'
       setStatus(t(message), 'error')
       return false
     } catch (e) {
       if (seq !== runSeq) return false
-      if (direction === 'down') realExecuted = false
       const msg = e?.message || String(e)
       if (isPermissionErrorMessage(msg)) {
         showPermissionHelp(msg)
@@ -398,8 +408,7 @@ export function createDesktopTrial({
         )
         return false
       }
-      stage = 'real'
-      return await runRealScroll('down', seq)
+      return await runRealScroll(previewDy, seq)
     } catch (e) {
       if (seq !== runSeq) return false
       const msg = e?.message || String(e)
@@ -450,9 +459,11 @@ export function createDesktopTrial({
     if (!cfg.desktop) {
       return startDryRun(text)
     }
-    if (!cfg.dryRun && planned.length === 2 && planned[0].name === 'scroll' && planned[0].dy && !planned[0].dx) {
-      return runRealScroll(planned[0].dy < 0 ? 'up' : 'down', seq)
-    }
+    const dy = verticalScroll(planned)
+    if (cfg.dryRun) previewDy = dy ?? DEFAULT_SCROLL
+    else if (dy) return runRealScroll(dy, seq)
+    realExecuted = false
+    if (stage === 'real-succeeded') stage = 'real'
     busy = true
     update()
     try {
@@ -484,6 +495,8 @@ export function createDesktopTrial({
   async function stop() {
     runSeq++
     busy = false
+    realExecuted = false
+    if (stage === 'real-succeeded') stage = 'real'
     try {
       await call('stop')
     } catch {}
@@ -532,6 +545,7 @@ export function createDesktopTrial({
     tearingDown = false
     pendingTeardown = null
     realExecuted = false
+    previewDy = DEFAULT_SCROLL
     stage = 'setup'
     hidePermissionHelp()
     hideUnsupported()
@@ -596,12 +610,14 @@ export function createDesktopTrial({
     if (!active || ending || tearingDown || !state) return
     const cfg = getCfg() || defaults
     if (!cfg.desktop) return
-    if (state.phase === 'error' && state.text) {
+    if (state.phase === 'review') {
+      setStatus('')
+    } else if (state.phase === 'error' && state.text) {
       if (isTargetAreaErrorMessage(state.text)) stage = 'target-lost'
       else if (isPermissionErrorMessage(state.text)) showPermissionHelp(state.text)
       setStatus(t(state.text), 'error')
       update()
-    } else if (state.phase === 'done' && state.dryRun === true && state.text) {
+    } else if ((!busy || state.dryRun) && (state.phase === 'done' || state.phase === 'idle') && state.text) {
       setStatus(t(state.text), 'normal')
     }
   }
@@ -620,7 +636,8 @@ export function createDesktopTrial({
       return
     }
     if (nextCfg?.desktop) {
-      stage = nextCfg.dryRun ? 'dry-run' : realExecuted ? 'real-succeeded' : 'real'
+      realExecuted = false
+      stage = nextCfg.dryRun ? 'dry-run' : 'real'
     } else if (stage !== 'permission-denied' && stage !== 'target-lost') {
       stage = 'setup'
       realExecuted = false
@@ -659,7 +676,7 @@ export function createDesktopTrial({
   }
   $('trialStartPreview').onclick = () => startDryRun()
   $('trialExecute').onclick = () => executeForReal()
-  $('trialUndoScroll').onclick = () => runRealScroll('up')
+  $('trialUndoScroll').onclick = () => runRealScroll(null)
   $('trialStop').onclick = () => stop()
   $('trialCommandForm').onsubmit = (e) => {
     e.preventDefault()
