@@ -1,8 +1,9 @@
 import { en, lang, pick, t, connectionMessage, probeMessage } from './language.mjs'
 import { createDesktopTrial } from './desktop-trial.mjs'
+import { createMacStart } from './mac-start.mjs'
 import { defaults } from '../src/session.mjs'
 import { phraseMatch, testPhraseFor } from '../src/voice-test.mjs'
-import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
+import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { migrateAskPolicy } from '../src/safety-floor.mjs'
 import { paint } from './art.mjs'
@@ -35,7 +36,7 @@ const apiProviderButtons = {
 
 export const LAUNCH_MODELS = {
   openai: DEFAULT_OPENAI_MODEL,
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-4-neon',
   anthropic: 'claude-sonnet-4-5',
   openrouter: 'anthropic/claude-sonnet-4.5',
   nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
@@ -313,7 +314,7 @@ export function axDisclosure(caps, { modelName, endpoint, area, dual = false } =
 
 // Keep setup separate from the active desktop. Editing the draft, unlocking
 // a key and installing speech must never open a mic or start screen sharing.
-export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings, refreshSettings }) {
+export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings, refreshSettings, listen }) {
   let caps,
     brain,
     intent = 'apikey',
@@ -339,6 +340,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     selectedDisplayId = null,
     launchRegion = null
 
+  const mac = createMacStart({ call, show, getCaps: () => caps, listen, practice })
   const trial = createDesktopTrial({
     call,
     getCaps: () => caps,
@@ -570,6 +572,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     $('phraseResult').textContent = caps.voice ? phraseHint() : missingPack()
     if (compact && name !== 'compact') call('expand')
     compact = name === 'compact'
+    const macSurface = name === 'intro' || name === 'bar'
+    if (caps.macOnboarding && name === 'welcome') name = 'tools'
     switching = false
     codexLoginConfirmed = false
     document.body.classList.toggle('standby', compact)
@@ -577,21 +581,22 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     $('launchTrial').hidden = name !== 'trial'
     $('launchAudio').hidden = name !== 'voice'
     $('launchDesktop').hidden = !compact && name !== 'desktop'
-    $('launchBack').hidden = name === 'welcome'
+    $('launchBack').hidden = name === 'welcome' || macSurface
     $('launchBack').title = t('返回首页')
-    $('launchPractice').hidden = name === 'voice' || name === 'trial'
+    $('launchPractice').hidden = caps.macOnboarding || name === 'voice' || name === 'trial'
+    if (caps.macOnboarding) mac.render(name)
     clearSecrets()
     $('quickCommand').value = ''
     $('launchError').hidden = true
     $('launchOptions').open = !compact && brain === 'dual'
     resetTest()
-    if (!compact && name && !$('launchLandscape').dataset.drawn) {
+    if (!caps.macOnboarding && !compact && name && !$('launchLandscape').dataset.drawn) {
       paint($('launchLandscape'), 'sea')
       $('launchLandscape').dataset.drawn = 'yes'
     }
     $('launch').scrollTop = document.querySelector('.launchPane').scrollTop = 0
     if (name === 'trial') trial.enter(trialOptions)
-    if (name) {
+    if (name && !macSurface) {
       update()
       permissions()
     }
@@ -601,16 +606,56 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       void trial.end({ exitDesktop: true, notify: true })
       return
     }
-    show(true)
+    if (caps.macOnboarding && (!$('macTools').hidden || !$('launchDesktop').hidden)) mac.start()
+    else show(true)
   }
   $('welcomeTrial').onclick = () => step('trial')
   $('welcomeVoice').onclick = () => step('voice')
-  $('welcomeDesktop').onclick = $('voiceDesktop').onclick = () => step('desktop')
+  $('welcomeDesktop').onclick = $('voiceDesktop').onclick = () => show(true, 'desktop')
 
+  const presets = { openai: OPENAI_MODELS, gemini: [LAUNCH_MODELS.gemini, 'gemini-4-carbon'] }
+  function selectedModel() {
+    return (presets[provider] && $('launchModelId').value.trim()) || LAUNCH_MODELS[provider]
+  }
+  function renderModels(active) {
+    const choices = presets[provider]
+    const input = $('launchModelId')
+    $('launchModels').hidden = !active || !choices
+    if (input.dataset.provider !== provider || !active) {
+      input.value = ''
+      input.dataset.provider = provider
+    }
+    if (!active || !choices) return
+    input.disabled = busy
+    input.placeholder = LAUNCH_MODELS[provider]
+    const group = $('launchPresets')
+    if (group.dataset.provider !== provider) {
+      group.dataset.provider = provider
+      group.replaceChildren(...choices.map((id) => {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.textContent = id
+        button.onclick = () => {
+          input.value = id
+          input.oninput()
+        }
+        return button
+      }))
+    }
+    for (const button of group.children) {
+      button.disabled = busy
+      button.setAttribute('aria-pressed', String(selectedModel() === button.textContent))
+    }
+  }
+  $('launchModelId').oninput = () => {
+    $('launchError').hidden = true
+    resetTest()
+    update()
+  }
   const apiDraft = () => ({
     provider,
     token: $('launchKey').value.trim(),
-    ...(LAUNCH_MODELS[provider] && { model: LAUNCH_MODELS[provider] }),
+    ...(selectedModel() && { model: selectedModel() }),
   })
 
   const customDraft = () => ({
@@ -1294,9 +1339,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const keyMode = editing && intent === 'apikey'
     const localMode = editing && intent === 'local'
     const customMode = editing && intent === 'custom'
+    renderModels(keyMode)
 
     $('modelIntro').hidden = !editing
-    $('launchStart').hidden = !ready && !keyMode && !customMode || switching
+    const choosingModel = Boolean(caps.macOnboarding && editing)
+    $('launchStart').hidden = (!ready && !keyMode && !customMode) || switching || choosingModel
+    $('launchDesktop').classList.toggle('connecting', choosingModel)
     $('launchOptions').hidden = (!ready && !keyMode && !customMode) || switching
     $('quickCommand').hidden = !compact || !ready
 
@@ -1321,9 +1369,9 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       nvidia: '创建 NVIDIA NIM API 密钥',
     }
     const keyHints = {
-      openai: 'OpenAI · ' + DEFAULT_OPENAI_MODEL + ' · api.openai.com',
+      openai: 'OpenAI · ' + selectedModel() + ' · api.openai.com',
       deepseek: t('默认使用 DeepSeek V4.1 Flash。粘贴 DeepSeek 开放平台创建的 API 密钥。'),
-      gemini: 'Gemini · ' + LAUNCH_MODELS.gemini + ' · generativelanguage.googleapis.com',
+      gemini: 'Gemini · ' + selectedModel() + ' · generativelanguage.googleapis.com',
       anthropic: 'Anthropic · ' + LAUNCH_MODELS.anthropic + ' · api.anthropic.com',
       openrouter: 'OpenRouter · ' + LAUNCH_MODELS.openrouter + ' · openrouter.ai',
       nvidia: 'NVIDIA NIM · ' + LAUNCH_MODELS.nvidia + ' · integrate.api.nvidia.com',
@@ -1348,9 +1396,9 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
 
     $('rememberRow').hidden = !canPersist
     $('launchCustomRememberRow').hidden = !canPersist
-    $('launchSaveApiKey').hidden = !switching || !keyMode
+    $('launchSaveApiKey').hidden = (!switching && !caps.macOnboarding) || !keyMode
     $('launchCustomApply').hidden = !customMode
-    $('launchFallbackRow').hidden = !editing
+    $('launchFallbackRow').hidden = !editing || !intent
     $('launchCancelSwitch').hidden = !switching
 
     if (caps.platform === 'darwin') {
@@ -1547,7 +1595,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
         : '请重新选择要共享的屏幕。'
     }
     $('launchStart').disabled =
-      busy ||
+      busy || choosingModel ||
       missingDisplay ||
       (!ready && !((keyMode && hasKey && !needsKeyConfirm) || (customMode && customReadyToSend)))
     $('launchTest').disabled = busy || !hasKey || needsKeyConfirm
@@ -1649,7 +1697,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     document.body.classList.toggle('starting', visible)
     $('launchSettings').hidden = $('launch').hidden = !visible
     $('home').hidden = visible
-    intent = 'apikey'
+    intent = caps.macOnboarding && page === 'desktop' ? null : 'apikey'
+    $('launchModelId').value = ''
     provider = 'openai'
     switching = false
     codexLoginConfirmed = false
@@ -1851,9 +1900,9 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       result.dataset.error = ok ? 'no' : 'yes'
       result.textContent =
         code === 'vision'
-          ? t(switching ? '图片测试通过。点“应用连接”继续。' : '图片测试通过。可以开启桌面控制。')
+          ? t(switching || caps.macOnboarding ? '图片测试通过。点“应用连接”继续。' : '图片测试通过。可以开启桌面控制。')
           : ok
-            ? t(switching ? '主模型已回复。点“应用连接”继续。' : '主模型已回复。可以开启桌面控制。')
+            ? t(switching || caps.macOnboarding ? '主模型已回复。点“应用连接”继续。' : '主模型已回复。可以开启桌面控制。')
             : probeMessage(code, provider)
     } catch (e) {
       result.dataset.error = 'yes'
@@ -1938,6 +1987,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   }
   $('launchReselectIntent').onclick = () => {
     cancelPendingCodexOps()
+    if (caps.macOnboarding) intent = null
     clearSecrets()
     resetTest()
     update()
@@ -1946,6 +1996,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   $('launchFallbackTrial').onclick = openTrial
   $('launchDemo').onclick = $('voiceTry').onclick = $('launchPractice').onclick = (event) => {
     show(false)
+    if (caps.macOnboarding) void call('macSurface', 'studio')
     practice(event.currentTarget === $('launchDemo'))
   }
 
@@ -2028,6 +2079,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
 
   return {
     show,
+    startMac: mac.start,
     permissions,
     openKeylessTrial: openTrial,
     isTrialActive: () => trial.isActive(),

@@ -53,6 +53,8 @@ export function shortcut(text) {
     )
   )
     return { name: 'clear' }
+  const pageFlip = /^(?:请)?(?:把)?(?:页面|网页)?[向往]([上下])(?:翻|拉)(一点点?|一下)?$/.exec(s)
+  if (pageFlip) return { name: 'scroll', dy: (pageFlip[1] === '上' ? -1 : 1) * (pageFlip[2] ? 200 : 380) }
   const dir =
     /^(?:scroll (?:the page )?(up|down|left|right)|(?:desplaza|desplaz[aá]|scrollea|scrolle[aá])(?:r)?(?: (?:hacia |a la )?)?(arriba|abajo|izquierda|derecha)|(?:baja|baj[aá]|sube|sub[ií])(?: la p[aá]gina)?|(?:把页面)?[向往]([上下左右])滚动?)(?:\s*(?:(-?\d+)(?:\s*(?:px|pixels?|p[ií]xeles|像素))?|(一点点?|一小段|a (?:little|bit)|un poco)))?$/i.exec(
       s,

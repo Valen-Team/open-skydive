@@ -1843,6 +1843,9 @@ body:not(.desktop) #status {
   white-space: normal;
 }
 .intentCard strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 13px;
   font-weight: 620;
   line-height: 1.25;
@@ -2547,6 +2550,170 @@ body:not(.desktop) #status {
     animation: none;
   }
 }
+/* macOS setup shares the app window, but never the practice canvas or the live overlay. */
+[data-mac]:not([data-mac=""]) #launch {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: auto;
+}
+:is([data-mac="intro"], [data-mac="bar"]) .launchPane,
+[data-mac] #launchArt,
+[data-mac="bar"] header,
+[data-mac="intro"] :is(#launchSettings, #maximize, .brand),
+[data-mac="desktop"] :is(#launchSummary, #launchPractice) {
+  display: none;
+}
+[data-mac="intro"] header {
+  position: absolute;
+  z-index: 1;
+  width: 100%;
+  height: 42px;
+  padding: 0 16px;
+  background: transparent;
+}
+[data-mac="intro"] #language {
+  color: #354052;
+  background: #ffffffdb;
+  border-radius: 14px;
+  padding: 3px 9px;
+}
+#macIntro {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  text-align: center;
+  color: #182337;
+  background: #f6f7f9;
+}
+#macScene {
+  height: 282px;
+  position: relative;
+  overflow: hidden;
+}
+#macScene canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 88% center;
+}
+#macScene span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inset: auto auto 22px 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  background: #112439b8;
+  border: 1px solid #ffffff75;
+  border-radius: 25px;
+  color: white;
+  padding: 10px 17px;
+  backdrop-filter: blur(14px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #macScene canvas { animation: macPan 8s ease-in-out infinite alternate; }
+  @keyframes macPan { to { transform: scale(1.09) translateY(-3%); } }
+}
+#macBody {
+  margin: auto 0;
+  padding: 25px 36px 12px;
+}
+#macBody h1 { font-size: 25px; letter-spacing: -.65px; outline: none; }
+#macBody p { color: #576379; line-height: 1.55; margin: 10px auto 0; max-width: 370px; }
+#macGlyph i {
+  background: #e2ebff;
+  border-radius: 18px;
+  padding: 12px;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 15px;
+  color: var(--blue);
+}
+#macGlyph i, #macIntro[data-page="ready"] #macScene span { display: none; }
+#macIntro[data-page="access"] [data-icon="tune"],
+#macIntro[data-page="voice"] [data-icon="mic"] { display: inline-flex; }
+#macAccess, #macKeys, #macMicPermission { margin-top: 24px; }
+#macAccess > div {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 10px 0;
+  padding: 14px 16px;
+  border-radius: 16px;
+  text-align: left;
+  background: var(--surface);
+  box-shadow: 0 1px 3px #18233713;
+}
+#macAccess i { width: 25px; height: 25px; color: var(--blue); }
+#macAccess span { flex: 1; }
+#macAccess small { display: block; color: #596884; margin-top: 3px; }
+#macAccess div button, #macMicPermission, #macNext {
+  border-radius: 30px;
+  padding: 9px 18px;
+  color: white;
+  background: var(--blue);
+}
+#macAccess div button:disabled { color: #067556; background: #e4f6ed; opacity: 1; }
+#macAccess > button { color: var(--blue); margin: 8px; font-size: 13px; }
+#macBody #macNotice { font-size: 12px; margin-top: 5px; }
+#macKeys kbd {
+  display: inline-block;
+  padding: 14px 27px;
+  background: white;
+  border: 1px solid #d7dde7;
+  border-radius: 14px;
+  box-shadow: 0 4px #d7dde7;
+  font: 600 22px system-ui;
+  margin-bottom: 15px;
+}
+.macFoot { padding: 12px 20px 20px; gap: 15px; }
+#macNext { margin-left: auto; min-height: 38px; padding-inline: 22px; }
+#macBack { background: #e6eaf0; border-radius: 50%; width: 38px; height: 38px; }
+#macMore, #macMenu { color: #58657b; }
+#macTools { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#macTools button {
+  background: #f3f6fa;
+  border-radius: 16px;
+  flex-direction: column;
+  height: 104px;
+  font-weight: 550;
+}
+#macTools i { color: var(--blue); width: 26px; height: 26px; }
+#macTools button:hover { background: #e9f0ff; }
+#macBar { padding: 15px 18px; -webkit-app-region: drag; }
+#macCommand { display: flex; align-items: center; gap: 12px; }
+#macCommand > i { color: var(--blue); width: 26px; height: 26px; }
+#macCommand input { flex: 1; font-size: 16px; }
+#macCommand input:focus-visible { outline: none; caret-color: var(--blue); }
+#macCommand button { width: 30px; height: 34px; }
+#macCommand .solid { width: 34px; border-radius: 50%; padding: 0; }
+#macBar .between { margin: 12px 0 0 2px; font-size: 13px; gap: 16px; }
+#macScope { margin-right: auto; color: var(--muted); }
+#macModels { color: var(--blue); font-weight: 600; }
+#macBarError { margin-top: 8px; color: #b02a24; }
+[data-mac]:not(.trial-floating) .launchPane { flex: 1; padding-block: 8px 22px; }
+[data-mac] .launchContent { width: 100%; }
+[data-mac="desktop"] .launchContent h1 { font-size: 23px; margin-bottom: 14px; }
+#launchDesktop.connecting #launchPermissions,
+#launchDesktop.connecting #launchPermissions ~ * { display: none; }
+[data-mac="desktop"] :is(#launchSaveApiKey, #launchCustomApply, #launchCodexApply) {
+  width: 100%;
+  background: var(--blue);
+  color: white;
+  padding: 12px;
+  margin-block: 12px;
+}
+[data-mac="desktop"] #launchDesktop:not(.connecting):has(#launchReady:not([hidden])) .launchIntents {
+  display: none;
+}
+[data-mac="desktop"] .launchContent { margin: 10px auto auto; }
+[data-mac="desktop"] #launchDesktop.connecting:not(:has(#launchFallbackRow:not([hidden]))) .intentCard { min-height: 94px; }
+#launchPresets { display: flex; flex-wrap: wrap; gap: 5px; margin: 12px 0 7px; }
+#launchPresets button { background: #eef1f6; border-radius: 15px; padding: 6px 10px; font-size: 12px; }
+#launchPresets button[aria-pressed="true"] { color: #174fc8; background: #e1ebff; }
+#launchModelId { padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; width: 100%; }
 #workflowsPanel {
   position: absolute;
   bottom: calc(100% + 10px);
@@ -2554,7 +2721,7 @@ body:not(.desktop) #status {
   width: min(440px, 100%);
   max-height: min(68vh, 540px);
   overflow-y: auto;
-  background: var(--card);
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 14px 16px;

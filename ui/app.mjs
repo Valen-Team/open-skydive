@@ -877,7 +877,9 @@ function configure(settings) {
   if (cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
   launch?.onTrialConfigured?.(cfg)
   const inTrial = Boolean(launch?.isTrialActive?.())
-  if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
+  if (inTrial && cfg.desktop) requestAnimationFrame(fitLaunchPanel)
+  if (!inTrial && leaving && caps.macOnboarding && desktopFromLaunch) launch.show(true, 'bar')
+  else if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
   if ($('launch').hidden) field.focus({ preventScroll: true })
 }
 
@@ -1840,6 +1842,12 @@ function event(op, data) {
       break
     }
     case 'voiceToggle':
+      // A tray reveal can request listening automatically. It never authorizes desktop control.
+      if (!$('macBar').hidden) {
+        if (!data?.fromTray && !settingsOpen) $('macSpeak').click()
+        return
+      }
+      if (!$('macIntro').hidden || !$('macTools').hidden) return
       if (globalPttState === 'starting' || globalPttState === 'holding') {
         void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'voice-hotkey' }).catch(() => {})
         break
@@ -1916,6 +1924,11 @@ function event(op, data) {
   }
 }
 
+function fitLaunchPanel() {
+  if (document.body.classList.contains('standby') || document.body.classList.contains('trial-floating'))
+    call('layout', document.querySelector('.launchPane').offsetHeight + document.querySelector('header').offsetHeight + 2)
+}
+
 localize()
 icons()
 const studio = installStudio({
@@ -1984,10 +1997,10 @@ if (native) {
       call('layout', h)
     }
   }).observe($('dock'))
+  new ResizeObserver(fitLaunchPanel).observe(document.querySelector('.launchContent'))
   new ResizeObserver(() => {
-    if (document.body.classList.contains('standby') || document.body.classList.contains('trial-floating'))
-      call('layout', document.querySelector('.launchPane').offsetHeight + document.querySelector('header').offsetHeight + 2)
-  }).observe(document.querySelector('.launchContent'))
+    if (!$('macBar').hidden) call('layout', $('macBar').offsetHeight + 2)
+  }).observe($('macBar'))
 } else {
   $('computer').hidden = true
   $('mic').hidden = true
@@ -1996,6 +2009,14 @@ if (native) {
 }
 document.addEventListener('keydown', (e) => {
   if (recordingShortcutSlot) return
+  if (!$('macBar').hidden && !settingsOpen && !e.repeat && !e.isComposing) {
+    if (e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'd') {
+      e.preventDefault()
+      $('macSpeak').click()
+    }
+    if (e.key === 'Escape') $('macHide').click()
+    return
+  }
   if (e.key === 'Escape' && globalPttState !== 'idle') {
     e.preventDefault()
     void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'escape' }).catch(() => {})
@@ -2636,6 +2657,7 @@ function refreshUpdate(next = updateState) {
 if (native) {
   launch = createLaunch({
     call,
+    listen,
     refreshSettings: notice,
     micDevice: () => micDeviceId,
     getCfg: () => cfg,
@@ -2694,14 +2716,15 @@ if (native) {
       } else if (cfg.desktop || cfg.mode !== 'local' || cfg.guide || cfg.dryRun) {
         await call('configure', { ...defaults }).catch(report)
       }
-      launch.show(true, 'welcome')
+      launch.show(true, caps.macOnboarding ? 'intro' : 'welcome')
     }
   }
 }
 export { openKeylessTrial }
 refreshModels()
 if (native) {
-  launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')
+  if (caps.macOnboarding && !caps.settings.desktop) launch.startMac()
+  else launch.show(!caps.settings.desktop, caps.standby ? 'compact' : 'welcome')
   if (caps.settings.mode !== 'local' || caps.settings.desktop) configure(caps.settings)
   $('openaiModel').prepend(
     ...OPENAI_MODELS.map((id) => new Option(id === DEFAULT_OPENAI_MODEL ? id + ' · ' + t('推荐') : id, id)),
@@ -3180,7 +3203,7 @@ if (native) {
     const needsBase = custom || localChat
     const fixedModel = provider === 'deepseek' ? 'deepseek-flash' : null
     const defaultModels = {
-      gemini: 'gemini-2.5-flash',
+      gemini: LAUNCH_MODELS.gemini,
       anthropic: 'claude-sonnet-4-5',
       openrouter: 'anthropic/claude-sonnet-4.5',
       nvidia: LAUNCH_MODELS.nvidia,

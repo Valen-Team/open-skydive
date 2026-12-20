@@ -24,6 +24,42 @@
     </div>
   </header>
   <section id="launch" aria-label="启动引导" hidden>
+    <section id="macIntro" hidden>
+      <div id="macScene" aria-hidden="true">
+        <canvas id="macSky"></canvas>
+        <span><i data-icon="mic"></i><b id="macDemo"></b></span>
+      </div>
+      <div id="macBody">
+        <div id="macGlyph" aria-hidden="true"><i data-icon="tune"></i><i data-icon="mic"></i><i data-icon="logo"></i></div>
+        <h1 id="macTitle" tabindex="-1"></h1>
+        <p id="macSubtitle"></p>
+        <div id="macAccess" hidden>
+          <div><i data-icon="pointer"></i><span><b>辅助功能</b><small id="macControlHint"></small></span><button id="macAccessibility"></button></div>
+          <div><i data-icon="display"></i><span><b>屏幕录制</b><small id="macScreenHint"></small></span><button id="macScreen"></button></div>
+          <button id="macCheck">重新检查</button>
+          <button id="macReveal">在访达中显示当前应用</button>
+        </div>
+        <button id="macMicPermission" hidden></button>
+        <div id="macKeys" hidden><kbd id="macHotkey"></kbd><p id="macKeyHint"></p></div>
+        <p id="macNotice" role="status" hidden></p>
+      </div>
+      <div class="between macFoot">
+        <button id="macBack" title="返回"><i data-icon="back"></i></button>
+        <button id="macMore"></button>
+        <button id="macNext" class="solid"></button>
+      </div>
+    </section>
+    <section id="macBar" hidden>
+      <form id="macCommand">
+        <i data-icon="logo"></i>
+        <input id="macText" maxlength="2500" autocomplete="off" spellcheck="false" aria-label="发送指令">
+        <button type="button" id="macSpeak" title="开始说话"><i data-icon="mic"></i></button>
+        <button type="submit" id="macRun" class="solid" title="执行指令"><i data-icon="up"></i></button>
+        <button type="button" id="macHide"><i data-icon="close"></i></button>
+      </form>
+      <div class="between"><span id="macScope"></span><button id="macModels"></button><button id="macMenu"><i data-icon="tune"></i>更多设置</button></div>
+      <p id="macBarError" role="alert" hidden></p>
+    </section>
     <div id="launchArt" aria-hidden="true">
       <canvas id="launchLandscape"></canvas>
       <div class="launchCaption">
@@ -35,6 +71,12 @@
     <div class="launchPane">
     <div class="launchContent">
       <button id="launchBack" hidden><i data-icon="back"></i>返回首页</button>
+      <section id="macTools" hidden>
+        <button id="macPractice"><i data-icon="ridge"></i>进入练习画布</button>
+        <button id="macExample"><i data-icon="play"></i>运行示例</button>
+        <button id="macVoice"><i data-icon="mic"></i>设置语音</button>
+        <button id="macTrial"><i data-icon="display"></i>试试桌面标注</button>
+      </section>
       <section id="welcome">
         <h1 id="launchTitle">欢迎使用<br>Open Skydive</h1>
         <p class="lead">说一句话，或输入一条指令，让电脑跟上你的想法。</p>
@@ -165,20 +207,20 @@
         <h1>连接真实桌面</h1>
         <p id="modelIntro" class="lead">按你的使用方式选一条连接路径。语音包可稍后安装。</p>
         <div class="launchIntents" role="group" aria-label="模型连接方式">
-          <button id="launchCodex" type="button" class="outline intentCard" aria-controls="launchCodexPanel" aria-pressed="false">
-            <strong>使用 ChatGPT 账号</strong>
-            <small>复用订阅登录，免 API 密钥</small>
-          </button>
           <button id="launchApiKey" type="button" class="outline intentCard" aria-controls="launchCredentials" aria-pressed="true">
-            <strong>使用 API Key</strong>
+            <strong><i data-icon="tune"></i>使用 API Key</strong>
             <small>OpenAI、DeepSeek、Gemini、NVIDIA 等</small>
           </button>
+          <button id="launchCodex" type="button" class="outline intentCard" aria-controls="launchCodexPanel" aria-pressed="false">
+            <strong><i data-icon="single"></i>使用 ChatGPT 账号</strong>
+            <small>复用订阅登录，免 API 密钥</small>
+          </button>
           <button id="launchLocal" type="button" class="outline intentCard" aria-controls="launchLocalPanel" aria-pressed="false">
-            <strong>连接已有本机服务</strong>
+            <strong><i data-icon="display"></i>连接已有本机服务</strong>
             <small>Ollama / LM Studio 只读发现</small>
           </button>
           <button id="launchCustom" type="button" class="outline intentCard" aria-controls="launchCustomPanel" aria-pressed="false">
-            <strong>自定义端点</strong>
+            <strong><i data-icon="dual"></i>自定义端点</strong>
             <small>OpenAI 兼容服务地址</small>
           </button>
         </div>
@@ -230,6 +272,10 @@
             <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
             <button id="launchAnthropic" type="button" class="outline" aria-controls="launchCredentials">Anthropic</button>
             <button id="launchOpenRouter" type="button" class="outline" aria-controls="launchCredentials">OpenRouter</button>
+          </div>
+          <div id="launchModels" hidden>
+            <div id="launchPresets"></div>
+            <input id="launchModelId" type="text" maxlength="128" aria-label="模型 ID" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
           </div>
           <label id="launchKeyLabel" for="launchKey">OpenAI API 密钥</label>
           <input id="launchKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="粘贴 API 密钥" aria-describedby="launchKeyHint">

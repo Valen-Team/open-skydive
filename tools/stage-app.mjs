@@ -122,6 +122,7 @@ const sources = {
     'app.mjs',
     'desktop-trial.mjs',
     'launch.mjs',
+    'mac-start.mjs',
     'art.mjs',
     'audio-worklet.js',
     'icons.mjs',
