@@ -71,15 +71,28 @@ Keep the extracted files together. If your distribution blocks the user-namespac
 - **Optional local OCR** requires Tesseract on the application's PATH and the corresponding language data. For English and Simplified Chinese, install both language packs and set `SKYDIVE_OCR_LANG=eng+chi_sim` before launch.
 - **Remote models** are optional. Choose **Connect your desktop**, then **OpenAI** (default), **DeepSeek** or **Custom endpoint**. Test the connection before sharing your screen. A custom endpoint can use Responses or Chat Completions. For other providers, use **More settings → Model connection**. From the practice canvas, choose **Settings → Model connection**. When available, system encryption can remember the key. For launch-time variables see [the configuration example](../.env.example). Remove any saved connection in the app before uninstalling if you want to clear it. The Windows uninstaller leaves user data and downloaded speech files in place.
 
-## Optional speech pack
+<a id="optional-speech-pack"></a>
 
-Leave desktop control, then choose **Settings → Download speech pack**. The installer downloads the English and Mandarin model (about 134 MB) directly from GitHub by default. It checks the pinned SHA-256 before extracting the archive. Linux requires `tar` and `bzip2`. On Windows the installer prefers the system `tar.exe`.
+## Speech packs & offline boundaries
+
+### v0.6.2 (on-demand download) vs v0.6.3 (bundled default pack)
+
+- **Default Mandarin & English streaming pack (`134 MB`, Apache-2.0):** `sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05` (pinned SHA-256 `8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399`).
+  - In **v0.6.2**, this pack is downloaded on demand after installation: leave desktop control and choose **Settings → Download speech pack**.
+  - Starting in **v0.6.3**, default desktop installers bundle only the inference-required model artifacts (`tokens.txt`, `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx`, `bpe.model`) plus the Apache-2.0 attribution notice and license text (upstream sample audio and test scripts are omitted). This increases installer download size by roughly `134 MB` so offline Mandarin & English speech works immediately without internet access. You can also choose **Import archive** in Settings to verify and install a local `.tar.bz2` archive offline.
+- **Optional multilingual pack (v0.7.0, `198 MB`, MIT, `#145`):** `sherpa-onnx-whisper-base` (`198 MB`, MIT, pinned SHA-256 `911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de`) paired with `silero_vad.onnx` (`644 KB`, MIT, pinned SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`). Not bundled in default installers to keep package size bounded; download on demand or import offline (offline import expects `silero_vad.onnx` in the same folder as the `.tar.bz2` archive). Set `SKYDIVE_MULTILINGUAL_VOICE_URL` to override the archive URL; SHA-256 verification still applies.
+  - CLI options on [`tools/voice-install.mjs`](../tools/voice-install.mjs): `--pack <zh-en|multilingual>`, `--archive <path>`, `--target <dir>`, `--download-only <file>`, `--vad <silero_vad.onnx>`, and `--offline-only` (note `--download-only` cannot be combined with `--archive` or `--target`).
+- **Optional official Codex CLI component (v0.6.3, not bundled):** Choosing **Use ChatGPT account → Prepare official sign-in component** downloads the platform-specific official `openai/codex` release (`rust-v0.179.0`, ~`114–196 MiB` depending on platform) into app-private user data and verifies its pinned SHA-256 without modifying system `PATH` or `~/.codex`. **Import offline archive** and `SKYDIVE_CODEX_DOWNLOAD_URL` are supported; automatic background downloads are never performed.
+
+### Download mirrors and offline launchers
+
+Downloads use GitHub directly by default and verify the pinned SHA-256 before extracting. Linux requires `tar` and `bzip2`. On Windows the installer prefers the system `tar.exe`.
 
 If GitHub is slow, set one of these environment variables before launching the app. Source builds also read them from the project’s `.env` file.
 
 - `SKYDIVE_GITHUB_MIRRORS=auto` probes GitHub and the [built-in third-party mirrors](../tools/voice-download.mjs) in parallel when you start the download. The mirrors receive your IP address and the public model URL. GitHub is preferred at 1 MiB/s or faster. Otherwise the installer tries the fastest responding mirror first. A failed download or checksum mismatch moves to the next available source.
 - `SKYDIVE_GITHUB_MIRRORS` also accepts a comma-separated list of trusted HTTPS prefixes instead of the built-in list.
-- `SKYDIVE_VOICE_URL` sets a single HTTPS archive URL and takes precedence over mirror selection.
+- `SKYDIVE_VOICE_URL` sets a single HTTPS archive URL for the `134 MB` Mandarin & English pack and takes precedence over mirror selection. `SKYDIVE_MULTILINGUAL_VOICE_URL` does the same for the optional `198 MB` multilingual pack (v0.7.0).
 
 You can also use a launcher under the same account that runs Open Skydive. Restart the app after installing from a launcher.
 
@@ -98,7 +111,7 @@ Use a clean checkout, Node.js 22.12 or newer, npm with optional dependencies ena
 
 The public package excludes `tools/internal-decisions.mjs`, test profiles and project `.env` files. To use Jev with the current source build of the app, start it with `SKYDIVE_DUAL_DECIDER=jev` and a personal `TYPESAFE_API_KEY` or `JEV_API_KEY`. Use `SKYDIVE_GOAL_DECIDER=jev` separately for OCR verification. Both use [TypeSafe System One](https://docs.typesafe.ai/introduction/quickstart) directly. The installed app never uses the planner's proxy token for Jev. Do not embed a key in a package.
 
-The [installer script](../tools/build-installers.mjs) checks host tools, application files, native dependency versions and the ZIP digest pinned by the installed Electron package. Append `--check` after the ZIP to run these checks alone. Completed packages and matching SHA-256 files appear under `out/`.
+The [installer script](../tools/build-installers.mjs) checks host tools, application files, native dependency versions and the ZIP digest pinned by the installed Electron package. Append `--check` after the ZIP to run these checks alone. Starting in **v0.6.3**, pass `--with-voice <archive-or-dir>` to [`tools/build-installers.mjs`](../tools/build-installers.mjs) or [`tools/package-desktop.mjs`](../tools/package-desktop.mjs) to bundle the verified `134 MB` Mandarin & English speech pack into the staged installer or portable/AppImage package. Completed packages and matching SHA-256 files appear under `out/`.
 
 ### Apple silicon Mac
 

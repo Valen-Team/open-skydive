@@ -1,5 +1,57 @@
 # Open Skydive performance
 
+## 30-task public benchmark & same-machine macOS measurements
+
+Run the reproducible 30-task suite from a source checkout (see [tools/benchmark-suite.mjs](../tools/benchmark-suite.mjs) and [tests/benchmark-suite.test.mjs](../tests/benchmark-suite.test.mjs)):
+
+```sh
+# Run all 6 categories (30 tasks) and print a provenance-separated Markdown report
+node tools/benchmark-suite.mjs
+
+# Compare against a same-hardware baseline JSON (cross-hardware speedup ratios are disabled)
+node tools/benchmark-suite.mjs --baseline path/to/baseline.json --out-json out/bench.json --out-md out/bench.md
+```
+
+> **Strict provenance separation:** Results are always partitioned into `real_device`, `controlled_fixture`, `simulated_protocol`, and `external_service`. Controlled local fixtures and simulated protocol harnesses are **never** presented as real third-party desktop application success rates, and latency deltas are disabled whenever baseline hardware metadata is missing or differs.
+
+### Same-machine macOS baseline run (`v0.6.2` · `101868509345`)
+
+Measured on **macOS 26.7.3 (Build 25G342)**, **Apple M2 (`arm64`)**, **16.0 GiB RAM**, **Node v24.2.0**, **Electron 45.7.0** with the `134 MB` local Sherpa-ONNX Zipformer pack installed:
+
+| Category (30 tasks total) | Total | Passed | Failed | Unsupported (v0.7.0) | Untested | Provenance sources |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1. Local short voice commands | 5 | 5 | 0 | 0 | 0 | `controlled_fixture` (4), `simulated_protocol` (1) |
+| 2. Control numbering & same-name disambiguation | 5 | 0 | 0 | 5 | 0 | `simulated_protocol` (5) |
+| 3. Single-step visual or control grounding | 5 | 3 | 0 | 2 | 0 | `controlled_fixture` (1), `simulated_protocol` (4) |
+| 4. Voice pauses, self-repair & cancellation | 5 | 5 | 0 | 0 | 0 | `controlled_fixture` (3), `simulated_protocol` (2) |
+| 5. Multi-step (5+ steps) & parameterized workflow replay | 6 | 3 | 0 | 3 | 0 | `simulated_protocol` (6) |
+| 6. Guided walkthroughs & background search | 4 | 0 | 0 | 4 | 0 | `controlled_fixture` (2), `simulated_protocol` (2) |
+| **Combined (see provenance column)** | **30** | **16** | **0** | **14** | **0** | `controlled_fixture`: 8/10 passed (2 unsupported); `simulated_protocol`: 8/20 passed (12 unsupported); `real_device` tasks: 0; `external_service`: 0 |
+
+| Latency / safety metric | Provenance | n | P50 | P95 | Same-machine v0.6.2 frozen baseline & notes |
+| --- | --- | ---: | ---: | ---: | --- |
+| First trial local command planning | `controlled_fixture` | 1 | 0.12 ms | 0.12 ms | Excludes OS permission dialogs and user reading time; missing in earlier frozen baseline |
+| Local speech cold start (ONNX load) | `real_device` | 1 | 1,452.21 ms | 1,452.21 ms | Full cold `new Speech()` ONNX load of `134 MB` Zipformer on Apple M2 (earlier `0.47 ms` baseline measured warm stream init only; not cross-comparable) |
+| Local speech warm start (stream reset) | `real_device` | 9 | 0.42 ms | 0.47 ms | Warm stream reset on preloaded Zipformer (`0.03 ms` P50 / `0.04 ms` P95 in earlier single-stream check) |
+| Speech end to first correct local proposal | `controlled_fixture` | 3 | 101.13 ms | 103.88 ms | Synthetic macOS `say` TTS (`向下滚动`, `scroll down`, `向上滚动`) fed to real local Zipformer + `quickPlan` (frozen baseline: `131.21 ms` P50 / `186.9 ms` P95 across 2 matched phrases) |
+| Virtual pointer borrow & return | `simulated_protocol` | 15 | 18.13 ms | 18.79 ms | Simulated pointer driver loop (frozen baseline: `16.84 ms` P50 / `26.27 ms` P95); not a physical OS cursor latency measurement |
+| Interrupt (`Esc` / `stop`) to halted state | `simulated_protocol` | 15 | 0.09 ms | 0.42 ms | Simulated `Session.stop()` from review phase (frozen baseline: `0 ms` rounded) |
+| Mean explicit confirmations | `simulated_protocol` | 2 | 0.50 (mean) | — | Across simulated 5-step Smart sequence and Turbo safety-floor rejection |
+| Duplicate inputs (target `0`) | `simulated_protocol` | — | **0** | — | PASS |
+| Post-cancel actions (target `0`) | `simulated_protocol` | — | **0** | — | PASS |
+
+### Issue `#144`–`#148` verification & pending evidence matrix
+
+| Issue | Capability (v0.7.0) | Verified evidence (automated / fixture / same-host) | Pending real-device verification |
+| --- | --- | --- | --- |
+| **`#144`** | Windows UI Automation (UIA) read-only control collector & Single vision integration | Automated unit & protocol tests for COM/UIA property filtering, password redaction, protected rects, 150 ms budget, cloaked/occluded window checks, and strict separation from `ValuePattern`/`TextPattern` (`simulated_protocol`). | **Pending real-device verification:** Physical Windows 10/11 x64 desktop across native Win32, UWP, Chromium/Electron apps, high-DPI multi-monitor setups, and UAC/elevated-window boundaries. |
+| **`#145`** | Optional local multilingual speech pack (`198 MB` MIT Whisper Base + `644 KB` Silero VAD for `bn`, `hi`, `auto`) | Automated pack catalog, SHA-256 verification, atomic install/rollback, offline `.tar.bz2` + `silero_vad.onnx` import, and language-to-engine routing tests (`simulated_protocol` / `controlled_fixture`). Unlike the default streaming `zh-en` Zipformer pack, Whisper Base uses **VAD-segmented offline decoding** (`streaming: false`, no speculative streaming lookahead). As a compact `74M` model, Bengali (`bn`), Hindi (`hi`) and code-switched speech may output phonetic spelling variations or Latin romanization, while deterministic offline `bn`/`hi` shortcuts match Bengali/Devanagari Unicode script phrases. | **Pending real-device verification:** Live microphone WER and P50/P95 latency for Bengali (`বাংলা`), Hindi (`हिन्दी`) and code-switched utterances across real macOS, Windows and Linux hardware. |
+| **`#146`** | Linux AT-SPI runtime wiring to Single vision | Automated unit & protocol tests for AT-SPI collector lifecycle, budget enforcement, password/sensitive field redaction, and local-read vs model-share isolation (`simulated_protocol`). | **Pending real-device verification:** Physical Linux x64 X11 and GNOME/KDE Wayland desktops across GTK, Qt, Firefox and Chromium apps with `AT-SPI` bus enabled. |
+| **`#147`** | Experimental isolated background browser search | Automated unit, protocol and local loopback fixture checks for per-request domain/query approval, signed-out isolation, zero focus/clipboard impact, CAPTCHA/login/POST/download/redirect blocking, and no foreground fallback (`controlled_fixture` / `simulated_protocol`). | **Pending real-device verification:** Packaged macOS/Windows/Linux desktop sessions running against live public HTTPS websites under real network latency and anti-bot challenges. |
+| **`#148`** | Multi-step guided walkthroughs verifying visible progress in `Guide only` | Automated state-machine, zero-input guard, pause/**Resume guide**, scope-change stop, and controlled HTML fixture walkthrough checks (`controlled_fixture`). | **Pending real-device verification:** Real third-party desktop applications with live vision model providers (OpenAI, DeepSeek, Gemini, Anthropic, Codex) and spontaneous human pacing. |
+
+Additional items currently **Pending real-device verification**: live paid cloud endpoints for **OpenAI Realtime** (`wss://api.openai.com/v1/realtime`), **Gemini Live**, and cross-app end-to-end confirmation counts under **Smart** / **Turbo** on physical macOS, Windows, and Linux desktops.
+
 ## Desktop workflows in v0.6.2
 
 The benchmarks below describe the builds and environments used for each run. The current desktop features have separate verification limits.
