@@ -66,58 +66,6 @@ function assertRegularPrivateFile(filePath, { platform, getuid, windowsAcl }) {
   }
 }
 
-// Cross-platform focusToken() -> AX snapshot target resolver aligned with
-// 03-cross-platform-ax (macOS PID, Windows "<hwnd>:<pid>", Linux X11 XID / Wayland).
-export function resolveWorkflowAxTarget(
-  focus,
-  { platform = process.platform, resolvePid = null, excludePid = process.pid, sessionType = null } = {},
-) {
-  if (platform === 'win32') {
-    if (typeof focus === 'string') {
-      const [hwndPart, pidPart] = focus.split(':')
-      const pid = Number(pidPart)
-      if (!hwndPart || !/^\d+$/.test(hwndPart) || !Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
-      return { pid, hwnd: hwndPart }
-    }
-    if (focus && typeof focus === 'object') {
-      const pid = Number(focus.pid)
-      if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
-      return { pid, ...(focus.hwnd != null ? { hwnd: String(focus.hwnd) } : {}) }
-    }
-    if (Number.isInteger(focus) && focus > 0 && focus !== excludePid) return { pid: focus }
-    return null
-  }
-  if (platform === 'linux') {
-    if (focus == null && sessionType === 'wayland') {
-      return { pid: null, allowActiveDiscovery: true, sessionType: 'wayland' }
-    }
-    if (focus && typeof focus === 'object') {
-      const pid = Number(focus.pid)
-      if (focus.allowActiveDiscovery && (!Number.isInteger(pid) || pid <= 0)) {
-        return { pid: null, allowActiveDiscovery: true, ...(sessionType ? { sessionType } : {}) }
-      }
-      if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
-      return {
-        pid,
-        ...(Number.isInteger(focus.xid) && focus.xid > 0 ? { xid: focus.xid } : {}),
-        ...(sessionType ? { sessionType } : {}),
-      }
-    }
-    if (Number.isInteger(focus) && focus > 0) {
-      if (typeof resolvePid === 'function') {
-        const pid = resolvePid(focus)
-        if (!Number.isInteger(pid) || pid <= 0 || pid === excludePid) return null
-        return { pid, xid: focus, ...(sessionType ? { sessionType } : {}) }
-      }
-      if (focus === excludePid) return null
-      return { pid: focus, ...(sessionType ? { sessionType } : {}) }
-    }
-    return null
-  }
-  if (!Number.isInteger(focus) || focus <= 0 || focus === excludePid) return null
-  return { pid: focus }
-}
-
 export function createWorkflowStore({
   directory,
   fileName = 'workflows.json',

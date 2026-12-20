@@ -1,3 +1,4 @@
+import { resolveAxFocusTarget } from '../desktop/ax.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, statSync, readFileSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs'
@@ -19,7 +20,7 @@ import {
   resolveWorkflowParams,
   validateWorkflow,
 } from '../src/workflows.mjs'
-import { createWorkflowRunner, createWorkflowStore, resolveWorkflowAxTarget } from '../desktop/workflows.mjs'
+import { createWorkflowRunner, createWorkflowStore } from '../desktop/workflows.mjs'
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'open-skydive-wf-test-'))
@@ -954,29 +955,29 @@ test('renderWorkflowSteps rejects control chars in single-line fields and runtim
   }
 })
 
-test('resolveWorkflowAxTarget aligns with cross-platform focusToken contracts (macOS, Windows, Linux X11, Linux Wayland)', () => {
+test('resolveAxFocusTarget aligns with cross-platform focusToken contracts (macOS, Windows, Linux X11, Linux Wayland)', () => {
   // macOS integer PID
-  assert.deepEqual(resolveWorkflowAxTarget(42, { platform: 'darwin', excludePid: 1 }), { pid: 42 })
-  assert.equal(resolveWorkflowAxTarget(1, { platform: 'darwin', excludePid: 1 }), null)
-  assert.equal(resolveWorkflowAxTarget('123:42', { platform: 'darwin', excludePid: 1 }), null)
+  assert.deepEqual(resolveAxFocusTarget(42, { platform: 'darwin', excludePid: 1 }), { pid: 42 })
+  assert.equal(resolveAxFocusTarget(1, { platform: 'darwin', excludePid: 1 }), null)
+  assert.equal(resolveAxFocusTarget('123:42', { platform: 'darwin', excludePid: 1 }), null)
 
   // Windows "<hwnd>:<pid>" string token
-  assert.deepEqual(resolveWorkflowAxTarget('98765:420', { platform: 'win32', excludePid: 1 }), { pid: 420, hwnd: '98765' })
-  assert.equal(resolveWorkflowAxTarget('98765:1', { platform: 'win32', excludePid: 1 }), null)
-  assert.equal(resolveWorkflowAxTarget('bad:420', { platform: 'win32', excludePid: 1 }), null)
+  assert.deepEqual(resolveAxFocusTarget('98765:420', { platform: 'win32', excludePid: 1 }), { pid: 420, hwnd: '98765' })
+  assert.equal(resolveAxFocusTarget('98765:1', { platform: 'win32', excludePid: 1 }), null)
+  assert.equal(resolveAxFocusTarget('bad:420', { platform: 'win32', excludePid: 1 }), null)
 
   // Linux X11 XID via resolvePid
   assert.deepEqual(
-    resolveWorkflowAxTarget(0x120001, { platform: 'linux', resolvePid: (xid) => (xid === 0x120001 ? 888 : null), excludePid: 1 }),
+    resolveAxFocusTarget(0x120001, { platform: 'linux', resolvePid: (xid) => (xid === 0x120001 ? 888 : null), excludePid: 1 }),
     { pid: 888, xid: 0x120001 },
   )
   assert.equal(
-    resolveWorkflowAxTarget(0x120001, { platform: 'linux', resolvePid: () => 1, excludePid: 1 }),
+    resolveAxFocusTarget(0x120001, { platform: 'linux', resolvePid: () => 1, excludePid: 1 }),
     null,
   )
 
   // Linux Wayland null focus -> allowActiveDiscovery
-  assert.deepEqual(resolveWorkflowAxTarget(null, { platform: 'linux', sessionType: 'wayland', excludePid: 1 }), {
+  assert.deepEqual(resolveAxFocusTarget(null, { platform: 'linux', sessionType: 'wayland', excludePid: 1 }), {
     pid: null,
     allowActiveDiscovery: true,
     sessionType: 'wayland',

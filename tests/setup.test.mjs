@@ -14,7 +14,7 @@ import {
 } from 'node:fs'
 import { tmpdir, devNull } from 'node:os'
 import { join } from 'node:path'
-import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
+import { defaultVisionSlot, hasExplicitOpenAiKey, loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
 import { isPrivateNetworkUrl } from '../desktop/chat-vision.mjs'
 import { createSetup } from '../desktop/setup.mjs'
 
@@ -101,10 +101,17 @@ test('switching credentials rebuilds provider settings and never returns a key o
   assert.equal(reopened.save({ ...direct, baseUrl: proxy.baseUrl }).source, 'session')
   assert.equal(reopened.config.responses.origin, 'https://api.openai.com')
   assert.equal(reopened.config.token, direct.token)
+  assert.equal(reopened.config.explicitOpenAiKey, direct.token)
   assert.doesNotMatch(JSON.stringify(reopened.config), /old-direct|old-proxy|new-secret/)
   assert.equal(reopened.config.alternate, null)
-  assert.equal(existsSync(file), false)
-  assert.equal(start().config, base)
+  // Session-only save must preserve the persisted connection on disk so restart restores it.
+  assert.equal(existsSync(file), true)
+  assert.equal(reopened.hasSaved(), true)
+  assert.equal(start().config.token, proxy.token)
+  assert.equal(start().config.explicitOpenAiKey, '')
+  assert.equal(reopened.clear().source, 'saved')
+  assert.equal(reopened.config.token, proxy.token)
+  assert.equal(start().config.token, proxy.token)
   reopened.save(proxy)
   assert.equal(reopened.clear().source, 'default')
   assert.equal(reopened.config, base)
@@ -272,7 +279,8 @@ test('malformed records and backend failures leave defaults available without ex
 test('a failed write or removal cannot replace the active config or erase a directory', (t) => {
   const { start, file, directory } = fixture(t)
   const c = start()
-  c.save(direct)
+  c.save({ ...direct, persist: true })
+  rmSync(file)
   mkdirSync(file)
   assert.throws(() => c.save(proxy), /Could not update/)
   assert.throws(() => c.clear(), /Could not update/)
@@ -309,6 +317,10 @@ test('Mac launch, boot and session-only use never probe Keychain, even with a sa
   assert.equal(probes, 1)
   const next = begin()
   assert.equal(next.status().source, 'locked')
+  assert.equal(next.config, base)
+  next.save(direct)
+  assert.equal(next.clear().source, 'locked')
+  assert.equal(next.hasSaved(), true)
   assert.equal(next.config, base)
   assert.equal(probes, 1)
   safeStorage.isEncryptionAvailable = () => {
@@ -441,7 +453,9 @@ test('native Gemini stores, restores, isolates credentials, and clears without l
   again.save({ provider: 'proxy', baseUrl: 'https://other.invalid/v1', model: 'm1', token: 'other-key', persist: false })
   assert.equal(again.config.geminiKey, '')
   assert.doesNotMatch(JSON.stringify(again.config), /AIzaTestSecret12345/)
-  again.clear()
+  assert.equal(again.clear().source, 'saved')
+  assert.equal(again.config.geminiKey, 'AIzaTestSecret12345')
+  assert.equal(again.clear().source, 'default')
   assert.equal(again.config, base)
 })
 
@@ -467,4 +481,54 @@ test('a retired encrypted provider can be replaced or cleared without migrating 
   assert.equal(mac.config, base)
   mac.clear()
   assert.equal(existsSync(file), false)
+})
+
+test('OpenAI Realtime explicitOpenAiKey is strictly isolated to official OpenAI connections', (t) => {
+  const { start } = fixture(t)
+  const setup = start()
+
+  // Base config has BASE_URL + AUTH_TOKEN + OPENAI_API_KEY -> proxy takes precedence, so NO explicit OpenAI key!
+  assert.equal(hasExplicitOpenAiKey(setup.config), false)
+  assert.equal(setup.config.explicitOpenAiKey, '')
+  assert.equal(modelMenu(setup.config).openaiRealtime, undefined)
+
+  // Explicit official OpenAI provider enables explicitOpenAiKey and advertises openaiRealtime without leaking key.
+  setup.save({ provider: 'openai', model: 'gpt-5-mini', token: 'sk-official-openai-secret', persist: true })
+  const restored = start().config
+  assert.equal(hasExplicitOpenAiKey(restored), true)
+  assert.equal(restored.explicitOpenAiKey, 'sk-official-openai-secret')
+  assert.equal(modelMenu(restored).openaiRealtime?.configured, true)
+  assert.equal(modelMenu(restored).openaiRealtime?.endpoint, 'https://api.openai.com')
+  assert.doesNotMatch(JSON.stringify(modelMenu(restored)), /sk-official-openai-secret/)
+
+  // Switching to Codex, Proxy, Gemini, DeepSeek, Anthropic, OpenRouter, or NVIDIA immediately clears explicitOpenAiKey!
+  for (const input of [
+    { provider: 'codex', model: '', persist: false },
+    { ...proxy, persist: false },
+    { provider: 'gemini', token: 'AIza-secret', model: 'gemini-2.5-flash', persist: false },
+    { provider: 'deepseek', token: 'ds-secret', persist: false },
+    { provider: 'anthropic', token: 'sk-ant-secret', model: 'claude-sonnet-4-5', persist: false },
+    { provider: 'openrouter', token: 'sk-or-secret', model: 'openai/gpt-5', persist: false },
+    { provider: 'nvidia', token: 'nvapi-secret', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', persist: false },
+  ]) {
+    setup.save(input)
+    assert.equal(hasExplicitOpenAiKey(setup.config), false, `provider=${input.provider}`)
+    assert.equal(setup.config.explicitOpenAiKey, '', `provider=${input.provider}`)
+    assert.equal(modelMenu(setup.config).openaiRealtime, undefined, `provider=${input.provider}`)
+  }
+
+  // Custom OPENAI_BASE_URL or recognized third-party prefixes in OPENAI_API_KEY must NEVER grant explicitOpenAiKey.
+  for (const env of [
+    { OPENAI_BASE_URL: 'https://custom-openai-proxy.invalid/v1', OPENAI_API_KEY: 'sk-proxy-key' },
+    { OPENAI_BASE_URL: 'https://api.openai.com/custom/v1', OPENAI_API_KEY: 'sk-custom-path' },
+    { OPENAI_API_KEY: 'nvapi-test-key-1234' },
+    { OPENAI_API_KEY: 'AIzaSyTestKey123456' },
+    { OPENAI_API_KEY: 'sk-ant-api03-testkey' },
+    { OPENAI_API_KEY: 'sk-or-v1-testkey123' },
+  ]) {
+    const cfg = loadConfig(devNull, env)
+    assert.equal(hasExplicitOpenAiKey(cfg), false)
+    assert.equal(cfg.explicitOpenAiKey, '')
+    assert.equal(modelMenu(cfg).openaiRealtime, undefined)
+  }
 })

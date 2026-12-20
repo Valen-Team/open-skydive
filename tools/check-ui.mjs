@@ -133,19 +133,47 @@ try {
     await $('#prompt').press('Enter')
     await wait('error')
     assert.equal(await $('.poster').getAttribute('data-theme'), 'forest')
-    await $('#language').click()
-    const otherLang = lang.startsWith('zh') ? 'en' : 'zh-CN'
-    await page.waitForFunction(
-      (l) => document.documentElement.lang === l && document.body.dataset.ready === 'yes',
-      otherLang,
-      { timeout: 5000 },
-    )
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    const cycle = lang.startsWith('zh')
+      ? ['en', 'es-419', 'zh-CN']
+      : lang.startsWith('es')
+        ? ['zh-CN', 'en', 'es-419']
+        : ['es-419', 'zh-CN', 'en']
+    for (const nextLang of cycle) {
+      await $('#language').click()
+      await page.waitForFunction(
+        (l) => document.documentElement.lang === l && document.body.dataset.ready === 'yes',
+        nextLang,
+        { timeout: 5000 },
+      )
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    }
     console.log(lang, width, url === standalone ? 'standalone' : 'dev server', 'OK')
+    await page.close()
+  }
+  async function checkSpanishDemo() {
+    if (!existsSync('out/open-skydive.html')) throw Error('Run npm run build:demo first')
+    const page = await browser.newPage({ viewport: { width: 1120, height: 820 }, locale: 'es-419' })
+    page.on('console', (m) => {
+      if (m.type() === 'error') failures.push(m.text().slice(0, 150))
+    })
+    page.on('pageerror', (e) => failures.push(e.message))
+    const $ = (selector) => page.locator(selector)
+    await page.goto(standalone + '?lang=es-419')
+    await page.waitForSelector('html[lang="es-419"] body[data-ready=yes]', { timeout: 5000 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    await $('#runDemo').click()
+    await page.waitForFunction(() => document.querySelector('#feedback').dataset.phase === 'done', null, {
+      timeout: 4000,
+    })
+    assert.equal(await $('.poster').getAttribute('data-theme'), 'dusk')
+    assert.equal(await $('#title').inputValue(), 'Golden Hour')
+    assert.equal(await $('#ink ellipse').count(), 1)
+    console.log('es-419 1120 standalone demo OK')
     await page.close()
   }
   await Promise.all([
     ...layouts.map(checkLayout),
+    checkSpanishDemo(),
     checkIncrementalUI(browser, origin, 'en'),
     checkIncrementalUI(browser, origin, 'zh'),
   ])

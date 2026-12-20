@@ -119,10 +119,15 @@ test('desktop capture refuses a lock during overlay hiding or capture before ret
 
 test('screen lock or cancellation during AX speech preview discards the pending observation', async (t) => {
   let locked = false
-  const { control } = harness(t, { driver: { screenLocked: () => locked } })
+  const targetPid = process.pid + 1
+  const { control } = harness(t, {
+    os: 'linux',
+    driver: { screenLocked: () => locked, focusPid: (xid) => (xid === 10 ? targetPid : null) },
+  })
   const ac = new AbortController()
-  const collector = { snapshot: async () => ({ observation: { pid: 10 } }) }
-  assert.deepEqual(await captureAxPreview(control, collector, 10, ac.signal), { pid: 10 })
+  const collector = { snapshot: async ({ pid, xid }) => ({ observation: { pid, xid } }) }
+  assert.equal(await captureAxPreview(control, collector, 11, ac.signal), null)
+  assert.deepEqual(await captureAxPreview(control, collector, 10, ac.signal), { pid: targetPid, xid: 10 })
   const pending = captureAxPreview(control, collector, 10, ac.signal)
   locked = true
   await assert.rejects(pending, /屏幕已锁定/)

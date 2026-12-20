@@ -5,8 +5,12 @@
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { createAxCollector } from '../desktop/ax.mjs'
+import { createAxCollector, createLocalAxAccess, isEligibleAxPlan } from '../desktop/ax.mjs'
 import { createMacAxReader, macAxApi } from '../desktop/ax-macos.mjs'
+import { LINUX_ROLE, createLinuxAxReader } from '../desktop/ax-linux.mjs'
+import { WIN_CONTROL_TYPE, createWindowsAxReader, dipPointToPhysical, physicalRectToDip } from '../desktop/ax-windows.mjs'
+import { executionSettings } from '../desktop/native-route.mjs'
+import { loadConfig } from '../desktop/config.mjs'
 import { makeFakeAxApi } from './ax-test-helpers.mjs'
 
 function parseArgs(argv) {
@@ -255,6 +259,351 @@ async function runSyntheticSuite() {
         spawned === 1 &&
         collector.status().closed,
       spawnedWorkers: spawned,
+    })
+  }
+
+  // 5. Authorization isolation: localAx vs axTree across darwin/win32/linux & keyless local mode
+  {
+    const keyless = loadConfig('/missing', {})
+    const vision = loadConfig('/missing', { OPENAI_API_KEY: 'sk-test', SKYDIVE_MODEL: 'gpt-6.1-terra' })
+    const platforms = ['darwin', 'win32', 'linux']
+    let allOk = true
+    for (const platform of platforms) {
+      const rt = { platform, env: {} }
+      const localOnly = executionSettings({ desktop: true, mode: 'local', localAx: true }, keyless, false, false, rt)
+      const visionLocal = executionSettings(
+        { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', localAx: true },
+        vision,
+        false,
+        false,
+        rt,
+      )
+      const modelShared = executionSettings(
+        { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', axTree: true },
+        vision,
+        false,
+        false,
+        rt,
+      )
+      const envOff = executionSettings(
+        { desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single', localAx: true, axTree: true },
+        vision,
+        false,
+        false,
+        { platform, env: { SKYDIVE_AX_TREE: '0' } },
+      )
+      if (
+        !localOnly.localAx ||
+        localOnly.axTree ||
+        !visionLocal.localAx ||
+        visionLocal.axTree ||
+        isEligibleAxPlan({ config: visionLocal }, { textOnly: false }) ||
+        !modelShared.axTree ||
+        modelShared.localAx ||
+        !isEligibleAxPlan({ config: modelShared }, { textOnly: false }) ||
+        envOff.localAx ||
+        envOff.axTree
+      ) {
+        allOk = false
+      }
+    }
+    // Verify localAx snapshot/numbering clears immediately when disabled.
+    const area = { x: 0, y: 0, width: 800, height: 600 }
+    const nodes = new Map([
+      ['app', { AXRole: 'AXApplication' }],
+      ['win1', { cgWinId: 501, AXRole: 'AXWindow', rect: area, children: ['btn'] }],
+      ['btn', { parent: 'win1', window: 'win1', AXRole: 'AXButton', AXTitle: 'Open', AXEnabled: true, rect: { x: 40, y: 40, width: 80, height: 30 } }],
+    ])
+    const api = makeFakeAxApi({ pid: 4242, windows: [{ id: 501, pid: 4242, layer: 0, alpha: 1, rect: area }], nodes, rootId: 'win1' })
+    const reader = createMacAxReader(api)
+    let activeCfg = { desktop: true, mode: 'local', localAx: true, axTree: false }
+    const localAx = createLocalAxAccess({
+      getConfig: () => activeCfg,
+      hasControl: () => true,
+      getFocusToken: () => 4242,
+      getArea: () => area,
+      getPanels: () => [],
+      getDisplay: () => ({ id: 1, bounds: area, scaleFactor: 1 }),
+      getCollector: () => ({
+        snapshot: (req) => Promise.resolve(reader.snapshot(req)),
+        hitTest: (req) => Promise.resolve(reader.hitTest(req)),
+      }),
+      runtime: { platform: 'darwin', env: {} },
+    })
+    const localSnap = await localAx.snapshot()
+    activeCfg = { ...activeCfg, localAx: false }
+    const afterOff = localAx.getCached()
+    const afterBlocked = await localAx.snapshot()
+    results.push({
+      scenario: 'auth_isolation_local_vs_model_sharing',
+      passed:
+        allOk &&
+        localSnap.ok &&
+        localSnap.numbered.length === 1 &&
+        localSnap.numbered[0].number === 1 &&
+        afterOff === null &&
+        !afterBlocked.ok &&
+        afterBlocked.reason === 'local_ax_disabled' &&
+        api.activeRefs === 0,
+    })
+  }
+
+  // 6. Linux AT-SPI X11 occlusion, dual Save disambiguation, password redaction, bus unavailable & Wayland read-only
+  {
+    const area = { x: 0, y: 0, width: 1000, height: 700 }
+    const makeLinuxApi = (nodes, { sessionType = 'x11', stack = null, available = true, hitMap = new Map() } = {}) => {
+      const retained = new Set()
+      let seq = 0
+      const makeRef = (id) => {
+        const ref = { id, token: ++seq }
+        retained.add(ref.token)
+        return ref
+      }
+      const defStates = {
+        active: false,
+        focused: false,
+        enabled: true,
+        sensitive: true,
+        showing: true,
+        visible: true,
+        iconified: false,
+        checked: false,
+        expanded: false,
+        selected: false,
+      }
+      return {
+        get activeRefs() {
+          return retained.size
+        },
+        isSupported: () => true,
+        isAvailable: () => available,
+        sessionType: () => sessionType,
+        onScreenWindows: () => (stack ? stack.map((w) => ({ ...w, rect: { ...w.rect } })) : null),
+        setTimeout() {},
+        getDesktop: () => (available ? makeRef('desktop') : null),
+        getChildCount: (r) => nodes.get(r?.id)?.children?.length ?? 0,
+        getChildAt: (r, i) => {
+          const cid = nodes.get(r?.id)?.children?.[i]
+          return cid ? makeRef(cid) : null
+        },
+        getParent: (r) => {
+          const pid = nodes.get(r?.id)?.parent
+          return pid ? makeRef(pid) : null
+        },
+        getRole: (r) => nodes.get(r?.id)?.role ?? -1,
+        getName: (r) => nodes.get(r?.id)?.name ?? '',
+        getProcessId: (r) => nodes.get(r?.id)?.pid ?? -1,
+        getStates: (r) => (nodes.has(r?.id) ? { ...defStates, ...(nodes.get(r.id).states ?? {}) } : null),
+        getExtents: (r) => (nodes.get(r?.id)?.rect ? { ...nodes.get(r.id).rect } : null),
+        getAccessibleAtPoint: (_r, x, y) => {
+          for (const [k, id] of hitMap.entries()) {
+            const [hx, hy] = k.split(',').map(Number)
+            if (Math.abs(hx - x) <= 4 && Math.abs(hy - y) <= 4) return makeRef(id)
+          }
+          return null
+        },
+        getAccessibleId: () => null,
+        equal: (a, b) => Boolean(a && b && a.id === b.id),
+        windowToken: (r) => r.id,
+        release: (r) => {
+          if (r) retained.delete(r.token)
+        },
+        close() {},
+      }
+    }
+    const nodes = new Map([
+      ['desktop', { role: LINUX_ROLE.APPLICATION, children: ['app'] }],
+      ['app', { role: LINUX_ROLE.APPLICATION, pid: 6100, children: ['win1'] }],
+      ['win1', { role: LINUX_ROLE.FRAME, parent: 'app', rect: area, states: { active: true }, children: ['p1', 'p2', 'covered', 'pwd'] }],
+      ['p1', { role: LINUX_ROLE.PANEL, parent: 'win1', name: 'Profile', rect: { x: 20, y: 20, width: 300, height: 100 }, children: ['s1'] }],
+      ['s1', { role: LINUX_ROLE.PUSH_BUTTON, parent: 'p1', name: 'Save', rect: { x: 40, y: 45, width: 80, height: 30 } }],
+      ['p2', { role: LINUX_ROLE.PANEL, parent: 'win1', name: 'Billing', rect: { x: 20, y: 140, width: 300, height: 100 }, children: ['s2'] }],
+      ['s2', { role: LINUX_ROLE.PUSH_BUTTON, parent: 'p2', name: 'Save', rect: { x: 40, y: 165, width: 80, height: 30 } }],
+      ['covered', { role: LINUX_ROLE.PUSH_BUTTON, parent: 'win1', name: 'HiddenByWin', rect: { x: 640, y: 200, width: 100, height: 30 } }],
+      ['pwd', { role: LINUX_ROLE.PASSWORD_TEXT, parent: 'win1', name: SENTINEL, states: { focused: true }, rect: { x: 40, y: 300, width: 200, height: 30 } }],
+    ])
+    const stack = [
+      { id: 2002, pid: 9999, rect: { x: 600, y: 160, width: 220, height: 120 }, visible: true },
+      { id: 1001, pid: 6100, rect: area, visible: true },
+    ]
+    const x11Api = makeLinuxApi(nodes, { sessionType: 'x11', stack, hitMap: new Map([['80,60', 's1']]) })
+    const x11Reader = createLinuxAxReader(x11Api)
+    const x11Snap = x11Reader.snapshot({ pid: 6100, xid: 1001, area })
+    const x11Hit = x11Snap.ok
+      ? x11Reader.hitTest({ binding: x11Snap.observation.bindings.c1, xid: 1001, point: { x: 80, y: 60 }, area })
+      : { ok: false }
+    stack[0].rect = { x: 20, y: 20, width: 150, height: 90 }
+    const x11OccludedHit = x11Snap.ok
+      ? x11Reader.hitTest({ binding: x11Snap.observation.bindings.c1, xid: 1001, point: { x: 80, y: 60 }, area })
+      : { ok: true }
+    const waylandApi = makeLinuxApi(nodes, { sessionType: 'wayland', hitMap: new Map([['80,60', 's1']]) })
+    const waylandReader = createLinuxAxReader(waylandApi)
+    const waylandSnap = waylandReader.snapshot({ pid: null, area, sessionType: 'wayland' })
+    const waylandHit = waylandSnap.ok
+      ? waylandReader.hitTest({ binding: waylandSnap.observation.bindings.c1, point: { x: 80, y: 60 }, area, sessionType: 'wayland' })
+      : { ok: true }
+    const busDown = createLinuxAxReader(makeLinuxApi(nodes, { available: false })).snapshot({ pid: 6100, area })
+
+    results.push({
+      scenario: 'linux_x11_occlusion_and_wayland_readonly',
+      passed:
+        x11Snap.ok &&
+        x11Snap.observation.candidates.length === 2 &&
+        x11Snap.observation.candidates[0].context === 'Profile' &&
+        x11Snap.observation.candidates[1].context === 'Billing' &&
+        x11Snap.stats.skippedOccluded === 1 &&
+        x11Snap.observation.protectedRects.length === 1 &&
+        !JSON.stringify(x11Snap).includes(SENTINEL) &&
+        x11Hit.ok &&
+        !x11OccludedHit.ok &&
+        x11OccludedHit.reason === 'occluded_by_window' &&
+        waylandSnap.ok &&
+        waylandSnap.observation.readOnly === true &&
+        waylandSnap.observation.occlusionVerified === false &&
+        waylandSnap.observation.protectedRects.length === 1 &&
+        waylandSnap.observation.sensitiveFocused === true &&
+        !waylandHit.ok &&
+        waylandHit.reason === 'wayland_occlusion_unverified' &&
+        !busDown.ok &&
+        busDown.reason === 'atspi_unavailable' &&
+        x11Api.activeRefs === 0 &&
+        waylandApi.activeRefs === 0,
+    })
+  }
+
+  // 7. Windows UIA mixed-DPI, dual Save disambiguation, top-level occlusion, password boundary unknown & UIPI fallback
+  {
+    const displays = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1, physicalOrigin: { x: 0, y: 0 } },
+      { id: 2, bounds: { x: -1280, y: 0, width: 1280, height: 720 }, scaleFactor: 1.5, physicalOrigin: { x: -1920, y: 0 } },
+    ]
+    const secDisplay = displays[1]
+    const secArea = { x: -1280, y: 0, width: 1280, height: 720 }
+    const dipCheck = physicalRectToDip({ x: -1770, y: 150, width: 180, height: 60 }, { display: secDisplay, displays })
+    const physCheck = dipPointToPhysical({ x: -1120, y: 120 }, { display: secDisplay, displays })
+
+    const makeWinApi = (nodes, windows, { fg = '2001', hitMap = new Map(), accessDenied = false, available = true } = {}) => {
+      const retained = new Set()
+      let seq = 0
+      const makeRef = (id) => {
+        const ref = { id, token: ++seq }
+        retained.add(ref.token)
+        return ref
+      }
+      return {
+        get activeRefs() {
+          return retained.size
+        },
+        isSupported: () => true,
+        isAvailable: () => available,
+        getForegroundWindow: () => fg,
+        onScreenWindows: () => windows.map((w) => ({ ...w, rect: { ...w.rect } })),
+        elementFromHandle: (hwnd) =>
+          accessDenied ? { ref: null, accessDenied: true } : String(hwnd) === fg ? { ref: makeRef('win1') } : { ref: null },
+        elementFromPoint: (x, y) => {
+          for (const [k, id] of hitMap.entries()) {
+            const [hx, hy] = k.split(',').map(Number)
+            if (Math.abs(hx - x) <= 4 && Math.abs(hy - y) <= 4) return { ref: makeRef(id) }
+          }
+          return { ref: null }
+        },
+        getFirstChild: (r) => {
+          const c = nodes.get(r?.id)?.children?.[0]
+          return c ? makeRef(c) : null
+        },
+        getNextSibling: (r) => {
+          const p = nodes.get(r?.id)?.parent
+          const list = p ? nodes.get(p)?.children : null
+          const idx = Array.isArray(list) ? list.indexOf(r.id) : -1
+          return idx >= 0 && idx + 1 < list.length ? makeRef(list[idx + 1]) : null
+        },
+        getParent: (r) => {
+          const p = nodes.get(r?.id)?.parent
+          return p ? makeRef(p) : null
+        },
+        getElementInfo: (r) => {
+          const n = nodes.get(r?.id)
+          if (!n) return null
+          return {
+            controlType: n.controlType,
+            processId: n.pid ?? 7100,
+            isPassword: n.isPassword === true,
+            hasKeyboardFocus: n.focused === true,
+            isEnabled: n.enabled !== false,
+            isOffscreen: n.offscreen === true,
+            nativeWindowHandle: n.hwnd ?? null,
+            rect: n.rect ? { ...n.rect } : null,
+            className: n.className ?? '',
+            ariaRole: n.ariaRole ?? '',
+            localizedControlType: '',
+          }
+        },
+        getName: (r) => nodes.get(r?.id)?.name ?? '',
+        getAutomationId: (r) => nodes.get(r?.id)?.automationId ?? '',
+        equal: (a, b) => Boolean(a && b && a.id === b.id),
+        release: (r) => {
+          if (r) retained.delete(r.token)
+        },
+        close() {},
+      }
+    }
+
+    const nodes = new Map([
+      ['win1', { controlType: WIN_CONTROL_TYPE.WINDOW, hwnd: '2001', pid: 7100, rect: { x: -1920, y: 0, width: 1920, height: 1080 }, children: ['g1', 'g2', 'occ', 'pwd'] }],
+      ['g1', { parent: 'win1', controlType: WIN_CONTROL_TYPE.GROUP, name: 'Profile', rect: { x: -1860, y: 90, width: 450, height: 180 }, children: ['s1'] }],
+      ['s1', { parent: 'g1', controlType: WIN_CONTROL_TYPE.BUTTON, name: 'Save', rect: { x: -1770, y: 150, width: 180, height: 60 } }],
+      ['g2', { parent: 'win1', controlType: WIN_CONTROL_TYPE.GROUP, name: 'Billing', rect: { x: -1860, y: 300, width: 450, height: 180 }, children: ['s2'] }],
+      ['s2', { parent: 'g2', controlType: WIN_CONTROL_TYPE.BUTTON, name: 'Save', rect: { x: -1770, y: 360, width: 180, height: 60 } }],
+      ['occ', { parent: 'win1', controlType: WIN_CONTROL_TYPE.BUTTON, name: 'Occluded', rect: { x: -600, y: 300, width: 180, height: 60 } }],
+      ['pwd', { parent: 'win1', controlType: WIN_CONTROL_TYPE.EDIT, isPassword: true, focused: true, name: SENTINEL, rect: { x: -1770, y: 540, width: 300, height: 45 } }],
+    ])
+    const windows = [
+      { hwnd: '3001', pid: 9999, rect: { x: -660, y: 240, width: 300, height: 180 } },
+      { hwnd: '2001', pid: 7100, rect: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    ]
+    const winApi = makeWinApi(nodes, windows, { hitMap: new Map([['-1680,180', 's1']]) })
+    const winReader = createWindowsAxReader(winApi)
+    const winSnap = winReader.snapshot({ pid: 7100, area: secArea, display: secDisplay, displays })
+    const winHit = winSnap.ok
+      ? winReader.hitTest({ binding: winSnap.observation.bindings.c1, point: { x: -1120, y: 120 }, area: secArea, display: secDisplay, displays })
+      : { ok: false }
+
+    // Unknown password bounds -> blocks blind targeting (0 candidates, window in protectedRects).
+    const nodesUnknownPwd = new Map(nodes)
+    nodesUnknownPwd.set('pwd', { parent: 'win1', controlType: WIN_CONTROL_TYPE.EDIT, isPassword: true, name: SENTINEL, rect: null })
+    const unknownPwdApi = makeWinApi(nodesUnknownPwd, windows)
+    const unknownPwdSnap = createWindowsAxReader(unknownPwdApi).snapshot({ pid: 7100, area: secArea, display: secDisplay, displays })
+
+    // UIPI access denied & UIA unavailable fallback
+    const uipiDenied = createWindowsAxReader(makeWinApi(nodes, windows, { accessDenied: true })).snapshot({ pid: 7100, area: secArea, display: secDisplay, displays })
+    const uiaDown = createWindowsAxReader(makeWinApi(nodes, windows, { available: false })).snapshot({ pid: 7100, area: secArea })
+
+    results.push({
+      scenario: 'windows_uia_mixed_dpi_occlusion_privacy_and_uipi',
+      passed:
+        dipCheck.x === -1180 &&
+        dipCheck.y === 100 &&
+        physCheck.x === -1680 &&
+        physCheck.y === 180 &&
+        winSnap.ok &&
+        winSnap.observation.candidates.length === 2 &&
+        winSnap.observation.candidates[0].context === 'Profile' &&
+        winSnap.observation.candidates[1].context === 'Billing' &&
+        winSnap.stats.skippedOccluded === 1 &&
+        winSnap.observation.protectedRects.length === 1 &&
+        winSnap.observation.sensitiveFocused === true &&
+        !JSON.stringify(winSnap).includes(SENTINEL) &&
+        winHit.ok &&
+        unknownPwdSnap.ok &&
+        unknownPwdSnap.observation.sensitiveBoundaryUnknown === true &&
+        unknownPwdSnap.observation.candidates.length === 0 &&
+        unknownPwdSnap.observation.protectedRects[0].boundaryUnknown === true &&
+        !uipiDenied.ok &&
+        uipiDenied.reason === 'access_denied' &&
+        !uiaDown.ok &&
+        uiaDown.reason === 'uia_unavailable' &&
+        winApi.activeRefs === 0 &&
+        unknownPwdApi.activeRefs === 0,
     })
   }
 
