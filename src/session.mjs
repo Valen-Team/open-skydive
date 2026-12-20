@@ -647,8 +647,6 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
   return next
 }
 
-// One owner of the actuator at a time. Every await that can outlive its request
-// is followed by an abort check, even for providers that ignore cancellation.
 function findCanvasTargetAt(a, anchors) {
   if (!anchors || a.x == null || a.y == null) return ''
   let best = ''
@@ -727,6 +725,8 @@ function buildRecordedStep(a, approvalContext, cfg, host) {
   }
 }
 
+// One owner of the actuator at a time. Every await that can outlive its request
+// is followed by an abort check, even for providers that ignore cancellation.
 export class Session {
   constructor(
     host,
@@ -963,9 +963,9 @@ export class Session {
   resolveWorkflowDisambiguation(candidateId) {
     const wf = this.task?.workflow
     if (this.state.phase !== 'paused' || !wf?.disambiguation) return
-    const valid = wf.disambiguation.candidates?.some((c) => c.id === candidateId)
-    if (!valid) throw Error('所选控件不在候选列表中')
-    wf.selectedCandidateId = candidateId
+    const picked = wf.disambiguation.candidates.find((c) => c.id === candidateId)
+    if (!picked) throw Error('所选控件不在候选列表中')
+    wf.selectedCandidate = picked
     wf.disambiguation = null
     return this.resume()
   }
@@ -1262,11 +1262,12 @@ export class Session {
       workflow: {
         id: String(workflowPlan.id || ''),
         name: wfName,
+        appHint: workflowPlan.appHint,
         steps: workflowPlan.steps.slice(),
         index: 0,
         resolveStep: typeof workflowPlan.resolveStep === 'function' ? workflowPlan.resolveStep : null,
         verifyStep: typeof workflowPlan.verifyStep === 'function' ? workflowPlan.verifyStep : null,
-        selectedCandidateId: null,
+        selectedCandidate: null,
         disambiguation: null,
         currentStep: null,
         currentControlLabel: '',
@@ -1582,8 +1583,8 @@ export class Session {
           task.evidence = undefined
           const resolver = wf.resolveStep || this.host.resolveWorkflowStep
           if (typeof resolver !== 'function') throw Error('工作流重定位处理器未就绪')
-          const selectedCandidateId = wf.selectedCandidateId
-          wf.selectedCandidateId = null
+          const selectedCandidate = wf.selectedCandidate
+          wf.selectedCandidate = null
           const resolved = await untilAbort(
             resolver(
               step,
@@ -1592,7 +1593,7 @@ export class Session {
                 task,
                 config: cfg,
                 focus,
-                selectedCandidateId,
+                selectedCandidate,
                 recordEvidence(value) {
                   signal.throwIfAborted()
                   task.evidence = value
@@ -1652,7 +1653,7 @@ export class Session {
           }
           task.focus = focus
           wf.currentStep = step
-          wf.currentControlLabel = resolved.controlLabel || step.target || ''
+          wf.currentControlLabel = resolved.controlLabel || ''
           wf.currentMode = resolved.mode || 'local'
           wf.stepMeta = resolved.meta || null
           task.activity.route = wf.currentMode === 'vision' ? 'vision' : 'local'
@@ -1814,11 +1815,10 @@ export class Session {
         const cleanDone = scrubAxText(a.text, task)
         this.remember(task, cleanDone)
         let canSaveWorkflow = false
-        if (!task.workflow && Array.isArray(task.recordedSteps) && task.recordedSteps.length > 0) {
+        if (!task.workflow && task.recordedSteps?.length) {
           const focusNow = cfg.desktop && !cfg.guide ? this.host.focusToken?.() : undefined
           const appName = focusNow != null ? focusName(this.host, focusNow) : ''
           this.lastCompletedTask = {
-            goal: typeof task.goal === 'string' ? task.goal : '',
             desktop: Boolean(cfg.desktop),
             scope: cfg.desktop ? 'desktop' : 'canvas',
             appHint: appName || '',
@@ -2175,6 +2175,10 @@ export class Session {
           await untilAbort(this.host.recheck(task.evidence, a, signal, cfg.speed === 'fast' && !cfg.localOcr), signal)
           signal.throwIfAborted()
         }
+        if (task.workflow?.stepMeta?.recheckFocus) {
+          await untilAbort(task.workflow.stepMeta.recheckFocus(), signal)
+          signal.throwIfAborted()
+        }
         if (!announced) this.update('running', describe(a), { kind: a.name })
         announced = true
         signal.throwIfAborted()
@@ -2347,48 +2351,31 @@ export class Session {
           task.verifiedTarget = null
         }
       }
-      task.inputInFlight = null
       task.validationFeedback = null
       task.history.push(a)
-      if (!task.workflow) {
-        if (!task.recordedSteps) task.recordedSteps = []
-        task.recordedSteps.push(buildRecordedStep(a, approvalContext, cfg, this.host))
-      } else {
+      if (task.workflow) {
         const wf = task.workflow
         const verifier = wf.verifyStep || this.host.verifyWorkflowStep
         const currentStep = wf.currentStep
         const stepMeta = wf.stepMeta
-        if (typeof verifier === 'function' && currentStep) {
+        if (!cfg.dryRun && typeof verifier === 'function' && currentStep) {
           const check = await untilAbort(
             verifier(currentStep, a, wf.index, { task, config: cfg, focus, meta: stepMeta }, signal),
             signal,
           )
           signal.throwIfAborted()
-          if (check && check.ok === false) {
-            wf.currentStep = null
-            wf.currentControlLabel = ''
-            wf.stepMeta = null
-            if (check.pause) {
-              this.interrupt('workflow-verify-pause')
-              this.update('paused', check.message || '未能确认步骤预期效果，已暂停重放，请检查屏幕', {
-                workflowPause: {
-                  reason: check.reason || 'effect_unverified',
-                  workflowId: wf.id,
-                  workflowName: wf.name,
-                  stepIndex: wf.index,
-                  totalSteps: wf.steps.length,
-                },
-              })
-              return
-            }
-            throw Error(check.message || '未能确认步骤预期效果，已停止工作流重放')
-          }
+          if (!check?.ok) throw Error(check?.message || '未能确认步骤预期效果，已停止工作流重放')
         }
         wf.index++
         wf.currentStep = null
         wf.currentControlLabel = ''
         wf.stepMeta = null
+      } else if (!cfg.dryRun && !task.external && !task.live) {
+        task.recordedSteps ??= []
+        task.recordedSteps.push(buildRecordedStep(a, approvalContext, cfg, this.host))
       }
+      // An interrupted verification must never make Resume repeat a dispatched input.
+      task.inputInFlight = null
       // Keep only risk flags across clicks, scrolling and cursor movement. A failed
       // or rejected action must never clear the pending draft or count as a send.
       if (explicitPolicy === 'turbo') {

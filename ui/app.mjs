@@ -3,8 +3,11 @@ import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { downloadPoster } from './poster-file.mjs'
 import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
+import { visibleOnly } from '../src/actions.mjs'
 import { defaults, Session } from '../src/session.mjs'
 import {
+  assertWorkflowScope,
+  canvasStateChanged,
   exportWorkflowJson,
   extractWorkflowDraft,
   findWorkflowByNameOrId,
@@ -178,18 +181,18 @@ function readLocalWorkflows() {
 }
 function writeLocalWorkflows(list) {
   const store = validateWorkflowStore({ version: 1, workflows: list })
-  try {
-    localStorage.setItem(LOCAL_WORKFLOWS_KEY, JSON.stringify(store))
-  } catch {}
+  localStorage.setItem(LOCAL_WORKFLOWS_KEY, JSON.stringify(store))
   return store.workflows
 }
 function resolveLocalCanvasStep(step) {
-  return resolveCanvasWorkflowStep(step, canvasControls())
+  const before = canvasControls()
+  return { ...resolveCanvasWorkflowStep(step, before), meta: { before } }
 }
 function triggerLocalWorkflow(idOrName, { params = {}, voice = false, source = 'ui' } = {}) {
   const list = readLocalWorkflows()
-  const wf = findWorkflowByNameOrId(list, idOrName)
+  const wf = findWorkflowByNameOrId(list, idOrName, { byId: source === 'ui' })
   if (!wf) throw Error(`未找到名为“${idOrName}”的工作流`)
+  assertWorkflowScope(wf, false)
   const { values, missing } = resolveWorkflowParams(wf, params)
   if (missing.length > 0) {
     openWorkflowParamPrompt({ workflow: wf, missing, providedParams: { ...params }, voice, source })
@@ -203,7 +206,10 @@ function triggerLocalWorkflow(idOrName, { params = {}, voice = false, source = '
       name: wf.name,
       goal: `运行工作流：${wf.name}`,
       steps,
-      resolveStep: async (step) => resolveLocalCanvasStep(step),
+      resolveStep: resolveLocalCanvasStep,
+      verifyStep: (step, action, index, { meta }) => ({
+        ok: !step.expectedEffect || visibleOnly.has(action.name) || canvasStateChanged(meta.before, canvasControls()),
+      }),
     },
     { voice },
   )
@@ -257,10 +263,10 @@ async function call(op, data) {
       return { imported, workflows }
     }
     case 'workflowRun':
-      return triggerLocalWorkflow(data?.id || data?.name, {
+      return triggerLocalWorkflow(data?.id, {
         params: data?.params || {},
         voice: data?.voice === true,
-        source: data?.source || 'ui',
+        source: 'ui',
       })
     case 'workflowDisambiguate':
       local.resolveWorkflowDisambiguation(data?.candidateId)
@@ -638,7 +644,7 @@ function render(state) {
     }
   }
   if (phase === 'done') {
-    canSaveLastWorkflow = Boolean(state.canSaveWorkflow || (!native && local?.lastCompletedTask))
+    canSaveLastWorkflow = Boolean(state.canSaveWorkflow)
   }
   if ($('saveWorkflowBtn')) {
     $('saveWorkflowBtn').hidden = !(phase === 'done' && canSaveLastWorkflow)
@@ -1233,7 +1239,8 @@ function renderWorkflowList() {
     meta.className = 'wfMeta'
     const stepChip = document.createElement('span')
     stepChip.className = 'wfChip'
-    stepChip.textContent = en ? `${wf.steps.length} step${wf.steps.length === 1 ? '' : 's'}` : `${wf.steps.length} 步`
+    const count = wf.steps.length
+    stepChip.textContent = pick(`${count} step${count === 1 ? '' : 's'}`, `${count} 步`, `${count} paso${count === 1 ? '' : 's'}`)
     meta.append(stepChip)
     for (const p of wf.params || []) {
       const chip = document.createElement('span')
@@ -1376,7 +1383,7 @@ function openWorkflowEditor(draftResult, isEdit = false) {
   const warnText = Array.isArray(draftResult.warnings) ? draftResult.warnings.join(' ') : ''
   $('wfEditorWarning').hidden = !warnText
   $('wfEditorWarning').textContent = warnText
-  $('wfName').value = editingWorkflow.name || ''
+  $('wfName').value = !isEdit && editingWorkflow.name === '新工作流' ? pick('New workflow', '新工作流', 'Nuevo flujo de trabajo') : editingWorkflow.name || ''
   $('wfDesc').value = editingWorkflow.description || ''
   renderEditorParamsAndSteps()
   setWorkflowView('editor')
@@ -1458,6 +1465,8 @@ function closeWorkflowsPanel(restoreFocus = false) {
     call('workflowCancelPending').catch(() => {})
   }
   clearWorkflowMessages()
+  $('wfParamFields').replaceChildren()
+  $('wfJsonArea').value = ''
   $('workflowsPanel').hidden = true
   if (restoreFocus) field.focus({ preventScroll: true })
 }
@@ -1927,7 +1936,6 @@ if (native) {
   document.querySelector('.traffic').hidden = false
   native.listen(event)
   caps = await call('boot', lang)
-  if (Array.isArray(caps.workflows)) workflows = caps.workflows
   speechWarmup = caps.speechWarmup !== false && !caps.speechWarmupDisabledByEnv
   if (caps.speechPack) speechPack = caps.speechPack
   if (caps.speechLanguage) speechLanguage = caps.speechLanguage

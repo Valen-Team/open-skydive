@@ -17,13 +17,15 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { action, modelAction, observedLabel, toPoint } from '../src/actions.mjs'
-import { isSensitiveLabel, isSensitiveRole } from '../src/safety-floor.mjs'
 import {
   MAX_WORKFLOWS,
   WORKFLOW_SCHEMA_VERSION,
   assertNoSensitivePayload,
   assertSafeObjectTree,
+  assertWorkflowInputFocus,
+  assertWorkflowScope,
   buildNonPointerWorkflowAction,
+  canvasStateChanged,
   exportWorkflowJson,
   findWorkflowByNameOrId,
   importWorkflowJson,
@@ -92,6 +94,7 @@ export function createWorkflowStore({
     if (probe.size > MAX_STORE_BYTES) {
       throw Error('工作流文件体积超出限制')
     }
+    if (platform === 'win32') assertRegularPrivateFile(filePath, { platform, windowsAcl })
     let fd
     let raw
     try {
@@ -176,8 +179,8 @@ export function createWorkflowStore({
     return readStore().workflows
   }
 
-  function get(idOrName) {
-    return findWorkflowByNameOrId(list(), idOrName)
+  function get(idOrName, byName = false) {
+    return findWorkflowByNameOrId(list(), idOrName, { byId: !byName })
   }
 
   function save(draft) {
@@ -284,18 +287,6 @@ function axStateChanged(before, after) {
   )
 }
 
-function canvasStateChanged(before, after) {
-  if (!before || !after) return true
-  return (
-    before.selected !== after.selected ||
-    before.currentTitle !== after.currentTitle ||
-    before.favorite !== after.favorite ||
-    before.hasAnnotations !== after.hasAnnotations ||
-    before.resetVersion !== after.resetVersion ||
-    before.focusedTarget !== after.focusedTarget
-  )
-}
-
 export function createWorkflowRunner({
   session,
   store,
@@ -333,6 +324,10 @@ export function createWorkflowRunner({
     const isDesktop = Boolean(cfg.desktop)
 
     if (isDesktop) {
+      const appHint = ctx.task.workflow.appHint
+      if (appHint && ctx.focus != null && getFocusName(ctx.focus) !== appHint) {
+        return { status: 'blocked', message: '当前应用与录制工作流的应用不符，请切换后重试。' }
+      }
       if (!hasControl()) {
         return {
           status: 'blocked',
@@ -365,9 +360,19 @@ export function createWorkflowRunner({
       }
     }
 
+    if (ctx.selectedCandidate && !axObs) {
+      return { status: 'blocked', message: '无法复核所选控件，请重新运行工作流。' }
+    }
+    if (axRes && !axObs && !NON_MUTATING_ACTIONS.has(step.name)) {
+      return { status: 'blocked', message: axRes.hint || '无法复核本地控件，已停止工作流重放。' }
+    }
+    if (axObs?.sensitiveBoundaryUnknown && !NON_MUTATING_ACTIONS.has(step.name)) {
+      return { status: 'blocked', message: '无法确认敏感控件边界，已停止工作流重放。' }
+    }
+
     const beforeEvidence =
       isDesktop && typeof captureEvidence === 'function' && !NON_MUTATING_ACTIONS.has(step.name)
-        ? await captureEvidence(signal).catch(() => null)
+        ? await captureEvidence(signal)
         : null
     signal.throwIfAborted()
     if (beforeEvidence) ctx.recordEvidence(beforeEvidence)
@@ -390,16 +395,12 @@ export function createWorkflowRunner({
     // Non-pointer steps: type, key, scroll, wait, clear.
     if (!POINTER_ACTIONS.has(step.name)) {
       if (isDesktop && (step.name === 'type' || step.name === 'key')) {
-        const focusedControls = axObs?.candidates?.filter((c) => c?.focused === true) ?? []
-        const focused = focusedControls.length === 1 ? focusedControls[0] : null
-        if (
-          axObs?.sensitiveFocused === true ||
-          (focused && (isSensitiveRole(focused.role, focused.subrole) || isSensitiveLabel(focused.name)))
-        ) {
-          return {
-            status: 'blocked',
-            reason: 'sensitive_target',
-            message: '检测到密码框或敏感输入框，严禁工作流自动输入，已停止重放。',
+        assertWorkflowInputFocus(step, axObs)
+        if (axObs) {
+          meta.recheckFocus = async () => {
+            const current = await readLocalAx(signal)
+            if (!current?.ok || !current.observation) throw Error('无法复核输入焦点，已停止工作流重放。')
+            assertWorkflowInputFocus(step, current.observation)
           }
         }
       }
@@ -407,7 +408,6 @@ export function createWorkflowRunner({
         status: 'ready',
         action: buildNonPointerWorkflowAction(step),
         mode: 'local',
-        controlLabel: step.target || '',
         meta,
       }
     }
@@ -420,9 +420,9 @@ export function createWorkflowRunner({
 
     // Desktop pointer steps:
     // Priority 1: Local AX semantic match (name + role + parent panel context).
-    if (axObs && axCtx && (step.target || ctx.selectedCandidateId)) {
-      const match = matchSemanticControl(step, axObs, { selectedCandidateId: ctx.selectedCandidateId })
-      if (match.status === 'blocked_sensitive') {
+    if (axObs && axCtx && (step.target || ctx.selectedCandidate)) {
+      const match = matchSemanticControl(step, axObs, { selectedCandidate: ctx.selectedCandidate })
+      if (match.status === 'blocked_sensitive' || match.status === 'stale') {
         return { status: 'blocked', reason: match.reason, message: match.message }
       }
       if (match.status === 'read_only') {
@@ -517,12 +517,16 @@ export function createWorkflowRunner({
       }
     }
 
+    if (step.parameterizedTarget || !step.target) {
+      return { status: 'pause', reason: 'local_target_required', message: '无法在本地确认工作流目标，已暂停重放。' }
+    }
+    // Only send a static target hint. AX context and parameter values stay local.
+    const { name, target, relativePos } = step
+    const goal = 'Locate only this control. Return one action or done if uncertain. ' +
+      JSON.stringify({ name, target, relativePos })
     const visionResult = await relocateWithVision({
       step,
-      stepIndex,
-      task: ctx.task,
-      config: cfg,
-      axContext: axCtx,
+      task: { config: cfg, goal, rounds: 1, history: [], memory: [] },
       signal,
     })
     signal.throwIfAborted()
@@ -576,20 +580,16 @@ export function createWorkflowRunner({
     if (typeof verifyEffect === 'function') {
       return verifyEffect({ step, executedAction, stepIndex, ctx, signal })
     }
+    const unverified = {
+      ok: false,
+      reason: 'effect_unverified',
+      message: `未能确认步骤预期效果（${step.expectedEffect}），已停止重放，请检查屏幕。`,
+    }
     if (!cfg.desktop) {
-      if (typeof getCanvasControls === 'function' && ctx.meta?.beforeCanvas && step.expectedEffect) {
-        const afterCanvas = await getCanvasControls(signal)
-        signal.throwIfAborted()
-        if (!canvasStateChanged(ctx.meta.beforeCanvas, afterCanvas)) {
-          return {
-            ok: false,
-            pause: true,
-            reason: 'effect_unverified',
-            message: `未能确认画布预期效果（${step.expectedEffect}），已暂停重放。`,
-          }
-        }
-      }
-      return { ok: true }
+      if (!step.expectedEffect) return { ok: true }
+      const afterCanvas = await getCanvasControls?.(signal)
+      signal.throwIfAborted()
+      return canvasStateChanged(ctx.meta?.beforeCanvas, afterCanvas) ? { ok: true } : unverified
     }
     // Check focus continuity: never treat departure to a foreign app as verified completion.
     const focusNow = getFocusToken?.()
@@ -631,28 +631,25 @@ export function createWorkflowRunner({
       signal.throwIfAborted()
       if (afterEvidence) {
         const diff = compareEvidence(ctx.meta.beforeEvidence, afterEvidence, executedAction)
-        if (diff?.relevant || diff?.changed) return { ok: true }
-        return {
-          ok: false,
-          pause: true,
-          reason: 'effect_unverified',
-          message: `未能确认步骤预期效果（${step.expectedEffect}），已暂停重放，请检查屏幕。`,
-        }
+        if (diff?.relevant) return { ok: true }
       }
     }
-    return { ok: true }
+    return unverified
   }
 
-  function trigger(idOrName, { providedParams = {}, voice = false, source = 'ui' } = {}) {
-    const workflow = store.get(idOrName)
+  function trigger(idOrName, { providedParams = {}, voice = false, source = 'ui', byName = false } = {}) {
+    const workflow = store.get(idOrName, byName)
     if (!workflow) {
       throw Error(`未找到名为“${idOrName}”的工作流`)
     }
+    assertWorkflowScope(workflow, getConfig().desktop)
     const { values, missing } = resolveWorkflowParams(workflow, providedParams)
     if (missing.length > 0) {
+      if (session.task) session.stop()
       pendingParams = {
         workflowId: workflow.id,
         workflowName: workflow.name,
+        version: JSON.stringify(workflow),
         voice: Boolean(voice),
         source,
         providedParams: { ...providedParams },
@@ -677,6 +674,7 @@ export function createWorkflowRunner({
       {
         id: workflow.id,
         name: workflow.name,
+        appHint: workflow.appHint,
         goal: `运行工作流：${workflow.name}`,
         steps: renderedSteps,
         resolveStep,
@@ -694,9 +692,13 @@ export function createWorkflowRunner({
   }
 
   function submitPendingParams({ id, params = {}, voice = false } = {}) {
-    const pending = pendingParams && (!id || pendingParams.workflowId === id) ? pendingParams : null
-    const targetId = id || pending?.workflowId
-    if (!targetId) throw Error('没有等待补齐参数的工作流')
+    const pending = pendingParams
+    if (!pending || (id && id !== pending.workflowId)) throw Error('没有等待补齐参数的工作流')
+    const targetId = pending.workflowId
+    if (JSON.stringify(store.get(targetId)) !== pending.version) {
+      pendingParams = null
+      throw Error('工作流已更改，请重新运行')
+    }
     // Preserve voice provenance from the original spoken trigger even after UI fill-in.
     const effectiveVoice = Boolean(pending?.voice || voice)
     const merged = { ...(pending?.providedParams || {}), ...(params || {}) }
@@ -715,6 +717,7 @@ export function createWorkflowRunner({
     const parsed = parseWorkflowTrigger(text)
     if (!parsed) return { matched: false }
     const result = trigger(parsed.name, {
+      byName: true,
       providedParams: parsed.inlineParams,
       voice: Boolean(voice),
       source: voice ? 'voice' : 'text',

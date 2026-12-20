@@ -1279,6 +1279,7 @@ const host = {
   },
   cancel() {
     backgroundBrowser.cancel()
+    workflowRunner?.cancelPendingParams()
     session.task?.flow?.cancel?.()
     const draft = turns.current?.draft
     if (draft && session.task?.activity === draft.activity) draft.cancel()
@@ -2500,7 +2501,6 @@ function capabilities() {
         : null,
     controlCapabilities: control?.capabilities ?? null,
     displays: listDisplays(screen),
-    workflows: workflowStore ? workflowStore.list() : [],
     backgroundBrowser: { supported: true, experimental: true },
     axTree: {
       supported: axSupported,
@@ -2884,7 +2884,7 @@ function register() {
                 params: data.params,
                 voice: data.voice === true,
               })
-            : workflowRunner.trigger(data?.id || data?.name, {
+            : workflowRunner.trigger(data?.id, {
                 providedParams: data?.params || {},
                 voice: data?.voice === true,
                 source: data?.source || 'ui',
@@ -3118,35 +3118,15 @@ else app.whenReady().then(async () => {
         return false
       }
     },
-    async relocateWithVision({ step, task, config: cfg, axContext, signal }) {
+    async relocateWithVision({ step, task, signal }) {
+      const cfg = task.config
       const provider = selectModel(config, cfg.modelSlot)
       const frame = await image(signal, cfg.speed === 'fast' && !cfg.localOcr)
       signal.throwIfAborted()
       const planner = nativePlanner(cfg.modelSlot, provider)
-      const hint = [
-        `Relocate single workflow step (${step.name})`,
-        step.target ? `target="${step.target}"` : '',
-        step.role ? `role="${step.role}"` : '',
-        step.context ? `panel="${step.context}"` : '',
-        step.expectedEffect ? `expectedEffect="${step.expectedEffect}"` : '',
-        step.relativePos ? `hintRelativePos=(${step.relativePos.x},${step.relativePos.y})` : '',
-      ]
-        .filter(Boolean)
-        .join(' ')
-      const actions = await planner(
-        {
-          ...task,
-          goal: hint,
-          rounds: 1,
-          history: [],
-          memory: [],
-          axContext: axContext ?? undefined,
-        },
-        frame,
-        signal,
-      )
+      const actions = await planner(task, frame, signal)
       signal.throwIfAborted()
-      const match = Array.isArray(actions) ? actions.find((a) => a.name === step.name) : null
+      const match = Array.isArray(actions) && actions.length === 1 && actions[0].name === step.name ? actions[0] : null
       if (!match) {
         return {
           status: 'pause',
@@ -3158,7 +3138,7 @@ else app.whenReady().then(async () => {
     },
     async captureEvidence(signal) {
       if (!control) return null
-      const frame = await image(signal, true)
+      const frame = await image(signal, session.config.speed === 'fast' && !session.config.localOcr)
       return visualEvidence(electron.nativeImage, frame)
     },
     compareEvidence,

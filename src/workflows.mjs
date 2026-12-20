@@ -410,7 +410,8 @@ export function validateWorkflow(raw, { generateId = true } = {}) {
   const name = cleanSingleLine(raw.name, MAX_WORKFLOW_NAME_LEN, '工作流名称', { required: true })
   const description = cleanSingleLine(raw.description, MAX_WORKFLOW_DESC_LEN, '工作流说明')
   const appHint = cleanSingleLine(raw.appHint, 80, '目标应用提示')
-  const scope = typeof raw.scope === 'string' && SCOPES.has(raw.scope) ? raw.scope : 'any'
+  const scope = raw.scope ?? 'any'
+  if (!SCOPES.has(scope)) throw Error('工作流运行范围无效')
   let id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : ''
   if (!id) {
     if (!generateId) throw Error('工作流缺少 id')
@@ -548,6 +549,14 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
   let excludedSensitiveCount = 0
   let typeCounter = 0
 
+  // A planner may repeat a typed value in a label or an expected effect.
+  const privateValues = rawSteps.flatMap((step) => [
+    step?.name === 'type' ? step.text : '',
+    step?.messageReview?.text,
+    step?.messageReview?.recipient,
+  ]).filter((value) => typeof value === 'string' && value.trim())
+  const isPrivate = (value) => containsSecretOrSensitive(value) || privateValues.some((text) => value.includes(text))
+
   for (const item of rawSteps) {
     if (!item || typeof item !== 'object') continue
     if (item.name === 'done' || item.name === 'movePanel') continue
@@ -570,16 +579,16 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
         ? { x: Math.round(item.x2), y: Math.round(item.y2) }
         : null
 
-    const cleanTarget = typeof item.target === 'string' && !isSensitiveLabel(item.target) && !containsSecretOrSensitive(item.target)
+    const cleanTarget = typeof item.target === 'string' && !isSensitiveLabel(item.target) && !isPrivate(item.target)
       ? item.target.trim().slice(0, MAX_FIELD_LEN)
       : ''
     const cleanRole = typeof item.role === 'string' && !isSensitiveRole(item.role)
       ? item.role.trim().slice(0, 64)
       : ''
-    const cleanContext = typeof item.context === 'string' && !isSensitiveLabel(item.context) && !containsSecretOrSensitive(item.context)
+    const cleanContext = typeof item.context === 'string' && !isSensitiveLabel(item.context) && !isPrivate(item.context)
       ? item.context.trim().slice(0, MAX_FIELD_LEN)
       : ''
-    const cleanEffect = typeof item.expectedEffect === 'string' && !containsSecretOrSensitive(item.expectedEffect)
+    const cleanEffect = typeof item.expectedEffect === 'string' && !isPrivate(item.expectedEffect)
       ? item.expectedEffect.trim().slice(0, MAX_FIELD_LEN)
       : ''
 
@@ -602,25 +611,15 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
         excludedSensitiveCount++
         continue
       }
-      if (/\{\{[^{}\r\n]+\}\}/.test(rawText)) {
-        step.text = rawText
-        for (const ph of extractPlaceholders({ steps: [step] })) {
-          if (!usedParams.has(ph) && !isSensitiveLabel(ph)) {
-            usedParams.add(ph)
-            params.push({ name: ph, label: ph, defaultValue: '', required: true })
-          }
-        }
-      } else {
-        typeCounter++
-        const paramName = uniqueParamName(deriveParamBaseName(step, typeCounter), usedParams)
-        step.text = `{{${paramName}}}`
-        params.push({
-          name: paramName,
-          label: cleanTarget || paramName,
-          defaultValue: keepSafeDefaults ? rawText.slice(0, MAX_PARAM_VALUE_LEN) : '',
-          required: true,
-        })
-      }
+      typeCounter++
+      const paramName = uniqueParamName(deriveParamBaseName(step, typeCounter), usedParams)
+      step.text = `{{${paramName}}}`
+      params.push({
+        name: paramName,
+        label: cleanTarget || paramName,
+        defaultValue: keepSafeDefaults ? rawText.slice(0, MAX_PARAM_VALUE_LEN) : '',
+        required: true,
+      })
     } else if (item.name === 'key') {
       if (typeof item.key !== 'string' || !keys.has(item.key)) continue
       step.key = item.key
@@ -635,7 +634,7 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
       if (item.name === 'mark') step.shape = MARK_SHAPES.has(item.shape) ? item.shape : 'circle'
       if (item.width != null) step.width = Math.min(1000, Math.max(4, Math.round(item.width)))
       if (item.height != null) step.height = Math.min(1000, Math.max(4, Math.round(item.height)))
-      if (typeof item.label === 'string' && item.label.trim() && !containsSecretOrSensitive(item.label)) {
+      if (typeof item.label === 'string' && item.label.trim() && !isPrivate(item.label)) {
         step.label = item.label.trim().slice(0, 100)
       }
     }
@@ -648,17 +647,11 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
         continue
       }
       if (rec && msg) {
-        const recParam = /\{\{[^{}\r\n]+\}\}/.test(rec) ? rec : `{{${uniqueParamName('收件人', usedParams)}}}`
-        const msgParam = /\{\{[^{}\r\n]+\}\}/.test(msg) ? msg : `{{${uniqueParamName('消息内容', usedParams)}}}`
-        if (recParam !== rec) {
-          const pName = recParam.slice(2, -2)
-          params.push({ name: pName, label: '收件人', defaultValue: '', required: true })
-        }
-        if (msgParam !== msg) {
-          const pName = msgParam.slice(2, -2)
-          params.push({ name: pName, label: '消息内容', defaultValue: '', required: true })
-        }
-        step.messageReview = { recipient: recParam, text: msgParam }
+        const recipient = uniqueParamName('收件人', usedParams)
+        const text = uniqueParamName('消息内容', usedParams)
+        params.push({ name: recipient, label: '收件人', defaultValue: '', required: true })
+        params.push({ name: text, label: '消息内容', defaultValue: '', required: true })
+        step.messageReview = { recipient: `{{${recipient}}}`, text: `{{${text}}}` }
       }
     }
 
@@ -681,14 +674,10 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
     )
   }
 
-  const rawGoal = typeof taskRecord.goal === 'string' ? taskRecord.goal.trim() : ''
-  const safeGoalName =
-    rawGoal && !containsSecretOrSensitive(rawGoal) && !isSensitiveLabel(rawGoal)
-      ? rawGoal.replace(/[\r\n]+/g, ' ').slice(0, 40)
-      : ''
-  const draftName = (name && String(name).trim()) || safeGoalName || '新工作流'
+  // The original command can itself contain every value we just removed.
+  const draftName = (name && String(name).trim()) || '新工作流'
   const appHint =
-    typeof taskRecord.appHint === 'string' && !containsSecretOrSensitive(taskRecord.appHint)
+    typeof taskRecord.appHint === 'string' && !isPrivate(taskRecord.appHint)
       ? taskRecord.appHint.trim().slice(0, 80)
       : ''
   const scope = SCOPES.has(taskRecord.scope) ? taskRecord.scope : taskRecord.desktop ? 'desktop' : 'canvas'
@@ -706,6 +695,12 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
     workflow,
     excludedSensitiveCount,
     warnings,
+  }
+}
+
+export function assertWorkflowScope(workflow, desktop) {
+  if (workflow.scope !== 'any' && workflow.scope !== (desktop ? 'desktop' : 'canvas')) {
+    throw Error(workflow.scope === 'desktop' ? '请切换到桌面后运行此工作流' : '请切换到练习画布后运行此工作流')
   }
 }
 
@@ -748,6 +743,7 @@ function checkSubstitutedSingleLine(value, maxLen, fieldLabel) {
   if (!trimmed || trimmed.length > maxLen) {
     throw Error(`替换后的${fieldLabel}为空或超出长度限制（最多 ${maxLen} 字符）`)
   }
+  if (containsSecretOrSensitive(trimmed)) throw Error('工作流目标不能包含敏感信息')
   if (SINGLE_LINE_CTRL_RE.test(trimmed)) {
     throw Error(`替换后的${fieldLabel}包含非法控制字符或换行`)
   }
@@ -774,6 +770,7 @@ export function renderWorkflowSteps(workflow, providedValues = {}) {
       }
     }
     if (out.target !== undefined) {
+      if (out.target.includes('{{')) out.parameterizedTarget = true
       out.target = checkSubstitutedSingleLine(replacePlaceholdersOnce(out.target, values), MAX_FIELD_LEN, '目标控件')
     }
     if (out.expectedEffect !== undefined) {
@@ -923,14 +920,15 @@ export function parseWorkflowTrigger(text) {
   }
 }
 
-export function findWorkflowByNameOrId(workflows, query) {
+export function findWorkflowByNameOrId(workflows, query, { byId = false } = {}) {
   if (!Array.isArray(workflows) || typeof query !== 'string') return null
   const trimmed = query.trim()
   if (!trimmed) return null
-  const byId = workflows.find((w) => w.id === trimmed)
-  if (byId) return byId
+  if (byId) return workflows.find((w) => w.id === trimmed) ?? null
   const target = normText(trimmed)
-  return workflows.find((w) => normText(w.name) === target) ?? null
+  const matches = workflows.filter((w) => normText(w.name) === target)
+  if (matches.length > 1) throw Error('有多个同名工作流，请从工作流面板选择')
+  return matches[0] ?? null
 }
 
 function isCandidateProtected(candidate, binding, protectedRects) {
@@ -945,10 +943,32 @@ function isCandidateProtected(candidate, binding, protectedRects) {
   return false
 }
 
-// Semantic relocation against a live local AX observation (aligned with 03-cross-platform-ax).
+function matchesControl(step, candidate) {
+  return (
+    (!step.target || normText(candidate.name) === normText(step.target)) &&
+    (!step.role || normalizeRole(candidate.role) === normalizeRole(step.role)) &&
+    (!step.context || normText(candidate.context) === normText(step.context))
+  )
+}
+
+export function assertWorkflowInputFocus(step, observation) {
+  const focused = observation?.candidates?.filter((c) => c.focused) ?? []
+  if (observation?.sensitiveFocused || observation?.sensitiveBoundaryUnknown ||
+      observation?.protectedRects?.some((p) => p.focused) ||
+      focused.some((c) => isSensitiveRole(c.role, c.subrole) || isSensitiveLabel(c.name) ||
+        isCandidateProtected(c, observation.bindings?.[c.id], observation.protectedRects))) {
+    throw Error('检测到敏感输入框，已停止工作流重放。')
+  }
+  if ((step.target || step.role || step.context) &&
+      (focused.length !== 1 || focused[0].disabled || !matchesControl(step, focused[0]))) {
+    throw Error('当前输入焦点与录制的控件不符，已停止工作流重放。')
+  }
+}
+
+// Semantic relocation against a live local AX observation.
 // Matches by name + role + parent panel context regardless of window movement.
 // Never blindly clicks when multiple same-name controls are ambiguous or when sensitive/protected.
-export function matchSemanticControl(step, observation, { selectedCandidateId = null } = {}) {
+export function matchSemanticControl(step, observation, { selectedCandidate = null } = {}) {
   if (!observation || typeof observation !== 'object') {
     return { status: 'not_found', reason: 'no_observation', message: '未获取到本地控件树。' }
   }
@@ -997,40 +1017,26 @@ export function matchSemanticControl(step, observation, { selectedCandidateId = 
     return null
   }
 
-  if (selectedCandidateId) {
-    const picked = validEntries.find((e) => e.candidate.id === selectedCandidateId)
-    if (!picked) {
-      return { status: 'not_found', reason: 'disambiguation_stale', message: '所选控件已失效，请重新确认。' }
-    }
-    const blocked = checkSafety(picked)
-    if (blocked) return blocked
-    return { status: 'matched', candidate: picked.candidate, binding: picked.binding, confidence: 'disambiguated' }
-  }
-
-  const wantName = normText(step.target)
-  const wantRole = normalizeRole(step.role)
-  const wantContext = normText(step.context)
-  if (!wantName) {
+  if (!step.target) {
     return { status: 'not_found', reason: 'missing_target_name', message: '该步骤缺少控件语义名称。' }
   }
-
-  let matches = validEntries.filter((e) => normText(e.candidate.name) === wantName)
+  const matches = validEntries.filter(({ candidate }) => matchesControl(step, candidate))
+  if (selectedCandidate) {
+    // AX ids are assigned per observation and can be reused for a different control.
+    const picked = matches.find(({ candidate: c }) =>
+      c.id === selectedCandidate.id && c.name === selectedCandidate.name &&
+      (c.role || 'control') === selectedCandidate.role && (c.context || '') === selectedCandidate.context &&
+      c.x === selectedCandidate.x && c.y === selectedCandidate.y,
+    )
+    if (!picked) return { status: 'stale', message: '所选控件已变化，请重新确认。' }
+    return checkSafety(picked) || { status: 'matched', ...picked, confidence: 'disambiguated' }
+  }
   if (!matches.length) {
     return {
       status: 'not_found',
       reason: 'target_not_found',
       message: `未在当前窗口中找到名为“${step.target}”的控件。`,
     }
-  }
-
-  if (wantRole) {
-    const byRole = matches.filter((e) => normalizeRole(e.candidate.role) === wantRole)
-    if (byRole.length > 0) matches = byRole
-  }
-
-  if (matches.length > 1 && wantContext) {
-    const byContext = matches.filter((e) => normText(e.candidate.context) === wantContext)
-    if (byContext.length > 0) matches = byContext
   }
 
   // If ANY matching candidate is sensitive or in protectedRects and it's the sole match, block it.
@@ -1116,6 +1122,13 @@ export function buildNonPointerWorkflowAction(step) {
   })
 }
 
+export function canvasStateChanged(before, after) {
+  return Boolean(before && after &&
+    ['selected', 'currentTitle', 'favorite', 'hasAnnotations', 'resetVersion', 'focusedTarget'].some(
+      (key) => before[key] !== after[key],
+    ))
+}
+
 export function resolveCanvasWorkflowStep(step, controls) {
   if (!POINTER_ACTIONS.has(step.name)) {
     return {
@@ -1126,7 +1139,7 @@ export function resolveCanvasWorkflowStep(step, controls) {
     }
   }
   const matched = matchCanvasControl(step, controls)
-  const pt = matched ?? step.relativePos
+  const pt = matched ?? (step.target || step.canvasTarget ? null : step.relativePos)
   if (!pt) {
     return {
       status: 'pause',
@@ -1178,7 +1191,7 @@ export function isSameFocusOwner(expectedFocus, expectedName, currentFocus, curr
   if (currentFocus === expectedFocus) return true
   const pidA = focusPidFromToken(expectedFocus)
   const pidB = focusPidFromToken(currentFocus)
-  if (pidA !== null && pidB !== null && pidA === pidB) return true
+  if (pidA !== null || pidB !== null) return pidA === pidB
   const nameA = normText(expectedName)
   const nameB = normText(currentName)
   if (nameA && nameB && nameA === nameB) return true

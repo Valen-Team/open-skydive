@@ -1,4 +1,3 @@
-import { resolveAxFocusTarget } from '../desktop/ax.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, statSync, readFileSync, symlinkSync, writeFileSync, chmodSync } from 'node:fs'
@@ -12,6 +11,8 @@ import {
   exportWorkflowJson,
   extractPlaceholders,
   extractWorkflowDraft,
+  findWorkflowByNameOrId,
+  isSameFocusOwner,
   importWorkflowJson,
   matchSemanticControl,
   parseWorkflowTrigger,
@@ -20,6 +21,8 @@ import {
   resolveWorkflowParams,
   validateWorkflow,
 } from '../src/workflows.mjs'
+import { resolveAxFocusTarget } from '../desktop/ax.mjs'
+import { requestText } from '../desktop/vision.mjs'
 import { createWorkflowRunner, createWorkflowStore } from '../desktop/workflows.mjs'
 
 function makeTempDir() {
@@ -1107,4 +1110,179 @@ test('resolveCanvasWorkflowStep preserves messageReview and resolves canvas sema
   assert.equal(res.action.x, 320)
   assert.equal(res.action.y, 780)
   assert.deepEqual(res.action.messageReview, { recipient: 'Team', text: 'Done' })
+})
+
+test('a saved draft cannot repeat private inputs in its name, id, effect, or literal template text', () => {
+  const text = 'Client Orion {{untrusted}}'
+  const { workflow } = extractWorkflowDraft({
+    goal: 'Type ' + text,
+    steps: [
+      { name: 'type', text, expectedEffect: 'Title becomes ' + text },
+      { name: 'key', key: 'enter', messageReview: { recipient: 'Alex {{contact}}', text } },
+    ],
+  })
+  assert.doesNotMatch(exportWorkflowJson(workflow), /orion|untrusted|Alex|contact/i)
+  assert.equal(workflow.params.length, 3)
+  assert.ok(workflow.params.every((param) => !param.defaultValue))
+})
+
+test('workflow scope, application and pending parameters are bound to the intended replay', async () => {
+  let workflow = validateWorkflow({ name: 'Write', scope: 'canvas', steps: [{ name: 'type', text: '{{title}}' }] })
+  const store = { get: () => workflow }
+  const session = new Session({ focusToken: () => 42 }, () => {})
+  session.config = { ...session.config, desktop: true }
+  const runner = createWorkflowRunner({ session, store, hasControl: () => true, getFocusName: () => 'Other' })
+  assert.throws(() => runner.trigger(workflow.id), /画布/)
+  assert.throws(() => validateWorkflow({ ...workflow, scope: 'unknown' }), /范围/)
+  assert.throws(() => findWorkflowByNameOrId([workflow, { ...workflow, id: 'copy' }], 'write'), /同名/)
+  assert.equal(isSameFocusOwner('123:42', 'App', '456:43', 'App'), false)
+  workflow = { ...workflow, scope: 'desktop', appHint: 'Notes' }
+  const id = workflow.id
+  const payload = { id, params: { title: 'Test' } }
+  assert.equal(runner.trigger(id).status, 'needs_params')
+  runner.cancelPendingParams()
+  assert.throws(() => runner.submitPendingParams(payload), /没有等待/)
+  runner.trigger(id)
+  workflow = { ...workflow, name: 'Changed' }
+  assert.throws(() => runner.submitPendingParams(payload), /已更改/)
+  assert.equal(session.task, undefined)
+  await runner.trigger(id, { providedParams: payload.params }).promise
+  assert.equal(session.state.phase, 'error')
+  assert.match(session.state.text, /当前应用/)
+})
+
+test('disambiguation rejects a recycled AX id even when another control has the same label', () => {
+  const step = { target: 'Save', role: 'button' }
+  const first = { id: 'a', name: 'Save', role: 'AXButton', context: 'Notes', x: 60, y: 40 }
+  const second = { ...first, id: 'b', context: 'Mail', x: 80 }
+  const choice = matchSemanticControl(step, makeAxObservation({ candidates: [first, second] }))
+  assert.equal(choice.status, 'ambiguous')
+  for (const change of [{ name: 'Send' }, { context: 'Mail' }, { x: 300 }, { role: 'link' }]) {
+    const next = makeAxObservation({ candidates: [{ ...first, ...change }, second] })
+    assert.equal(matchSemanticControl(step, next, { selectedCandidate: choice.candidates[0] }).status, 'stale')
+  }
+  assert.equal(matchSemanticControl({ ...step, context: 'Notes' }, makeAxObservation({ candidates: [second] })).status, 'not_found')
+})
+
+test('vision fallback has the native planner config but no local AX observations or other steps', async () => {
+  const privateControl = { id: 'a', name: 'Private local label', role: 'button', x: 60, y: 40 }
+  const observation = makeAxObservation({ candidates: [privateControl] })
+  const config = { mode: 'vision', localAx: true, axTree: false, desktop: true }
+  let call
+  const runner = createWorkflowRunner({
+    hasControl: () => true,
+    getLocalAx: () => ({ snapshot: async () => ({ ok: true, observation }) }),
+    hasAuthorizedVisionModel: () => true,
+    relocateWithVision: async (req) => { call = req },
+  })
+  const ctx = {
+    config, task: { workflow: { steps: [{ name: 'type', text: 'private value' }] } },
+    recordObservation: () => ({ promptControls: () => [privateControl] }),
+  }
+  const signal = new AbortController().signal
+  const [personalized] = renderWorkflowSteps({
+    name: 'Open profile', steps: [{ name: 'click', target: '{{client}}' }],
+  }, { client: 'Sensitive client name' })
+  const paused = await runner.resolveStep(personalized, 0, ctx, signal)
+  assert.equal(paused.reason, 'local_target_required')
+  assert.equal(call, undefined)
+  await runner.resolveStep({ name: 'click', target: 'Save', context: 'Private panel', role: 'AXButton' }, 0, ctx, signal)
+  assert.equal(call.task.config, config)
+  assert.match(requestText(call.task), /Save/)
+  assert.doesNotMatch(JSON.stringify(call.task) + requestText(call.task), /Private local label|private value|Private panel|AXButton/)
+})
+
+test('missing effect evidence or takeover during verification never repeats a dispatched step', async () => {
+  for (const interrupt of [false, true]) {
+    const actions = []
+    const session = new Session({ perform: async (a) => actions.push(a.name) }, () => {})
+    const workflow = validateWorkflow({
+      name: 'Verify', scope: 'canvas',
+      steps: [{ name: 'click', target: 'star', expectedEffect: 'Star changes' }, { name: 'click', target: 'reset' }],
+    })
+    const runner = createWorkflowRunner({
+      session, store: { get: () => workflow },
+      getCanvasControls: async () => {
+        if (!actions.length) return { star: { x: 200, y: 300 } }
+        if (interrupt) session.takeOver('paused')
+        return null
+      },
+    })
+    await runner.trigger(workflow.id).promise
+    assert.equal(session.state.phase, interrupt ? 'paused' : 'error')
+    await session.resume()
+    assert.deepEqual(actions, ['click'])
+  }
+})
+
+test('Windows workflow reads check the user ACL before loading saved data', () => {
+  const directory = makeTempDir()
+  try {
+    const store = createWorkflowStore({
+      directory, platform: 'win32',
+      windowsAcl: { getCurrentUserSid: () => 'user', readSddl: () => 'shared', verify: () => ({ ok: false }) },
+    })
+    writeFileSync(store.filePath, 'invalid JSON')
+    assert.throws(() => store.list(), /私有权限/)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('commands use names while UI selections and pending submissions use ids', () => {
+  const directory = makeTempDir()
+  try {
+    const store = createWorkflowStore({ directory })
+    const steps = [{ name: 'type', text: '{{value}}' }]
+    store.save({ id: 'original', name: 'Report', steps })
+    store.importJson(exportWorkflowJson({ id: 'Report', name: 'Other', steps }))
+    const runner = createWorkflowRunner({ store, session: { config: { desktop: false } } })
+    for (const voice of [false, true]) {
+      assert.equal(runner.handleCommand('run workflow Report', { voice }).workflow.id, 'original')
+      assert.throws(() => runner.handleCommand('run workflow original', { voice }), /未找到/)
+    }
+    assert.equal(runner.trigger('Report').workflow.name, 'Other')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('bound typing and keys stop on a different field, including a focus change during review', async () => {
+  const field = { id: 'title', name: 'Search', role: 'AXTextField', context: 'Header', x: 100, y: 50, focused: true }
+  for (const [step, change, afterReview] of [
+    [{ name: 'type', text: 'test' }, { name: 'Message' }, false],
+    [{ name: 'key', key: 'enter' }, { context: 'Composer' }, true],
+    [{ name: 'type', text: '@everyone' }, { role: 'button' }, true],
+  ]) {
+    const workflow = validateWorkflow({
+      name: 'Search', scope: 'desktop',
+      steps: [{ ...step, target: field.name, role: field.role, context: field.context }],
+    })
+    const performed = []
+    let approved = false
+    const session = new Session({
+      focusToken: () => 42,
+      perform: async (a) => performed.push(a),
+    }, (state) => {
+      if (state.phase === 'review') {
+        approved = true
+        queueMicrotask(() => session.review(state.id, true))
+      }
+    })
+    session.config = { ...session.config, desktop: true, mode: 'local', localAx: true, askPolicy: 'turbo' }
+    const runner = createWorkflowRunner({
+      session, store: { get: () => workflow }, hasControl: () => true, getFocusToken: () => 42,
+      getLocalAx: () => ({
+        snapshot: async () => ({
+          ok: true,
+          observation: makeAxObservation({ candidates: [afterReview && !approved ? field : { ...field, ...change }] }),
+        }),
+      }),
+    })
+    await runner.trigger(workflow.id).promise
+    assert.equal(approved, afterReview)
+    assert.equal(session.state.phase, 'error')
+    assert.match(session.state.text, /焦点/)
+    assert.deepEqual(performed, [])
+  }
 })
