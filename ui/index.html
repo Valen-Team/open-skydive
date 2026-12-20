@@ -48,10 +48,13 @@
         <p class="lead">语音在本机识别。只想打字？可以跳过这一步。</p>
         <div id="launchSpeech" class="between">
           <strong>1 · 离线中英语音</strong>
-          <button id="launchVoice">下载语音包</button>
+          <div class="voiceActions">
+            <button id="launchVoice">下载语音包</button>
+            <button id="launchImportVoice" type="button" class="setupLink">导入离线归档</button>
+          </div>
           <span id="launchVoiceState" role="status"></span>
         </div>
-        <p class="launchNote">从 GitHub 下载并校验，安装后可离线使用。</p>
+        <p id="launchSpeechNote" class="launchNote">从 GitHub 下载并校验，或导入本地 .tar.bz2 离线归档，安装后可离线使用。</p>
         <div class="between micCheck">
           <strong>2 · 测试麦克风</strong>
           <button id="checkMic" class="outline"><i data-icon="mic"></i><span id="checkMicLabel">开始检测</span></button>
@@ -284,7 +287,10 @@
       </details>
       <div class="setting" id="voiceBox" hidden>
         <span id="voiceLabel">离线语音</span>
-        <button id="downloadVoice" class="outline">下载语音包</button>
+        <div class="row voiceActions">
+          <button id="importVoice" type="button" class="outline">导入离线归档</button>
+          <button id="downloadVoice" class="outline">下载语音包</button>
+        </div>
       </div>
       <p id="voiceNote" role="status" hidden></p>
       <details id="liveBox" hidden>

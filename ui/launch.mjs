@@ -856,16 +856,35 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       $('checkPhrase').disabled = !caps.voice
     }
     if (!voiceState) return
-    const loading = voiceState === 'loading'
-    const failed = voiceState === 'failed'
+    const loading = voiceState === 'loading' || voiceState === 'importing'
+    const failed = voiceState === 'failed' || voiceState === 'importFailed'
     $('launchVoice').hidden = caps.voice || loading || !caps.canInstallVoice
-    $('launchVoice').textContent = failed ? t('重新下载') : (en ? 'Download' : t('下载语音包')) + ' · 134 MB'
+    $('launchImportVoice').hidden = caps.voice || loading || !caps.canInstallVoice
+    $('launchVoice').textContent = voiceState === 'failed' ? t('重新下载') : (en ? 'Download' : t('下载语音包')) + ' · 134 MB'
     $('launchVoice').title = t('从 GitHub 下载，仅用文字可跳过')
+    $('launchImportVoice').title = t('选择本地已下载的 .tar.bz2 语音归档，校验 SHA-256 后离线安装')
     $('launchVoiceState').hidden = !$('launchVoice').hidden && !failed
     $('launchVoiceState').textContent = t(
-      caps.voice ? '已就绪' : loading ? '正在下载并校验语音包…' : failed ? '下载失败' : '请检查语音包路径',
+      caps.voice
+        ? '已就绪'
+        : voiceState === 'importing'
+          ? '正在校验并导入离线语音包…'
+          : loading
+            ? '正在下载并校验语音包…'
+            : voiceState === 'importFailed'
+              ? '导入失败'
+              : failed
+                ? '下载失败'
+                : '请检查语音包路径',
     )
     $('launchVoiceState').dataset.ready = String(!!caps.voice)
+    if ($('launchSpeechNote')) {
+      $('launchSpeechNote').textContent = t(
+        caps.voice && caps.voiceSource === 'bundled'
+          ? '已内置中英语音包，断网即可离线使用。'
+          : '从 GitHub 下载并校验，或导入本地 .tar.bz2 离线归档，安装后可离线使用。',
+      )
+    }
   }
 
   function resetTest() {

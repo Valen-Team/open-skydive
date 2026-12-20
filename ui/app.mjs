@@ -1314,28 +1314,35 @@ function refreshSpeechPrefs() {
   }
 }
 
+let voiceError = ''
+
 function refreshVoice() {
   launch?.refresh(caps, voiceState)
-  const busy = voiceState === 'loading'
+  const busy = voiceState === 'loading' || voiceState === 'importing'
+  const failed = voiceState === 'failed' || voiceState === 'importFailed'
   $('voiceLabel').textContent = caps.voice
     ? en
       ? 'Offline speech · Ready'
       : '离线语音 · 已就绪'
     : t('离线语音')
-  $('downloadVoice').hidden = caps.voice || !caps.canInstallVoice
-  $('downloadVoice').disabled = busy
+  $('downloadVoice').hidden = $('importVoice').hidden = caps.voice || !caps.canInstallVoice
+  $('downloadVoice').disabled = $('importVoice').disabled = busy
   $('downloadVoice').textContent = t(voiceState === 'failed' ? '重新下载' : '下载语音包')
+  $('importVoice').textContent = t('导入离线归档')
   const note = $('voiceNote')
-  note.dataset.error = voiceState === 'failed' ? 'yes' : 'no'
+  note.dataset.error = failed ? 'yes' : 'no'
   note.hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   if (caps.voice) note.textContent = t('关闭设置，点击麦克风开始说话。再次点击波形可停止收音。')
+  else if (voiceState === 'importing') note.textContent = t('正在校验并导入离线语音包…')
   else if (busy) note.textContent = t('正在下载并校验语音包…')
+  else if (voiceState === 'importFailed')
+    note.textContent = t(voiceError || '离线语音归档校验失败，请确认文件完整且为官方中英语音包')
   else if (voiceState === 'failed') note.textContent = t('下载失败，请检查网络或镜像后重试')
   else if (!caps.canInstallVoice) note.textContent = t('请检查语音包路径')
   else
     note.textContent = en
-      ? 'Download 134 MB from GitHub to recognize Mandarin and English locally. Typing works without it.'
-      : '从 GitHub 下载 134 MB，在本机识别中文和英语。只打字可跳过。'
+      ? 'Download 134 MB from GitHub or import a local .tar.bz2 archive to recognize Mandarin and English locally. Typing works without it.'
+      : '从 GitHub 下载 134 MB，或导入本地 .tar.bz2 离线归档，在本机识别中文和英语。只打字可跳过。'
 }
 
 function refreshModels() {
@@ -2404,15 +2411,40 @@ if (native) {
   navigator.mediaDevices?.addEventListener?.('devicechange', refreshMicDevices)
   refreshMicDevices()
   $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
+    voiceError = ''
     voiceState = 'loading'
     refreshVoice()
     $('voiceNote').scrollIntoView({ block: 'nearest' })
     try {
       const info = await call('installVoice')
       caps.voice = info.voice
+      caps.voiceSource = info.voiceSource ?? caps.voiceSource
       voiceState = info.voice ? 'ready' : 'failed'
     } catch {
       voiceState = 'failed'
+    } finally {
+      refreshVoice()
+      refresh()
+      if (settingsOpen && !$('voiceNote').hidden) $('voiceNote').scrollIntoView({ block: 'nearest' })
+    }
+  }
+  $('launchImportVoice').onclick = $('importVoice').onclick = async () => {
+    voiceError = ''
+    voiceState = 'importing'
+    refreshVoice()
+    $('voiceNote').scrollIntoView({ block: 'nearest' })
+    try {
+      const info = await call('importVoice')
+      if (info?.canceled) {
+        voiceState = 'idle'
+      } else {
+        caps.voice = info.voice
+        caps.voiceSource = info.voiceSource ?? caps.voiceSource
+        voiceState = info.voice ? 'ready' : 'importFailed'
+      }
+    } catch (e) {
+      voiceError = String(e?.message || '').replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+      voiceState = 'importFailed'
     } finally {
       refreshVoice()
       refresh()

@@ -49,7 +49,7 @@ import { indexDeepSeek } from './deepseek-vision.mjs'
 import { ControlIndex } from './control-index.mjs'
 import { planWithGoalCheck, requiresSave } from './goal-check.mjs'
 import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
-import { modelFiles } from './speech.mjs'
+import { modelFiles, resolveVoice } from './speech.mjs'
 import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
 import { createUpdater } from './updater.mjs'
@@ -59,7 +59,7 @@ import { macScreenLocked } from './macos.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
 
-const { app, BrowserWindow, Menu, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
+const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
 const nativePlanner = (slot, provider) => createNativePlanner(slot, provider, screenshotSize)
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -155,13 +155,21 @@ const executedActions = new WeakMap()
 const send = (op, value) => {
   if (win && !win.isDestroyed()) win.webContents.send('event', op, value)
 }
+const activeVoice = () =>
+  resolveVoice({
+    voicePath: config.voicePath,
+    env: process.env,
+    resourcesPath: process.resourcesPath,
+    appRoot: root,
+  })
+const activeVoiceDir = () => activeVoice()?.dir
 const voiceTest = createVoiceTest({
   speech,
   audio,
   send,
   busy: () => testingMic || mic || ptt.isActive() || control || pendingPortal || session.controller,
   allowMic: () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'),
-  getConfig: () => ({ path: config.voicePath, speed: session.config.speed }),
+  getConfig: () => ({ path: activeVoiceDir(), speed: session.config.speed }),
 })
 function restrict(w) {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -1034,6 +1042,7 @@ function preferredWarmSpeed() {
 // Preload local recognizer weights in the background without opening the mic
 // or requesting audio capture permissions.
 function warmSpeech(speed = preferredWarmSpeed()) {
+  const voiceDir = activeVoiceDir()
   if (
     !speechWarmupEnabled ||
     mic ||
@@ -1043,12 +1052,12 @@ function warmSpeech(speed = preferredWarmSpeed()) {
     win.isDestroyed() ||
     !win.isVisible() ||
     win.isMinimized() ||
-    !modelFiles(config.voicePath)
+    !voiceDir
   )
     return false
   const started = performance.now()
   return speech.warm({
-    path: config.voicePath,
+    path: voiceDir,
     speed,
     onWarm: () => timing('speechWarm', started),
     onError: () => {},
@@ -1853,7 +1862,8 @@ async function startMic(options = false) {
     throw Error('麦克风权限未开启')
   }
   if (run !== voiceRun) return
-  if (!modelFiles(config.voicePath)) throw Error('运行 npm run voice:install 安装中英语音包')
+  const voiceDir = activeVoiceDir()
+  if (!voiceDir) throw Error('运行 npm run voice:install 安装中英语音包')
   audio.claimInput({
     id: 'local-mic',
     stop: (reason) => stopMic(reason),
@@ -1864,7 +1874,7 @@ async function startMic(options = false) {
     onset = new VoiceOnset(timing)
   }
   speech.start({
-    path: config.voicePath,
+    path: voiceDir,
     speed: session.config.speed,
     lookahead: isPtt
       ? false
@@ -1939,6 +1949,7 @@ function permissionHandlers() {
 
 function capabilities() {
   const axSupported = supportsAxTree()
+  const voice = activeVoice()
   return {
     connection: setup.status(),
     standby,
@@ -1951,7 +1962,8 @@ function capabilities() {
     fastDecider: fastProvider ? { name: fastProvider.name, model: fastProvider.model, endpoint: fastProvider.endpoint } : null,
     goalVerifier: goalVerifier ? { name: goalVerifier.name, endpoint: goalVerifier.endpoint } : null,
     defaultVisionSlot: defaultVisionSlot(config),
-    voice: !!modelFiles(config.voicePath),
+    voice: Boolean(voice),
+    voiceSource: voice?.source || null,
     speechWarmup: speechWarmupEnabled,
     speechWarmupDisabledByEnv: process.env.SKYDIVE_SPEECH_WARMUP === '0',
     tts: tts.status(),
@@ -2042,7 +2054,7 @@ function register() {
         case 'voiceTest':
           if (!Number.isSafeInteger(data?.id)) return false
           if (data.stop) return voiceTest.stop(data.id)
-          if (!modelFiles(config.voicePath)) return 'missing'
+          if (!activeVoiceDir()) return 'missing'
           return await voiceTest.start(data.id)
         case 'stopTts':
           return stopSpeaking('ui-stop')
@@ -2070,7 +2082,7 @@ function register() {
           }
           break
         case 'doctor':
-          return await runDoctor({ systemPreferences, config })
+          return await runDoctor({ systemPreferences, config, resourcesPath: process.resourcesPath, appRoot: root })
         case 'checkUpdate':
           return await updater.check()
         case 'setAutoUpdate':
@@ -2159,7 +2171,7 @@ function register() {
           return capabilities()
         case 'installVoice':
           if (selecting || installing || config.voicePath) throw Error('请检查语音包路径')
-          if (!modelFiles()) {
+          if (!activeVoiceDir()) {
             installing = true
             try {
               const download = promisify(execFile)(process.execPath, [join(root, 'tools', 'voice-install.mjs')], {
@@ -2182,6 +2194,35 @@ function register() {
           }
           warmSpeech()
           return capabilities()
+        case 'importVoice': {
+          if (selecting || installing || config.voicePath) throw Error('请检查语音包路径')
+          const picked = await dialog.showOpenDialog(win, {
+            title: '选择离线语音包归档 (.tar.bz2)',
+            properties: ['openFile'],
+            filters: [{ name: 'Speech Pack (.tar.bz2)', extensions: ['bz2'] }],
+          })
+          if (picked.canceled || !picked.filePaths?.[0]) return { ...capabilities(), canceled: true }
+          const archivePath = picked.filePaths[0]
+          if (!/\.tar\.bz2$/i.test(archivePath)) throw Error('请选择 .tar.bz2 格式的离线语音包归档')
+          installing = true
+          try {
+            await promisify(execFile)(process.execPath, [join(root, 'tools', 'voice-install.mjs'), archivePath], {
+              env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+              windowsHide: true,
+              timeout: 300000,
+              maxBuffer: 4 * 1024 * 1024,
+            })
+            if (!modelFiles()) throw Error('语音包缺少必要文件')
+          } catch (error) {
+            const detail = String(error?.stderr || error?.message || '')
+            if (detail.includes('校验失败')) throw Error('离线语音归档校验失败，请确认文件完整且为官方中英语音包')
+            throw Error('离线语音归档导入失败，请检查文件后重试')
+          } finally {
+            installing = false
+          }
+          warmSpeech()
+          return capabilities()
+        }
         case 'displays':
           return listDisplays(screen)
         case 'selectRegion':
@@ -2373,7 +2414,7 @@ else app.whenReady().then(async () => {
       isDesktopActive: () => !!control,
       isSelecting: () => !!selecting,
       hasGlobalShortcut: () => Boolean(shortcut || voiceShortcut),
-      canRevealListen: () => Boolean(modelFiles(config.voicePath) && !selecting),
+      canRevealListen: () => Boolean(activeVoiceDir() && !selecting),
       onStopAll: (reason) => suspendCaptureAndBridge(reason),
       onResumeDesktopGate: () => bridge?.resumeDesktop?.(),
       onRevealWindow: () => revealWindow(win),

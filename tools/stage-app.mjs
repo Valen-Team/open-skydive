@@ -1,19 +1,28 @@
 // Only the app and modules it loads at runtime belong in a distributable.
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { modelFiles, modelName, modelSha256 } from '../desktop/speech.mjs'
+import { resolveTarCommand } from './voice-install.mjs'
 
 export const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
 const read = (path) => JSON.parse(readFileSync(path, 'utf8'))
@@ -130,6 +139,34 @@ export async function sha256(file) {
   return hash.digest('hex')
 }
 
+export function sha256FileSync(file) {
+  const hash = createHash('sha256')
+  const fd = openSync(file, 'r')
+  const buffer = Buffer.allocUnsafe(1024 * 1024)
+  try {
+    for (;;) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+// Allowlist only inference-required model artifacts validated by modelFiles()
+// (which enforces regular, non-empty, non-symlink files including bpe.model).
+// Upstream test scripts (test_onnx.py) and sample audio (test_wavs/) are never bundled.
+export function collectBundledVoiceFiles(dir) {
+  const files = modelFiles(dir)
+  if (!files) throw Error('Incomplete or invalid speech model directory: ' + dir)
+  const selected = [files.tokens, files.encoder, files.decoder, files.joiner]
+  const bpe = join(dir, 'bpe.model')
+  if (existsSync(bpe)) selected.push(bpe)
+  return selected.map((source) => ({ name: basename(source), source }))
+}
+
 export async function verifyElectron(target, zip) {
   const pinned = manifest.devDependencies.electron
   const checksums = read(join(modules, 'electron/checksums.json'))
@@ -145,7 +182,15 @@ function copy(source, dest) {
 }
 
 // Pass no destination for --check. This checks all inputs without creating files.
-export function stageApp(target, app) {
+export function stageApp(target, app, options = {}) {
+  const {
+    withVoice = null,
+    resourcesDir = null,
+    expectedSha256 = modelSha256,
+    exec = execFileSync,
+    platform = process.platform,
+    env = process.env,
+  } = options || {}
   const { name, productName, version, license, type, main } = manifest
   if (!/^\d+\.\d+\.\d+$/.test(version) || lock[''].version !== version || main !== 'desktop/main.mjs')
     throw Error('Unexpected package metadata or stale lockfile')
@@ -153,11 +198,11 @@ export function stageApp(target, app) {
   const koffi = '@koromix/koffi-' + target
   const sherpa = 'sherpa-onnx-' + target.replace('win32-', 'win-')
   const bundled = []
-  function add(source, relative) {
+  function add(source, relativePath) {
     if (!lstatSync(source).isFile() || realpathSync(source) !== source)
       throw Error('Expected a regular file: ' + source)
-    if (app) copy(source, join(app, relative))
-    bundled.push(relative)
+    if (app) copy(source, join(app, relativePath))
+    bundled.push(relativePath)
   }
   for (const [dir, files] of Object.entries(sources))
     for (const file of files) add(join(root, dir, file), join(dir, file))
@@ -209,6 +254,58 @@ export function stageApp(target, app) {
   add(join(root, 'LICENSE'), 'LICENSE')
   add(join(root, 'docs/licenses/onnxruntime.txt'), 'LICENSE-onnxruntime.txt')
   add(join(root, 'tools/licenses/Apache-2.0.txt'), 'LICENSE-sherpa-onnx.txt')
+
+  if (withVoice) {
+    const voiceInput = resolve(String(withVoice))
+    const inputInfo = lstatSync(voiceInput, { throwIfNoEntry: false })
+    if (!inputInfo) throw Error('Speech pack input not found: ' + voiceInput)
+    if (inputInfo.isSymbolicLink()) throw Error('Speech pack input must not be a symbolic link: ' + voiceInput)
+
+    let voiceSourceDir = voiceInput
+    let tempExtractDir = null
+    try {
+      if (inputInfo.isFile()) {
+        if (sha256FileSync(voiceInput) !== String(expectedSha256).toLowerCase()) {
+          throw Error('语音模型校验失败: ' + voiceInput)
+        }
+        tempExtractDir = mkdtempSync(join(tmpdir(), 'skydive-stage-voice-'))
+        exec(resolveTarCommand({ platform, env }), ['-xjf', voiceInput, '-C', tempExtractDir], { windowsHide: true })
+        voiceSourceDir = join(tempExtractDir, modelName)
+      } else if (!inputInfo.isDirectory()) {
+        throw Error('Expected a speech archive (.tar.bz2) or model directory: ' + voiceInput)
+      }
+
+      const voiceEntries = collectBundledVoiceFiles(voiceSourceDir)
+      const noticeSource = join(root, 'docs/licenses/x-asr-notice.txt')
+      const licenseSource = join(root, 'tools/licenses/Apache-2.0.txt')
+      add(noticeSource, 'NOTICE-x-asr-model.txt')
+
+      const voiceDestDir = app
+        ? join(
+            resourcesDir
+              ? resolve(resourcesDir)
+              : basename(app) === 'app' && /^resources$/i.test(basename(dirname(app)))
+                ? dirname(app)
+                : join(app, 'resources'),
+            'voice',
+            modelName,
+          )
+        : null
+      const voiceRelBase = app ? relative(app, voiceDestDir) : join('resources', 'voice', modelName)
+
+      const addVoiceFile = (source, fileName) => {
+        if (voiceDestDir) copy(source, join(voiceDestDir, fileName))
+        bundled.push(join(voiceRelBase, fileName))
+      }
+
+      for (const entry of voiceEntries) addVoiceFile(entry.source, entry.name)
+      addVoiceFile(noticeSource, 'NOTICE-x-asr-model.txt')
+      addVoiceFile(licenseSource, 'LICENSE-x-asr-model.txt')
+    } finally {
+      if (tempExtractDir) rmSync(tempExtractDir, { recursive: true, force: true })
+    }
+  }
+
   if (app)
     writeFileSync(
       join(app, 'package.json'),

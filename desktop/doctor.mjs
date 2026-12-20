@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { tesseractEnv } from './ocr.mjs'
-import { modelFiles } from './speech.mjs'
+import { resolveVoice } from './speech.mjs'
 import { isWaylandPortalDisabled, isWaylandSession, waylandPortalHelperPath, waylandProbeEnv } from './wayland.mjs'
 import { pickOfflineVoice, probeLocalTts } from './tts.mjs'
 
@@ -275,10 +275,24 @@ export async function runDoctor({
   systemPreferences = null,
   config = null,
   exec = execFileAsync,
-  checkVoice = modelFiles,
+  checkVoice = null,
+  resourcesPath,
+  appRoot,
   checkTts = probeLocalTts,
 } = {}) {
-  const voiceReady = Boolean(checkVoice(config?.voicePath || env.SKYDIVE_ASR_DIR))
+  const resolvedVoice = checkVoice
+    ? null
+    : resolveVoice({ voicePath: config?.voicePath, env, resourcesPath, appRoot })
+  const voiceReady = checkVoice
+    ? Boolean(checkVoice(config?.voicePath || env.SKYDIVE_ASR_DIR))
+    : Boolean(resolvedVoice)
+  const voiceDetail = !voiceReady
+    ? 'not installed (optional)'
+    : resolvedVoice?.source === 'bundled'
+      ? 'Sherpa-ONNX (Mandarin & English) ready (bundled)'
+      : resolvedVoice?.source === 'env'
+        ? 'Sherpa-ONNX (Mandarin & English) ready (custom)'
+        : 'Sherpa-ONNX (Mandarin & English) ready'
   const waylandChecks = platform === 'linux' && isWaylandSession(env) ? [await checkWaylandPortal(exec, env)] : []
   const checks = [
     checkNode(nodeVersion),
@@ -289,7 +303,7 @@ export async function runDoctor({
       id: 'speech',
       label: 'Offline Speech Pack',
       status: voiceReady ? 'ok' : 'warn',
-      detail: voiceReady ? 'Sherpa-ONNX (Mandarin & English) ready' : 'not installed (optional)',
+      detail: voiceDetail,
       fix: voiceReady ? '' : 'Run `npm run voice:install` or click Settings → Download speech pack.',
     },
     await checkLocalTts(checkTts, platform, env),

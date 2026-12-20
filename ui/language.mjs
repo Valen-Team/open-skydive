@@ -23,6 +23,18 @@ const translations = {
   '语音在本机识别。只想打字？可以跳过这一步。': 'Speech recognition runs locally. Skip this step if you prefer typing.',
   '1 · 离线中英语音': '1 · English and Chinese',
   '从 GitHub 下载并校验，安装后可离线使用。': 'Download from GitHub and verify the files for offline use.',
+  '从 GitHub 下载并校验，或导入本地 .tar.bz2 离线归档，安装后可离线使用。':
+    'Download from GitHub and verify, or import a local .tar.bz2 archive for offline use.',
+  '已内置中英语音包，断网即可离线使用。': 'Built-in Mandarin and English speech pack ready for offline use.',
+  导入离线归档: 'Import archive',
+  '选择本地已下载的 .tar.bz2 语音归档，校验 SHA-256 后离线安装':
+    'Choose a downloaded .tar.bz2 archive, verify SHA-256, and install offline',
+  '正在校验并导入离线语音包…': 'Verifying and importing the offline speech archive…',
+  导入失败: 'Import failed',
+  '请选择 .tar.bz2 格式的离线语音包归档': 'Choose a .tar.bz2 offline speech archive.',
+  '离线语音归档校验失败，请确认文件完整且为官方中英语音包':
+    'Archive SHA-256 verification failed. Make sure the official speech archive is intact.',
+  '离线语音归档导入失败，请检查文件后重试': 'Failed to import the offline speech archive. Check the file and try again.',
   '2 · 测试麦克风': '2 · Test your microphone',
   已下载: 'Downloaded',
   开始检测: 'Test mic',

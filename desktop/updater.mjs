@@ -25,7 +25,7 @@ const VERSION_RE = /^\d+\.\d+\.\d+$/
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const MAX_REDIRECTS = 5
 const MAX_METADATA_BYTES = 1024 * 1024
-const MAX_UPDATE_BYTES = 300 * 1024 * 1024
+export const MAX_UPDATE_BYTES = 600 * 1024 * 1024
 const CHECK_TIMEOUT_MS = 15000
 const IDLE_TIMEOUT_MS = 30000
 const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
@@ -260,7 +260,7 @@ async function streamVerifiedDownload(
   fetchImpl,
   rawUrl,
   destFile,
-  { expectedSha256, allowLoopbackHttp = false, idleTimeoutMs = IDLE_TIMEOUT_MS, onProgress } = {},
+  { expectedSha256, allowLoopbackHttp = false, idleTimeoutMs = IDLE_TIMEOUT_MS, maxUpdateBytes = MAX_UPDATE_BYTES, onProgress } = {},
 ) {
   const expected = String(expectedSha256 || '').toLowerCase()
   if (!DIGEST_RE.test(expected)) throw Error('更新包缺少有效的 SHA-256 校验值')
@@ -302,7 +302,7 @@ async function streamVerifiedDownload(
     }
     const rawLen = response.headers?.get?.('content-length')
     const total = /^\d+$/.test(rawLen ?? '') ? Number(rawLen) : undefined
-    if (total != null && total > MAX_UPDATE_BYTES) throw Error('更新包体积超过安全上限')
+    if (total != null && total > maxUpdateBytes) throw Error('更新包体积超过安全上限')
     reader = response.body?.getReader?.()
     if (!reader) throw Error('更新响应为空')
     const tempFile = `${destFile}.part-${randomUUID()}`
@@ -316,7 +316,7 @@ async function streamVerifiedDownload(
         arm()
         if (done) break
         if (!value?.byteLength) continue
-        if (received + value.byteLength > MAX_UPDATE_BYTES) throw Error('更新包体积超过安全上限')
+        if (received + value.byteLength > maxUpdateBytes) throw Error('更新包体积超过安全上限')
         if (total != null && received + value.byteLength > total) throw Error('更新包大小异常')
         let offset = 0
         while (offset < value.byteLength) {
@@ -368,6 +368,7 @@ export function createUpdater({
   spawnImpl = spawn,
   installTarget,
   checkTimeoutMs = CHECK_TIMEOUT_MS,
+  maxUpdateBytes = MAX_UPDATE_BYTES,
   onStatus,
   quit = () => {},
 } = {}) {
@@ -566,6 +567,7 @@ export function createUpdater({
         await streamVerifiedDownload(fetchImpl, latest.asset.url, dest, {
           expectedSha256: latest.asset.sha256,
           allowLoopbackHttp,
+          maxUpdateBytes,
           onProgress(received, total) {
             const pct = total ? Math.min(99, Math.floor((received / total) * 100)) : null
             if (pct !== state.progress) emit({ progress: pct })

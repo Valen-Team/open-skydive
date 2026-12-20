@@ -1,21 +1,25 @@
-import { readdirSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { voiceDraft } from './voice-intent.mjs'
 
 export const modelName = 'sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05'
 export const modelSha256 = '8a6fca056e1a342546edd78be4d50274e2c01898e7b8ae8fc336f6410319c399'
 export const voiceHome = join(homedir(), '.cache', 'open-skydive')
 export const defaultModel = join(voiceHome, modelName)
+const defaultAppRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 
 function nonEmptyFile(path) {
-  const info = statSync(path, { throwIfNoEntry: false })
+  const info = lstatSync(path, { throwIfNoEntry: false })
   return Boolean(info?.isFile() && info.size > 0)
 }
 
 export function modelFiles(dir = defaultModel) {
-  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return
+  if (!dir || typeof dir !== 'string') return
+  const dirInfo = lstatSync(dir, { throwIfNoEntry: false })
+  if (!dirInfo?.isDirectory()) return
   const names = readdirSync(dir)
   const files = { tokens: join(dir, 'tokens.txt') }
   for (const component of ['encoder', 'decoder', 'joiner']) {
@@ -23,7 +27,83 @@ export function modelFiles(dir = defaultModel) {
     if (!match) return
     files[component] = join(dir, match)
   }
-  if (Object.values(files).every(nonEmptyFile)) return files
+  if (!Object.values(files).every(nonEmptyFile)) return
+  if (names.includes('bpe.model') && !nonEmptyFile(join(dir, 'bpe.model'))) return
+  return files
+}
+
+export function bundledVoiceDirs({ resourcesPath, appRoot } = {}) {
+  const candidates = []
+  const add = (dir) => {
+    if (dir && !candidates.includes(dir)) candidates.push(dir)
+  }
+  const resolvedResources =
+    resourcesPath === undefined
+      ? typeof process.resourcesPath === 'string' && process.resourcesPath
+        ? process.resourcesPath
+        : ''
+      : typeof resourcesPath === 'string'
+        ? resourcesPath.trim()
+        : ''
+  if (resolvedResources) add(join(resolvedResources, 'voice', modelName))
+
+  const resolvedAppRoot =
+    appRoot === undefined ? defaultAppRoot : typeof appRoot === 'string' ? appRoot.trim() : ''
+  if (resolvedAppRoot) {
+    // Support packaged CLI/worker invocations (e.g. ELECTRON_RUN_AS_NODE=1) where
+    // process.resourcesPath may be absent while appRoot is <resources>/app.
+    if (basename(resolvedAppRoot) === 'app' && /^resources$/i.test(basename(dirname(resolvedAppRoot)))) {
+      add(join(dirname(resolvedAppRoot), 'voice', modelName))
+    }
+    add(join(resolvedAppRoot, 'resources', 'voice', modelName))
+  }
+  return candidates
+}
+
+function resolveUserCacheDir({ env = process.env } = {}) {
+  const baseHome =
+    env === process.env
+      ? homedir()
+      : (typeof env?.HOME === 'string' && env.HOME.trim()) ||
+        (typeof env?.USERPROFILE === 'string' && env.USERPROFILE.trim()) ||
+        ''
+  return baseHome ? join(baseHome, '.cache', 'open-skydive', modelName) : ''
+}
+
+// Strict resolution priority:
+// 1. Explicit SKYDIVE_ASR_DIR override (never silently falls back when misconfigured)
+// 2. User cache (~/.cache/open-skydive/<modelName>) validated by modelFiles()
+// 3. Bundled voice resource directory (process.resourcesPath/voice/<modelName> or app resources/voice/<modelName>)
+export function resolveVoice(input = {}) {
+  const opts = typeof input === 'string' ? { voicePath: input } : input || {}
+  const env = opts.env ?? process.env
+  const rawExplicit =
+    typeof opts.voicePath === 'string'
+      ? opts.voicePath
+      : typeof env?.SKYDIVE_ASR_DIR === 'string'
+        ? env.SKYDIVE_ASR_DIR
+        : ''
+  const explicit = rawExplicit.trim()
+  if (explicit) {
+    const files = modelFiles(explicit)
+    return files ? { dir: explicit, source: 'env', files } : null
+  }
+
+  const cachedDir = resolveUserCacheDir({ env })
+  if (cachedDir) {
+    const cachedFiles = modelFiles(cachedDir)
+    if (cachedFiles) return { dir: cachedDir, source: 'cache', files: cachedFiles }
+  }
+
+  for (const bundledDir of bundledVoiceDirs({ resourcesPath: opts.resourcesPath, appRoot: opts.appRoot })) {
+    const bundledFiles = modelFiles(bundledDir)
+    if (bundledFiles) return { dir: bundledDir, source: 'bundled', files: bundledFiles }
+  }
+  return null
+}
+
+export function resolveVoiceDir(input = {}) {
+  return resolveVoice(input)?.dir
 }
 
 export function endpointSilence(speed) {
@@ -133,7 +213,8 @@ class ShortCommandHint {
 
 export class Speech {
   constructor(dir, onText, speed = 'normal') {
-    const files = modelFiles(dir)
+    const resolvedDir = dir || resolveVoiceDir()
+    const files = resolvedDir ? modelFiles(resolvedDir) : undefined
     if (!files) throw Error('缺少本地语音包，请运行 npm run voice:install')
     const { tokens, ...transducer } = files
     const { OnlineRecognizer } = createRequire(import.meta.url)('sherpa-onnx-node')

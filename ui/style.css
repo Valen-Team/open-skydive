@@ -1852,6 +1852,15 @@ body:not(.desktop) #status {
   padding: 14px 0 9px;
   font-size: 13px;
 }
+.voiceActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.voiceActions:not(:has(> :not([hidden]))) {
+  display: none;
+}
 #launchSpeech > span:first-child {
   font-weight: 550;
   display: inline-flex;

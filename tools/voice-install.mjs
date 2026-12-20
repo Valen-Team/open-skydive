@@ -1,6 +1,17 @@
 // Download only on explicit request. Never extract an unverified model.
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs'
-import { join, resolve, win32 } from 'node:path'
+import {
+  createReadStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+} from 'node:fs'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
@@ -41,38 +52,119 @@ function voiceSettings(env, file) {
   }
 }
 
+async function fileDigest(file) {
+  const hash = createHash('sha256')
+  for await (const data of createReadStream(file)) hash.update(data)
+  return hash.digest('hex')
+}
+
+export function parseVoiceInstallArgs(argv = []) {
+  let archive
+  let target
+  let downloadOnly
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--target' || arg.startsWith('--target=')) {
+      const value = arg.includes('=') ? arg.slice('--target='.length) : argv[++i]
+      if (!value || value.startsWith('--')) throw Error('Missing value for --target')
+      target = value
+    } else if (arg === '--archive' || arg.startsWith('--archive=')) {
+      const value = arg.includes('=') ? arg.slice('--archive='.length) : argv[++i]
+      if (!value || value.startsWith('--')) throw Error('Missing value for --archive')
+      archive = value
+    } else if (arg === '--download-only' || arg.startsWith('--download-only=')) {
+      const value = arg.includes('=') ? arg.slice('--download-only='.length) : argv[++i]
+      if (!value || value.startsWith('--')) throw Error('Missing value for --download-only')
+      downloadOnly = value
+    } else if (arg.startsWith('--')) {
+      throw Error('Unknown option: ' + arg)
+    } else if (!archive) {
+      archive = arg
+    } else {
+      throw Error('Unexpected argument: ' + arg)
+    }
+  }
+  if (downloadOnly && (archive || target)) {
+    throw Error('--download-only cannot be combined with --archive or --target')
+  }
+  return { archive, target, downloadOnly }
+}
+
 export async function installVoice({
   archive,
+  downloadOnly,
   envFile = new URL('../.env', import.meta.url),
   fetchImpl = fetch,
   exec = execFileSync,
   platform = process.platform,
   env = process.env,
   exists = existsSync,
-  home = voiceHome,
+  home,
   target = defaultModel,
   expectedSha256 = modelSha256,
   checkFiles = modelFiles,
   log = console.log,
 } = {}) {
-  if (checkFiles(target)) {
-    log('本地语音包已就绪', target)
+  const expected = String(expectedSha256).toLowerCase()
+  if (downloadOnly) {
+    const dest = resolve(downloadOnly)
+    const info = lstatSync(dest, { throwIfNoEntry: false })
+    if (info?.isDirectory()) throw Error('Expected a file path for --download-only, not a directory: ' + dest)
+    if (info?.isFile() && (await fileDigest(dest)) === expected) {
+      log('离线语音归档已就绪', dest)
+      return false
+    }
+    const parent = dirname(dest)
+    mkdirSync(parent, { recursive: true })
+    const temp = mkdtempSync(join(parent, 'download-'))
+    try {
+      const staged = join(temp, 'speech.tar.bz2')
+      await downloadVoiceArchive({
+        url: voiceArchiveUrl(modelName),
+        file: staged,
+        expectedSha256: expected,
+        env: voiceSettings(env, envFile),
+        fetchImpl,
+        log,
+      })
+      rmSync(dest, { force: true })
+      renameSync(staged, dest)
+      log('离线语音归档下载完成', dest)
+      return true
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }
+
+  const resolvedTarget = resolve(target)
+  const resolvedHome = home ? resolve(home) : dirname(resolvedTarget)
+  if (checkFiles(resolvedTarget)) {
+    log('本地语音包已就绪', resolvedTarget)
     return false
   }
-  mkdirSync(home, { recursive: true })
-  const temp = mkdtempSync(join(home, 'download-'))
+  const targetInfo = lstatSync(resolvedTarget, { throwIfNoEntry: false })
+  if (
+    targetInfo?.isDirectory() &&
+    resolvedTarget !== resolve(defaultModel) &&
+    basename(resolvedTarget) !== modelName &&
+    readdirSync(resolvedTarget).length > 0
+  ) {
+    throw Error('Refusing to overwrite non-empty directory: ' + resolvedTarget)
+  }
+  mkdirSync(resolvedHome, { recursive: true })
+  const temp = mkdtempSync(join(resolvedHome, 'download-'))
   try {
     const file = archive ? resolve(archive) : join(temp, 'speech.tar.bz2')
     if (archive) {
-      const hash = createHash('sha256')
-      for await (const data of createReadStream(file)) hash.update(data)
-      if (hash.digest('hex') !== expectedSha256) throw Error('语音模型校验失败')
+      const info = lstatSync(file, { throwIfNoEntry: false })
+      if (!info?.isFile()) throw Error('离线语音归档无效')
+      if ((await fileDigest(file)) !== expected) throw Error('语音模型校验失败')
     } else {
       // Check each source before accepting it, so a bad mirror can be skipped.
       await downloadVoiceArchive({
         url: voiceArchiveUrl(modelName),
         file,
-        expectedSha256,
+        expectedSha256: expected,
         env: voiceSettings(env, envFile),
         fetchImpl,
         log,
@@ -81,9 +173,9 @@ export async function installVoice({
     exec(resolveTarCommand({ platform, env, exists }), ['-xjf', file, '-C', temp], { windowsHide: true })
     const dir = join(temp, modelName)
     if (!checkFiles(dir)) throw Error('语音包缺少必要文件')
-    rmSync(target, { recursive: true, force: true })
-    renameSync(dir, target)
-    log('语音包安装完成', target)
+    rmSync(resolvedTarget, { recursive: true, force: true })
+    renameSync(dir, resolvedTarget)
+    log('语音包安装完成', resolvedTarget)
     return true
   } finally {
     rmSync(temp, { recursive: true, force: true })
@@ -100,5 +192,6 @@ function isMain() {
 }
 
 if (isMain()) {
-  await installVoice({ archive: process.argv[2] })
+  const { archive, target, downloadOnly } = parseVoiceInstallArgs(process.argv.slice(2))
+  await installVoice({ archive, ...(target && { target }), ...(downloadOnly && { downloadOnly }) })
 }
