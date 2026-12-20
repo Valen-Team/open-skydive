@@ -1,44 +1,49 @@
 # Open Skydive performance
 
-## 30-task public benchmark & same-machine macOS measurements
+## 30-task public benchmark
 
-Run the reproducible 30-task suite from a source checkout (see [tools/benchmark-suite.mjs](../tools/benchmark-suite.mjs) and [tests/benchmark-suite.test.mjs](../tests/benchmark-suite.test.mjs)):
+Run the [suite](../tools/benchmark-suite.mjs) with Node 24 after `npm ci`. To compare two builds, use the same script on the same host. The release tag predates the script. This example extracts the tag into a temporary directory and uses the current dependencies because the two lockfiles are identical.
 
 ```sh
-# Run all 6 categories (30 tasks) and print a provenance-separated Markdown report
-node tools/benchmark-suite.mjs
-
-# Compare against a same-hardware baseline JSON (cross-hardware speedup ratios are disabled)
-node tools/benchmark-suite.mjs --baseline path/to/baseline.json --out-json out/bench.json --out-md out/bench.md
+baseline=$(mktemp -d)
+git diff --exit-code v0.6.2 HEAD -- package.json package-lock.json
+git archive v0.6.2 src desktop tools package.json | tar -x -C "$baseline"
+ln -s "$PWD/node_modules" "$baseline/node_modules"
+cp tools/benchmark-suite.mjs "$baseline/tools/"
+node "$baseline/tools/benchmark-suite.mjs" --out-json out/v0.6.2.json
+node tools/benchmark-suite.mjs --baseline out/v0.6.2.json --out-json out/bench.json --out-md out/bench.md
 ```
 
-> **Strict provenance separation:** Results are always partitioned into `real_device`, `controlled_fixture`, `simulated_protocol`, and `external_service`. Controlled local fixtures and simulated protocol harnesses are **never** presented as real third-party desktop application success rates, and latency deltas are disabled whenever baseline hardware metadata is missing or differs.
+With no flags, the script prints Markdown. Add `--skip-speech` to both commands to omit speech timings. All 30 tasks still run against text, controlled observations or simulated inputs. Missing features count as `unsupported`. A failed task, duplicate input or action after cancellation makes the command exit with a nonzero status. See the [schema and comparison tests](../tests/benchmark-suite.test.mjs).
 
-### Same-machine macOS baseline run (`v0.6.2` · `101868509345`)
+### Same-machine macOS measurements
 
-Measured on **macOS 26.7.3 (Build 25G342)**, **Apple M2 (`arm64`)**, **16.0 GiB RAM**, **Node v24.2.0**, **Electron 45.7.0** with the `134 MB` local Sherpa-ONNX Zipformer pack installed:
+Both runs used macOS 26.7.3 (25G342), Apple M2 (`arm64`), 16 GiB RAM, Node v24.2.0 and the 134 MB local Zipformer pack. The project pins Electron 45.7.0. The comparison uses the **v0.6.2 release tag** (`359eb29`) and the **source tree after #164** (`6a47902`). The later development commit `1018685` already includes the NVIDIA NIM preset.
 
-| Category (30 tasks total) | Total | Passed | Failed | Unsupported (v0.7.0) | Untested | Provenance sources |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 1. Local short voice commands | 5 | 5 | 0 | 0 | 0 | `controlled_fixture` (4), `simulated_protocol` (1) |
-| 2. Control numbering & same-name disambiguation | 5 | 0 | 0 | 5 | 0 | `simulated_protocol` (5) |
-| 3. Single-step visual or control grounding | 5 | 3 | 0 | 2 | 0 | `controlled_fixture` (1), `simulated_protocol` (4) |
-| 4. Voice pauses, self-repair & cancellation | 5 | 5 | 0 | 0 | 0 | `controlled_fixture` (3), `simulated_protocol` (2) |
-| 5. Multi-step (5+ steps) & parameterized workflow replay | 6 | 3 | 0 | 3 | 0 | `simulated_protocol` (6) |
-| 6. Guided walkthroughs & background search | 4 | 0 | 0 | 4 | 0 | `controlled_fixture` (2), `simulated_protocol` (2) |
-| **Combined (see provenance column)** | **30** | **16** | **0** | **14** | **0** | `controlled_fixture`: 8/10 passed (2 unsupported); `simulated_protocol`: 8/20 passed (12 unsupported); `real_device` tasks: 0; `external_service`: 0 |
+| Category | Tasks | v0.6.2 passed | After #164 passed | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| Local short voice commands | 5 | 5 | 5 | 4 controlled fixtures, 1 simulated protocol |
+| Control numbers and duplicate names | 5 | 0 | 5 | 5 simulated protocols |
+| Single-step visual or control grounding | 5 | 3 | 5 | 1 controlled fixture, 4 simulated protocols |
+| Pauses, self-repair and cancellation | 5 | 5 | 5 | 3 controlled fixtures, 2 simulated protocols |
+| Multi-step tasks and workflow replay | 6 | 3 | 3 | 6 simulated protocols |
+| Guided walkthroughs and background search | 4 | 0 | 4 | 2 controlled fixtures, 2 simulated protocols |
+| **Total** | **30** | **16** | **27** | **0 failures in either run. 14 and 3 unsupported respectively.** |
 
-| Latency / safety metric | Provenance | n | P50 | P95 | Same-machine v0.6.2 frozen baseline & notes |
-| --- | --- | ---: | ---: | ---: | --- |
-| First trial local command planning | `controlled_fixture` | 1 | 0.12 ms | 0.12 ms | Excludes OS permission dialogs and user reading time; missing in earlier frozen baseline |
-| Local speech cold start (ONNX load) | `real_device` | 1 | 1,452.21 ms | 1,452.21 ms | Full cold `new Speech()` ONNX load of `134 MB` Zipformer on Apple M2 (earlier `0.47 ms` baseline measured warm stream init only; not cross-comparable) |
-| Local speech warm start (stream reset) | `real_device` | 9 | 0.42 ms | 0.47 ms | Warm stream reset on preloaded Zipformer (`0.03 ms` P50 / `0.04 ms` P95 in earlier single-stream check) |
-| Speech end to first correct local proposal | `controlled_fixture` | 3 | 101.13 ms | 103.88 ms | Synthetic macOS `say` TTS (`向下滚动`, `scroll down`, `向上滚动`) fed to real local Zipformer + `quickPlan` (frozen baseline: `131.21 ms` P50 / `186.9 ms` P95 across 2 matched phrases) |
-| Virtual pointer borrow & return | `simulated_protocol` | 15 | 18.13 ms | 18.79 ms | Simulated pointer driver loop (frozen baseline: `16.84 ms` P50 / `26.27 ms` P95); not a physical OS cursor latency measurement |
-| Interrupt (`Esc` / `stop`) to halted state | `simulated_protocol` | 15 | 0.09 ms | 0.42 ms | Simulated `Session.stop()` from review phase (frozen baseline: `0 ms` rounded) |
-| Mean explicit confirmations | `simulated_protocol` | 2 | 0.50 (mean) | — | Across simulated 5-step Smart sequence and Turbo safety-floor rejection |
-| Duplicate inputs (target `0`) | `simulated_protocol` | — | **0** | — | PASS |
-| Post-cancel actions (target `0`) | `simulated_protocol` | — | **0** | — | PASS |
+The `controlled_fixture` results were 8/10 and 10/10. The `simulated_protocol` results were 8/20 and 17/20. The three cases still unsupported at `6a47902` require [saved workflows](https://github.com/Valen-Team/open-skydive/pull/165). Neither run counts any `real_device` or `external_service` tasks. These totals measure automated coverage. Real desktop success rates remain unmeasured.
+
+A separate run against the [#165 source snapshot](https://github.com/Valen-Team/open-skydive/commit/46ae30fda135fbdb0348d1651de43e866c42333c) with `--skip-speech` passed **30/30** (10 controlled fixtures and 20 simulated protocols), including all three workflow cases. It recorded zero duplicate inputs and zero post-cancel actions. The timing table below covers only the release tag and `6a47902`.
+
+| Timing (ms) | Source | Samples per build | v0.6.2 P50 / P95 | After #164 P50 / P95 |
+| --- | --- | ---: | ---: | ---: |
+| First local command plan | `controlled_fixture` | 1 | 0.77 / 0.77 | 1.40 / 1.40 |
+| Speech cold start (ONNX load) | `real_device` | 1 | 1499.83 / 1499.83 | 1442.34 / 1442.34 |
+| Speech warm start (stream reset) | `real_device` | 9 | 0.40 / 0.45 | 0.41 / 0.42 |
+| End of synthetic audio to first correct local proposal | `controlled_fixture` | 3 | 110.18 / 128.78 | 109.75 / 119.94 |
+| Pointer borrow and return | `simulated_protocol` | 15 | 17.19 / 17.44 | 17.19 / 17.49 |
+| Esc or stop from the review state | `simulated_protocol` | 15 | 0.11 / 0.29 | 0.16 / 0.39 |
+
+Each run averaged **0.5 confirmations** across two simulated sequences, with **0 duplicate inputs** and **0 post-cancel actions**. The speech fixture feeds macOS `say` audio for “向下滚动”, “scroll down” and “向上滚动” into the local recognizer. The first plan is timed before speech trials, excluding OS dialogs and reading time. A single sample gives no estimate of timing variability. The comparator suppresses latency deltas when OS, CPU, architecture or RAM metadata is missing or differs, when evidence sources differ, or when the older cold-start timer measured stream setup.
 
 ### Issue `#144`–`#148` verification & pending evidence matrix
 
