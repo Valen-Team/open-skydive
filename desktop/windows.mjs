@@ -75,6 +75,9 @@ function user32() {
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
   const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
   const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
+  const point = koffi.struct({ x: 'int32_t', y: 'int32_t' })
+  const windowFromPoint = lib.func('WindowFromPoint', 'uintptr_t', [point])
+  const ancestor = lib.func('uintptr_t GetAncestor(uintptr_t, uint32_t)')
   const rectBuf = Buffer.alloc(16)
   const gui = Buffer.alloc(GUI_THREAD_INFO_SIZE)
   const info = Buffer.alloc(8)
@@ -92,6 +95,7 @@ function user32() {
       return right > left && bottom > top ? { left, top, right, bottom } : null
     },
     current: lib.func('uintptr_t GetForegroundWindow()'),
+    rootAt: (pos) => ancestor(windowFromPoint(pos), 2), // GA_ROOT
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
@@ -260,6 +264,11 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
 
   return {
     foreground,
+    trialWindowAt(pos, id) {
+      if (closed) return null
+      const hit = windowId(api.rootAt(screen.dipToScreenPoint(pos)))
+      return hit === id ? hit : null
+    },
     focusName(target) {
       const [hwnd, pid] = target.split(':')
       if (!closed && windowId(BigInt(hwnd)) === target) return api.processName?.(Number(pid))

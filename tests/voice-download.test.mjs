@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   MIRROR_PREFIXES,
+  VoiceSourceError,
   downloadVoiceArchive,
   probeSource,
   rankSources,
@@ -223,7 +224,7 @@ test('downloadVoiceArchive rejects an incomplete response and an unreachable net
         log: () => {},
         probeTimeoutMs: 200,
       }),
-      /无法连接 GitHub 或镜像/,
+      (error) => error instanceof VoiceSourceError && /无法连接 GitHub 或镜像/.test(error.message),
     )
   } finally {
     rmSync(directory, { recursive: true, force: true })
@@ -235,6 +236,31 @@ function fixture(t) {
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   return { url: modelUrl, file: join(directory, 'speech.tar.bz2'), env: {}, expectedSha256, log() {} }
 }
+
+test('a local file error is not reported as a failed download source', async (t) => {
+  const options = fixture(t)
+  await assert.rejects(
+    downloadVoiceArchive({
+      ...options,
+      file: join(options.file, 'missing', 'archive'),
+      fetchImpl: async () => new Response(payload),
+    }),
+    { code: 'ENOENT' },
+  )
+})
+
+test('a truncated direct download retries with a fresh file', async (t) => {
+  const options = fixture(t)
+  let attempts = 0
+  await downloadVoiceArchive({
+    ...options,
+    fetchImpl: async () => new Response(++attempts === 1 ? payload.subarray(0, 2) : payload, {
+      headers: { 'content-length': String(payload.length) },
+    }),
+  })
+  assert.equal(attempts, 2)
+  assert.deepEqual(readFileSync(options.file), payload)
+})
 
 test('a single direct or custom URL skips probing, retries temporary failures and accepts HTTPS redirects', async (t) => {
   const options = fixture(t)

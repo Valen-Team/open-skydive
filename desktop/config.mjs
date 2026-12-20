@@ -7,6 +7,7 @@ import { DEFAULT_GEMINI_MODEL, GEMINI_ORIGIN, normalizeGeminiModel } from './gem
 import { isOllamaCloudModel } from './local-discovery.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
+import { inspectApiKey } from '../src/key-detect.mjs'
 import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
 
 function endpoint(base, suffix) {
@@ -31,6 +32,19 @@ export function loadConfig(file, env = process.env) {
   const proxy = Boolean(opts.BASE_URL)
   const responses = endpoint(opts.BASE_URL || opts.OPENAI_BASE_URL || 'https://api.openai.com', 'responses')
   const token = (proxy ? opts.AUTH_TOKEN : opts.OPENAI_API_KEY)?.trim()
+  const explicitProvider = opts.SKYDIVE_PROVIDER?.trim() || ''
+  // Explicit official OpenAI API key boundary (for 05 OpenAI Realtime):
+  // never treat proxy AUTH_TOKEN, custom OPENAI_BASE_URL/path, ChatGPT subscription, or recognized third-party keys as official OpenAI keys.
+  const rawOpenAiKey = opts.OPENAI_API_KEY?.trim() || ''
+  const explicitOpenAiKey =
+    !proxy &&
+    responses.origin === 'https://api.openai.com' &&
+    responses.pathname === '/v1/responses' &&
+    (!explicitProvider || explicitProvider === 'openai') &&
+    rawOpenAiKey &&
+    inspectApiKey(rawOpenAiKey).kind !== 'suggested'
+      ? rawOpenAiKey
+      : ''
   const model = opts.SKYDIVE_MODEL?.trim() || (proxy ? 'deepseek-v4.1-flash' : DEFAULT_OPENAI_MODEL)
   const alternate = opts.SKYDIVE_ALTERNATE_MODEL?.trim()
   const profile = (name) => ({
@@ -74,7 +88,26 @@ export function loadConfig(file, env = process.env) {
   const codexEnabled = opts.SKYDIVE_CODEX_ENABLED === '1'
   const codexModel = opts.SKYDIVE_CODEX_MODEL?.trim() || ''
   const codexEffort = opts.SKYDIVE_CODEX_EFFORT?.trim() || 'low'
+  const inferredProvider =
+    explicitProvider ||
+    (proxy
+      ? 'proxy'
+      : explicitOpenAiKey
+        ? 'openai'
+        : opts.DEEPSEEK_API_KEY?.trim()
+          ? 'deepseek'
+          : geminiKey
+            ? 'gemini'
+            : anthropicKey
+              ? 'anthropic'
+              : chatBase
+                ? 'chat'
+                : codexEnabled
+                  ? 'codex'
+                  : '')
   return {
+    provider: inferredProvider,
+    explicitOpenAiKey,
     responses,
     ...profile(model),
     alternate: alternate && alternate !== model ? profile(alternate) : null,
@@ -107,7 +140,21 @@ export function loadConfig(file, env = process.env) {
     jevModel: opts.JEV_MODEL?.trim() || 'jev-latest',
     typesafeKey: opts.TYPESAFE_API_KEY?.trim() || opts.JEV_API_KEY?.trim() || '',
     voicePath: opts.SKYDIVE_ASR_DIR?.trim() || undefined,
+    customVoiceSource: Boolean(opts.SKYDIVE_VOICE_URL || opts.SKYDIVE_GITHUB_MIRRORS),
   }
+}
+
+export function hasExplicitOpenAiKey(config) {
+  return Boolean(
+    config &&
+      !config.usesProxy &&
+      config.responses?.origin === 'https://api.openai.com' &&
+      config.responses?.pathname === '/v1/responses' &&
+      typeof config.explicitOpenAiKey === 'string' &&
+      config.explicitOpenAiKey.length > 0 &&
+      inspectApiKey(config.explicitOpenAiKey).kind !== 'suggested' &&
+      (!config.provider || config.provider === 'openai'),
+  )
 }
 
 const chatReady = (config) =>

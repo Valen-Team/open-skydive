@@ -39,6 +39,7 @@ const sources = {
     'bridge.mjs',
     'capture.mjs',
     'chat-vision.mjs',
+    'codex-bootstrap.mjs',
     'codex-planner.mjs',
     'config.mjs',
     'control.mjs',
@@ -75,6 +76,7 @@ const sources = {
     'speech.mjs',
     'text-model.mjs',
     'tray.mjs',
+    'trial-scroll.mjs',
     'tts.mjs',
     'updater.mjs',
     'valen-decision.mjs',
@@ -106,6 +108,7 @@ const sources = {
   ui: [
     'activity.mjs',
     'app.mjs',
+    'desktop-trial.mjs',
     'launch.mjs',
     'art.mjs',
     'audio-worklet.js',

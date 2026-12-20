@@ -17,7 +17,7 @@ import { execFileSync } from 'node:child_process'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { defaultModel, modelFiles, modelName, modelSha256, voiceHome } from '../desktop/speech.mjs'
-import { downloadVoiceArchive, voiceArchiveUrl } from './voice-download.mjs'
+import { downloadVoiceArchive, voiceArchiveUrl, VoiceSourceError } from './voice-download.mjs'
 
 function readWindowsEnv(env, name) {
   if (!env || typeof env !== 'object') return undefined
@@ -192,6 +192,11 @@ function isMain() {
 }
 
 if (isMain()) {
-  const { archive, target, downloadOnly } = parseVoiceInstallArgs(process.argv.slice(2))
-  await installVoice({ archive, ...(target && { target }), ...(downloadOnly && { downloadOnly }) })
+  try {
+    await installVoice(parseVoiceInstallArgs(process.argv.slice(2)))
+  } catch (error) {
+    if (!(error instanceof VoiceSourceError)) throw error
+    console.error(error.message)
+    process.exitCode = 2 // Source failure, distinct from local installation errors.
+  }
 }
