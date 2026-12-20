@@ -5,6 +5,7 @@ export const testPhrase = Object.freeze({
   en: 'open the browser',
   bn: 'নিচে স্ক্রোল করুন',
   hi: 'नीचे स्क्रॉल करें',
+  pl: 'przewiń w dół',
   auto: 'open the browser',
 })
 

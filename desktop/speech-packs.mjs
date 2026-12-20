@@ -50,7 +50,7 @@ export const WHISPER_BASE_MODEL_NAME = 'sherpa-onnx-whisper-base'
 export const WHISPER_BASE_SHA256 =
   '911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de'
 
-export const SPEECH_LANGUAGES = Object.freeze(['zh', 'en', 'bn', 'hi', 'auto'])
+export const SPEECH_LANGUAGES = Object.freeze(['zh', 'en', 'bn', 'hi', 'pl', 'auto'])
 
 export const SPEECH_LANGUAGE_META = Object.freeze({
   zh: Object.freeze({
@@ -79,6 +79,13 @@ export const SPEECH_LANGUAGE_META = Object.freeze({
     native: 'हिन्दी',
     labelZh: '印地语（हिन्दी）',
     labelEn: 'Hindi (हिन्दी · hi)',
+    requiresMultilingual: true,
+  }),
+  pl: Object.freeze({
+    code: 'pl',
+    native: 'Polski',
+    labelZh: '波兰语（Polski）',
+    labelEn: 'Polish (Polski · pl)',
     requiresMultilingual: true,
   }),
   auto: Object.freeze({
@@ -116,7 +123,7 @@ export const SPEECH_PACKS = Object.freeze({
     sizeBytes: 207557382,
     sizeLabel: '198 MB',
     license: 'MIT',
-    languages: Object.freeze(['auto', 'bn', 'hi', 'zh', 'en']),
+    languages: Object.freeze(['auto', 'bn', 'hi', 'pl', 'zh', 'en']),
     vad: SILERO_VAD_SPEC,
   }),
 })

@@ -314,6 +314,8 @@ test('resolveVoice / resolveVoiceDir / bundledVoiceDirs preserve 02a priority an
   assert.equal(byId.multilingual.dir, cachedMulti)
   assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'bn', packs: byId }).effectivePack, 'multilingual')
   assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'hi', packs: byId }).effectivePack, 'multilingual')
+  assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'pl', packs: byId }).effectivePack, 'multilingual')
+  assert.equal(normalizeSpeechLanguage('pl-PL'), 'pl')
   assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'auto', packs: byId }).effectivePack, 'multilingual')
   assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'zh', packs: byId }).effectivePack, 'zh-en')
   assert.equal(resolveSpeechSelection({ pack: 'zh-en', language: 'en', packs: byId }).effectivePack, 'zh-en')
@@ -599,6 +601,9 @@ test('SpeechPool hot-switches zh-en <-> multilingual, updates languages, drains 
 test('voice test displays native Bengali/Hindi/auto text locally with zero planning or desktop input side effects', async () => {
   assert.equal(testPhraseFor('bn'), testPhrase.bn)
   assert.equal(testPhraseFor('hi'), testPhrase.hi)
+  assert.equal(testPhraseFor('pl'), testPhrase.pl)
+  assert.ok(phraseMatch('Proszę, przewiń w dół.', testPhrase.pl))
+  assert.ok(phraseMatch('Żółć: PRZEWIŃ W DÓŁ', testPhrase.pl))
   assert.equal(testPhraseFor('zh'), testPhrase.zh)
   assert.equal(testPhraseFor('en'), testPhrase.en)
   assert.equal(testPhraseFor('auto', false), testPhrase.zh)

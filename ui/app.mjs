@@ -1961,8 +1961,8 @@ if (native) {
   const bootSpeechPack = caps.speechPack || 'zh-en'
   const bootSpeechLang = caps.speechLanguage || (en ? 'en' : 'zh')
   if (savedSpeechPack === 'zh-en' || savedSpeechPack === 'multilingual') speechPack = savedSpeechPack
-  if (['zh', 'en', 'bn', 'hi', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
-  if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+  if (['zh', 'en', 'bn', 'hi', 'pl', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
+  if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
   if (
     savedTts ||
     savedHeadphones ||
@@ -3681,12 +3681,12 @@ if (native) {
     const ttsHeadphones = ttsEnabled && $('ttsHeadphones').checked
     if (nextLanguage !== undefined) {
       speechLanguage = nextLanguage
-      if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+      if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
       else if (nextPack === undefined) speechPack = 'zh-en'
     }
     if (nextPack !== undefined) {
       speechPack = nextPack
-      if (speechPack === 'zh-en' && ['bn', 'hi', 'auto'].includes(speechLanguage)) {
+      if (speechPack === 'zh-en' && ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) {
         speechLanguage = en ? 'en' : 'zh'
       }
     }

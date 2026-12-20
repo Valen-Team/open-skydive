@@ -112,7 +112,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
     let speechPack = 'zh-en'
     let speechLanguage = location.search.includes('lang=en') ? 'en' : 'zh'
     const speechSnapshot = () => {
-      const effectivePack = ['bn', 'hi', 'auto'].includes(speechLanguage) ? 'multilingual' : speechPack
+      const effectivePack = ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage) ? 'multilingual' : speechPack
       return {
         voice: installedPacks[effectivePack],
         speechPack: effectivePack,
