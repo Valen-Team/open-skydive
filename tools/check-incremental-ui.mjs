@@ -181,6 +181,54 @@ export async function checkIncrementalUI(browser, origin, lang) {
           window.openedSettings.push(data)
           return true
         }
+        if (op === 'workflowList') {
+          window.mockWorkflows ??= []
+          return window.mockWorkflows.slice()
+        }
+        if (op === 'workflowLastDraft') {
+          return window.mockWorkflowDraft ?? null
+        }
+        if (op === 'workflowSave') {
+          window.mockWorkflows ??= []
+          if (JSON.stringify(data).includes('sk-')) return { error: '检测到凭据、令牌或原始截图数据，已拒绝保存或导出' }
+          const saved = { ...data, id: data.id || 'wf-1', updatedAt: new Date().toISOString() }
+          const idx = window.mockWorkflows.findIndex((w) => w.id === saved.id)
+          if (idx >= 0) window.mockWorkflows[idx] = saved
+          else window.mockWorkflows.unshift(saved)
+          window.receive('workflowsChanged', window.mockWorkflows.slice())
+          return saved
+        }
+        if (op === 'workflowDelete') {
+          window.mockWorkflows = (window.mockWorkflows ?? []).filter((w) => w.id !== data)
+          window.receive('workflowsChanged', window.mockWorkflows.slice())
+          return { removed: true, workflows: window.mockWorkflows.slice() }
+        }
+        if (op === 'workflowExport') {
+          return JSON.stringify({ format: 'open-skydive-workflows', version: 1, workflows: window.mockWorkflows ?? [] }, null, 2)
+        }
+        if (op === 'workflowImport') {
+          const raw = typeof data === 'string' ? data : data?.json || ''
+          if (raw.includes('__proto__') || raw.includes('sk-')) {
+            return { error: '检测到非法字段名或敏感凭据，已拒绝导入' }
+          }
+          const parsed = JSON.parse(raw)
+          window.mockWorkflows = parsed.workflows || []
+          window.receive('workflowsChanged', window.mockWorkflows.slice())
+          return { imported: window.mockWorkflows, workflows: window.mockWorkflows.slice() }
+        }
+        if (op === 'workflowRun') {
+          window.workflowRuns ??= []
+          window.workflowRuns.push(data)
+          return { status: 'started', workflow: (window.mockWorkflows ?? [])[0] || { id: data.id }, voice: data.voice === true }
+        }
+        if (op === 'workflowDisambiguate') {
+          window.workflowDisambigs ??= []
+          window.workflowDisambigs.push(data)
+          return { ok: true }
+        }
+        if (op === 'workflowCancelPending') {
+          return { ok: true }
+        }
         if (op === 'boot' && location.search.includes('locked'))
           return { ...empty, standby: true, connection: { source: 'locked' } }
         if (op === 'unlockConnection')
@@ -2146,6 +2194,81 @@ export async function checkIncrementalUI(browser, origin, lang) {
   )
   await page.evaluate(() => localStorage.removeItem('voiceInputMode'))
 
+  // Saved workflows UI: preview-before-save with {{param}} & sensitive warning, voice param prompt, disambiguation, and import guard.
+  await emit('configured', { ...config, desktop: false, mode: 'local', guide: false })
+  await page.evaluate(() => {
+    window.mockWorkflows = []
+    window.workflowRuns = []
+    window.workflowDisambigs = []
+    window.mockWorkflowDraft = {
+      excludedSensitiveCount: 1,
+      warnings: ['已自动排除 1 个涉及密码、凭据或受保护区域的敏感步骤。'],
+      workflow: {
+        version: 1,
+        id: 'wf-report',
+        name: '发日报',
+        scope: 'desktop',
+        params: [{ name: '内容', label: '内容', defaultValue: '', required: true }],
+        steps: [
+          { name: 'click', target: '消息框', role: 'textbox', context: '聊天窗口', relativePos: { x: 400, y: 880 } },
+          { name: 'type', target: '消息框', text: '{{内容}}', expectedEffect: '填入日报' },
+        ],
+      },
+    }
+  })
+  await emit('state', { phase: 'done', text: '已完成', canSaveWorkflow: true })
+  assert(await $('saveWorkflowBtn').isVisible())
+  await $('saveWorkflowBtn').click()
+  assert(await $('workflowsPanel').isVisible())
+  assert(await $('wfEditorView').isVisible())
+  assert.match(await $('wfEditorWarning').innerText(), /已自动排除 1 个/)
+  assert.equal(await $('wfName').inputValue(), '发日报')
+  await $('wfSaveEdit').click()
+  await page.waitForSelector('.wfCard[data-workflow-id="wf-report"]')
+  assert.match(await $('wfList').innerText(), /\{\{内容\}\}/)
+
+  // Missing param prompt triggered from voice command preserves voice: true on submit.
+  await emit('workflowParamsNeeded', {
+    workflow: { id: 'wf-report', name: '发日报' },
+    missing: [{ name: '内容', label: '内容' }],
+    providedParams: {},
+    voice: true,
+    source: 'voice',
+  })
+  assert(await $('wfParamView').isVisible())
+  await page.locator('#wfParamFields input[data-wf-param="内容"]').fill('今日进展顺利')
+  await $('wfParamSubmit').click()
+  await page.waitForFunction(() => window.workflowRuns.length === 1)
+  const runReq = await page.evaluate(() => window.workflowRuns[0])
+  assert.equal(runReq.id, 'wf-report')
+  assert.equal(runReq.voice, true)
+  assert.equal(runReq.fromPending, true)
+  assert.equal(runReq.params['内容'], '今日进展顺利')
+
+  // Disambiguation UI renders same-name candidates and sends selected candidateId.
+  await emit('state', {
+    phase: 'paused',
+    text: '找到 2 个同名控件，请先选择目标。',
+    workflowPause: {
+      reason: 'ambiguous_target',
+      candidates: [
+        { id: 'c1', name: '保存', role: 'button', context: 'Profile' },
+        { id: 'c2', name: '保存', role: 'button', context: 'Billing' },
+      ],
+    },
+  })
+  assert(await $('wfDisambig').isVisible())
+  assert(await $('resume').isHidden())
+  await page.locator('#wfDisambigList button[data-candidate-id="c2"]').click()
+  assert.deepEqual(await page.evaluate(() => window.workflowDisambigs), [{ candidateId: 'c2' }])
+
+  // Import JSON rejects prototype pollution payloads cleanly in UI.
+  await $('workflowsBtn').click()
+  await $('wfImportToggle').click()
+  await $('wfJsonArea').fill('{"__proto__":{"polluted":true}}')
+  await $('wfJsonImportSubmit').click()
+  assert(await $('wfError').isVisible())
+  await $('closeWorkflows').click()
   // Local numbering uses the configurable shortcut and keeps AX panel bounds stable during review.
   await emit('configured', { ...config, desktop: true, mode: 'local', localAx: false, axTree: false, guide: false })
   await $('config').click()

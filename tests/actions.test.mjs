@@ -607,3 +607,50 @@ test('migrateAskPolicy and resolveAskPolicy preserve user intent and never resto
   assert.equal(resolveAskPolicy({ askPolicy: 'smart' }, { canSmart: false, canTurbo: false }), 'always')
   assert.throws(() => resolveAskPolicy({ askPolicy: 'invalid' }), /未知的审批策略/)
 })
+
+test('Turbo never grants auto-send to workflow replays (flow:true or flow:true+voice:true) and enforces safety floor on sends, high-risk actions, and protectedRects', () => {
+  const turboCfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', turbo: true, fastDecision: false }
+  const sendActions = [
+    ['messageReview-click', action({ name: 'click', x: 900, y: 900, messageReview: { recipient: 'Alex', text: 'Done' } }), {}],
+    ['messageReview-enter', action({ name: 'key', key: 'enter', messageReview: { recipient: 'Alex', text: 'Done' } }), {}],
+    ['plain-send-click', action({ name: 'click', x: 900, y: 900, [observedLabel]: 'Send' }), { observedLabel: 'Send' }],
+    ['zh-send-click', action({ name: 'click', x: 900, y: 900, [observedLabel]: '发送' }), { observedLabel: '发送' }],
+    ['enter-key', action({ name: 'key', key: 'enter' }), { axFocusedControl: { role: 'searchbox', name: 'Search' } }],
+    ['shift-enter-key', action({ name: 'key', key: 'shift+enter' }), {}],
+    ['delete-click', action({ name: 'click', x: 200, y: 200 }), { controlLabel: 'Delete' }],
+    ['pay-click', action({ name: 'click', x: 200, y: 200 }), { controlLabel: '支付' }],
+    ['publish-click', action({ name: 'click', x: 200, y: 200 }), { controlLabel: 'Publish' }],
+    ['authorize-click', action({ name: 'click', x: 200, y: 200 }), { controlLabel: '授权' }],
+    ['terminal-type', action({ name: 'type', text: 'echo hi' }), { focusName: 'Terminal' }],
+    ['protected-rect', action({ name: 'click', x: 100, y: 100 }), { protectedHit: true }],
+    ['sensitive-field', action({ name: 'type', text: 'abc' }), { sensitiveFocused: true }],
+  ]
+
+  for (const origin of [
+    { flow: true, voice: false },
+    { flow: true, voice: true },
+    { workflow: true, voice: true },
+    { live: true },
+  ]) {
+    for (const [label, act, extra] of sendActions) {
+      if (origin.live && !origin.flow && !origin.workflow && (label === 'enter-key' || label === 'shift-enter-key')) {
+        // For live:true non-flow submit keys, evaluateApproval still blocks Turbo auto-send via !ctx.live.
+        const decision = evaluateApproval(act, turboCfg, { focus: 'chat', ...origin })
+        assert.equal(decision.requiresReview, true, `evaluateApproval:${label}:live`)
+        assert.equal(decision.autoAllowed, false, `autoAllowed:${label}:live`)
+        continue
+      }
+      const ctx = { focus: 'chat', ...extra, ...origin }
+      // Even if a caller passes allowTurboSend: true directly, assessSafetyFloor MUST still block!
+      const floor = assessSafetyFloor(act, { ...ctx, allowTurboSend: true })
+      assert.equal(floor.blocked, true, `assessSafetyFloor:${label}:${JSON.stringify(origin)}`)
+
+      const decision = evaluateApproval(act, turboCfg, ctx)
+      assert.equal(decision.requiresReview, true, `evaluateApproval:${label}:${JSON.stringify(origin)}`)
+      assert.equal(decision.autoAllowed, false, `autoAllowed:${label}:${JSON.stringify(origin)}`)
+      assert.equal(decision.allowCountdown, false, `countdown:${label}:${JSON.stringify(origin)}`)
+      assert.equal(decision.allowGrouped, false, `grouped:${label}:${JSON.stringify(origin)}`)
+      assert.ok(decision.safetyFloor, `safetyFloor:${label}:${JSON.stringify(origin)}`)
+    }
+  }
+})

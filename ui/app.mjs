@@ -3,7 +3,22 @@ import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { downloadPoster } from './poster-file.mjs'
 import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
+import { visibleOnly } from '../src/actions.mjs'
 import { defaults, Session } from '../src/session.mjs'
+import {
+  assertWorkflowScope,
+  canvasStateChanged,
+  exportWorkflowJson,
+  extractWorkflowDraft,
+  findWorkflowByNameOrId,
+  importWorkflowJson,
+  parseWorkflowTrigger,
+  renderWorkflowSteps,
+  resolveCanvasWorkflowStep,
+  resolveWorkflowParams,
+  validateWorkflow,
+  validateWorkflowStore,
+} from '../src/workflows.mjs'
 import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 import { showReport } from './activity.mjs'
 import { icons } from './icons.mjs'
@@ -58,7 +73,12 @@ let caps = {},
   reviewId,
   region = null,
   selectedDisplayId = null,
-  settingsOpen = false
+  settingsOpen = false,
+  workflowsOpen = false,
+  workflows = [],
+  canSaveLastWorkflow = false,
+  editingWorkflow = null,
+  pendingWorkflowParamReq = null
 const MIC_DEVICE_KEY = 'micDeviceId'
 const VOICE_TRIGGER_KEY = 'voiceInputMode'
 function readSavedVoiceTriggerMode() {
@@ -149,6 +169,53 @@ const local = native
       render,
     )
 
+const LOCAL_WORKFLOWS_KEY = 'skydive_workflows_v1'
+function readLocalWorkflows() {
+  try {
+    const raw = localStorage.getItem(LOCAL_WORKFLOWS_KEY)
+    if (!raw) return []
+    return validateWorkflowStore(JSON.parse(raw)).workflows
+  } catch {
+    return []
+  }
+}
+function writeLocalWorkflows(list) {
+  const store = validateWorkflowStore({ version: 1, workflows: list })
+  localStorage.setItem(LOCAL_WORKFLOWS_KEY, JSON.stringify(store))
+  return store.workflows
+}
+function resolveLocalCanvasStep(step) {
+  const before = canvasControls()
+  return { ...resolveCanvasWorkflowStep(step, before), meta: { before } }
+}
+function triggerLocalWorkflow(idOrName, { params = {}, voice = false, source = 'ui' } = {}) {
+  const list = readLocalWorkflows()
+  const wf = findWorkflowByNameOrId(list, idOrName, { byId: source === 'ui' })
+  if (!wf) throw Error(`未找到名为“${idOrName}”的工作流`)
+  assertWorkflowScope(wf, false)
+  const { values, missing } = resolveWorkflowParams(wf, params)
+  if (missing.length > 0) {
+    openWorkflowParamPrompt({ workflow: wf, missing, providedParams: { ...params }, voice, source })
+    return { status: 'needs_params', workflow: wf, missing, voice }
+  }
+  const steps = renderWorkflowSteps(wf, values)
+  closeWorkflowsPanel()
+  local.submitWorkflow(
+    {
+      id: wf.id,
+      name: wf.name,
+      goal: `运行工作流：${wf.name}`,
+      steps,
+      resolveStep: resolveLocalCanvasStep,
+      verifyStep: (step, action, index, { meta }) => ({
+        ok: !step.expectedEffect || visibleOnly.has(action.name) || canvasStateChanged(meta.before, canvasControls()),
+      }),
+    },
+    { voice },
+  )
+  return { status: 'started', workflow: wf, voice }
+}
+
 async function call(op, data) {
   if (native) {
     const result = await native.call(op, data)
@@ -156,8 +223,57 @@ async function call(op, data) {
     return result
   }
   switch (op) {
-    case 'submit':
+    case 'submit': {
+      const trigger = parseWorkflowTrigger(data)
+      if (trigger) {
+        return triggerLocalWorkflow(trigger.name, { params: trigger.inlineParams, voice: false, source: 'text' })
+      }
       return local.submit(data)
+    }
+    case 'workflowList':
+      return readLocalWorkflows()
+    case 'workflowLastDraft':
+      return local.lastCompletedTask ? extractWorkflowDraft(local.lastCompletedTask) : null
+    case 'workflowSave': {
+      const existing = readLocalWorkflows()
+      const idx = data?.id ? existing.findIndex((w) => w.id === data.id) : -1
+      const saved = validateWorkflow({ ...data, updatedAt: new Date().toISOString() })
+      const next = existing.slice()
+      if (idx >= 0) next[idx] = saved
+      else next.unshift(saved)
+      workflows = writeLocalWorkflows(next)
+      return saved
+    }
+    case 'workflowDelete': {
+      const next = readLocalWorkflows().filter((w) => w.id !== data)
+      workflows = writeLocalWorkflows(next)
+      return { removed: true, workflows }
+    }
+    case 'workflowExport': {
+      const all = readLocalWorkflows()
+      const selected = Array.isArray(data) ? all.filter((w) => data.includes(w.id)) : data ? all.filter((w) => w.id === data) : all
+      return exportWorkflowJson(selected)
+    }
+    case 'workflowImport': {
+      const rawJson = typeof data === 'string' ? data : data?.json
+      const imported = importWorkflowJson(rawJson)
+      const byId = new Map(readLocalWorkflows().map((w) => [w.id, w]))
+      for (const wf of imported) byId.set(wf.id, wf)
+      workflows = writeLocalWorkflows([...byId.values()])
+      return { imported, workflows }
+    }
+    case 'workflowRun':
+      return triggerLocalWorkflow(data?.id, {
+        params: data?.params || {},
+        voice: data?.voice === true,
+        source: 'ui',
+      })
+    case 'workflowDisambiguate':
+      local.resolveWorkflowDisambiguation(data?.candidateId)
+      return { ok: true }
+    case 'workflowCancelPending':
+      pendingWorkflowParamReq = null
+      return { ok: true }
     case 'pause':
       local.takeOver()
       break
@@ -165,6 +281,7 @@ async function call(op, data) {
       return local.resume()
     case 'reset':
       local.forget()
+      canSaveLastWorkflow = false
       break
     case 'stop':
       local.stop()
@@ -497,9 +614,45 @@ function render(state) {
   $('messageRecipient').hidden = !review || !state.messageReview
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
   renderBackgroundApproval(review ? state.backgroundApproval || null : null)
-  $('resume').hidden = phase !== 'paused'
   const resumeLabel = $('resumeLabel')
   if (resumeLabel) resumeLabel.textContent = t(walkthroughState?.active ? '继续引导' : '继续执行')
+  const disambigCandidates =
+    phase === 'paused' && Array.isArray(state.workflowPause?.candidates) && state.workflowPause.candidates.length
+      ? state.workflowPause.candidates
+      : null
+  const disambigBox = $('wfDisambig')
+  if (disambigBox) {
+    disambigBox.hidden = !disambigCandidates
+    if (disambigCandidates) {
+      $('wfDisambigHint').textContent = t('找到多个同名控件，请选择要操作的目标后再继续：')
+      const listEl = $('wfDisambigList')
+      listEl.replaceChildren()
+      for (const c of disambigCandidates) {
+        const btn = document.createElement('button')
+        btn.type = 'button'
+        btn.className = 'outline'
+        btn.dataset.candidateId = c.id
+        const parts = [c.name || c.id]
+        if (c.role) parts.push(c.role)
+        if (c.context) parts.push(c.context)
+        btn.textContent = parts.join(' · ')
+        btn.onclick = () => call('workflowDisambiguate', { candidateId: c.id }).catch(report)
+        listEl.append(btn)
+      }
+    } else {
+      $('wfDisambigList').replaceChildren()
+    }
+  }
+  if (phase === 'done') {
+    canSaveLastWorkflow = Boolean(state.canSaveWorkflow)
+  }
+  if ($('saveWorkflowBtn')) {
+    $('saveWorkflowBtn').hidden = !(phase === 'done' && canSaveLastWorkflow)
+  }
+  if ($('wfNewFromLast')) {
+    $('wfNewFromLast').disabled = !canSaveLastWorkflow
+  }
+  $('resume').hidden = phase !== 'paused' || Boolean(disambigCandidates)
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
@@ -718,6 +871,7 @@ function configure(settings) {
   $('prompt').value = ''
   $('ink').replaceChildren()
   closeSettings()
+  closeWorkflowsPanel()
   render({ phase: 'idle' })
   refreshLive()
   if (cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
@@ -975,6 +1129,7 @@ function notice() {
 
 function showSettings(desktop = cfg.desktop) {
   launch?.stopCheck()
+  if (workflowsOpen) closeWorkflowsPanel()
   if (settingsOpen) return closeSettings()
   if (pttController.isActive()) void pttController.cancel('open-settings')
   settingsReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -1039,11 +1194,289 @@ function closeSettings(restoreFocus = false) {
   }
   settingsReturnFocus = null
 }
+function clearWorkflowMessages() {
+  $('wfError').hidden = true
+  $('wfError').textContent = ''
+  $('wfNotice').hidden = true
+  $('wfNotice').textContent = ''
+}
+
+function showWorkflowError(err) {
+  $('wfNotice').hidden = true
+  $('wfError').textContent = t(err?.message || String(err))
+  $('wfError').hidden = false
+}
+
+function showWorkflowNotice(msg) {
+  $('wfError').hidden = true
+  $('wfNotice').textContent = t(msg)
+  $('wfNotice').hidden = false
+}
+
+function setWorkflowView(view) {
+  $('wfListView').hidden = view !== 'list'
+  $('wfEditorView').hidden = view !== 'editor'
+  $('wfParamView').hidden = view !== 'params'
+  $('wfJsonView').hidden = view !== 'json'
+}
+
+function renderWorkflowList() {
+  const listEl = $('wfList')
+  listEl.replaceChildren()
+  $('wfEmpty').hidden = workflows.length > 0
+  $('wfExportAll').disabled = workflows.length === 0
+  $('wfNewFromLast').disabled = !canSaveLastWorkflow
+  for (const wf of workflows) {
+    const card = document.createElement('div')
+    card.className = 'wfCard'
+    card.dataset.workflowId = wf.id
+    const head = document.createElement('div')
+    head.className = 'wfCardHead'
+    const title = document.createElement('strong')
+    title.textContent = wf.name
+    head.append(title)
+    const meta = document.createElement('div')
+    meta.className = 'wfMeta'
+    const stepChip = document.createElement('span')
+    stepChip.className = 'wfChip'
+    const count = wf.steps.length
+    stepChip.textContent = pick(`${count} step${count === 1 ? '' : 's'}`, `${count} 步`, `${count} paso${count === 1 ? '' : 's'}`)
+    meta.append(stepChip)
+    for (const p of wf.params || []) {
+      const chip = document.createElement('span')
+      chip.className = 'wfChip'
+      chip.textContent = `{{${p.name}}}`
+      meta.append(chip)
+    }
+    const actions = document.createElement('div')
+    actions.className = 'wfCardActions'
+    const runBtn = document.createElement('button')
+    runBtn.type = 'button'
+    runBtn.className = 'solid'
+    runBtn.dataset.wfAction = 'run'
+    runBtn.textContent = t('运行')
+    runBtn.onclick = () => {
+      clearWorkflowMessages()
+      call('workflowRun', { id: wf.id, source: 'ui' })
+        .then((res) => {
+          if (res?.status === 'started') closeWorkflowsPanel()
+        })
+        .catch(showWorkflowError)
+    }
+    const editBtn = document.createElement('button')
+    editBtn.type = 'button'
+    editBtn.className = 'outline'
+    editBtn.dataset.wfAction = 'edit'
+    editBtn.textContent = t('编辑')
+    editBtn.onclick = () => openWorkflowEditor({ workflow: structuredClone(wf), warnings: [] }, true)
+    const exportBtn = document.createElement('button')
+    exportBtn.type = 'button'
+    exportBtn.className = 'outline'
+    exportBtn.dataset.wfAction = 'export'
+    exportBtn.textContent = t('导出')
+    exportBtn.onclick = async () => {
+      clearWorkflowMessages()
+      try {
+        const json = await call('workflowExport', [wf.id])
+        openWorkflowJsonView('export', json)
+      } catch (e) {
+        showWorkflowError(e)
+      }
+    }
+    const delBtn = document.createElement('button')
+    delBtn.type = 'button'
+    delBtn.dataset.wfAction = 'delete'
+    delBtn.textContent = t('删除')
+    delBtn.onclick = async () => {
+      clearWorkflowMessages()
+      try {
+        const res = await call('workflowDelete', wf.id)
+        if (Array.isArray(res?.workflows)) workflows = res.workflows
+        renderWorkflowList()
+      } catch (e) {
+        showWorkflowError(e)
+      }
+    }
+    actions.append(runBtn, editBtn, exportBtn, delBtn)
+    card.append(head, meta, actions)
+    listEl.append(card)
+  }
+}
+
+function renderEditorParamsAndSteps() {
+  if (!editingWorkflow) return
+  const paramsList = $('wfParamsList')
+  paramsList.replaceChildren()
+  if (!editingWorkflow.params?.length) {
+    const p = document.createElement('p')
+    p.className = 'wfMuted'
+    p.textContent = t('无参数')
+    paramsList.append(p)
+  } else {
+    editingWorkflow.params.forEach((param, idx) => {
+      const row = document.createElement('div')
+      row.className = 'wfParamRow'
+      const label = document.createElement('strong')
+      label.textContent = `{{${param.name}}}`
+      const defInput = document.createElement('input')
+      defInput.type = 'text'
+      defInput.value = param.defaultValue || ''
+      defInput.placeholder = t('默认值可选')
+      defInput.dataset.paramDefault = param.name
+      defInput.oninput = () => {
+        editingWorkflow.params[idx].defaultValue = defInput.value
+      }
+      row.append(label, defInput)
+      paramsList.append(row)
+    })
+  }
+  const stepsList = $('wfStepsList')
+  stepsList.replaceChildren()
+  editingWorkflow.steps.forEach((step, idx) => {
+    const row = document.createElement('div')
+    row.className = 'wfStepRow'
+    const head = document.createElement('div')
+    head.className = 'wfStepHead'
+    const title = document.createElement('span')
+    const posText = step.relativePos ? ` (${step.relativePos.x}, ${step.relativePos.y})` : ''
+    title.textContent = `${idx + 1}. ${step.name}${step.role ? ' · ' + step.role : ''}${posText}`
+    const delBtn = document.createElement('button')
+    delBtn.type = 'button'
+    delBtn.textContent = t('移除步骤')
+    delBtn.disabled = editingWorkflow.steps.length <= 1
+    delBtn.onclick = () => {
+      editingWorkflow.steps.splice(idx, 1)
+      renderEditorParamsAndSteps()
+    }
+    head.append(title, delBtn)
+    const grid = document.createElement('div')
+    grid.className = 'wfStepGrid'
+    const addInput = (fieldKey, placeholder) => {
+      const inp = document.createElement('input')
+      inp.type = 'text'
+      inp.value = step[fieldKey] ?? ''
+      inp.placeholder = t(placeholder)
+      inp.dataset.stepField = fieldKey
+      inp.oninput = () => {
+        if (inp.value) step[fieldKey] = inp.value
+        else delete step[fieldKey]
+      }
+      grid.append(inp)
+    }
+    addInput('target', '目标控件')
+    addInput('context', '父面板上下文')
+    addInput('expectedEffect', '预期效果')
+    if (step.name === 'type') addInput('text', '输入文本')
+    row.append(head, grid)
+    stepsList.append(row)
+  })
+}
+
+function openWorkflowEditor(draftResult, isEdit = false) {
+  if (!draftResult?.workflow) return
+  if (settingsOpen) closeSettings()
+  workflowsOpen = true
+  $('workflowsPanel').hidden = false
+  clearWorkflowMessages()
+  editingWorkflow = structuredClone(draftResult.workflow)
+  $('wfEditorTitle').textContent = t(isEdit ? '编辑工作流' : '保存工作流预览')
+  const warnText = Array.isArray(draftResult.warnings) ? draftResult.warnings.join(' ') : ''
+  $('wfEditorWarning').hidden = !warnText
+  $('wfEditorWarning').textContent = warnText
+  $('wfName').value = !isEdit && editingWorkflow.name === '新工作流' ? pick('New workflow', '新工作流', 'Nuevo flujo de trabajo') : editingWorkflow.name || ''
+  $('wfDesc').value = editingWorkflow.description || ''
+  renderEditorParamsAndSteps()
+  setWorkflowView('editor')
+  $('wfName').focus()
+}
+
+function openWorkflowParamPrompt(req) {
+  if (!req?.workflow) return
+  pendingWorkflowParamReq = {
+    workflow: req.workflow,
+    missing: req.missing || [],
+    providedParams: { ...(req.providedParams || {}) },
+    voice: req.voice === true,
+    source: req.source || 'ui',
+  }
+  if (settingsOpen) closeSettings()
+  workflowsOpen = true
+  $('workflowsPanel').hidden = false
+  clearWorkflowMessages()
+  $('wfParamTitle').textContent = `${t('填写工作流参数')} · ${req.workflow.name}`
+  $('wfParamSource').textContent = t(
+    req.voice
+      ? '来自语音口令触发（将保留语音与工作流安全审批）'
+      : '来自工作流面板或文本指令触发（将保留工作流安全审批）',
+  )
+  const fields = $('wfParamFields')
+  fields.replaceChildren()
+  for (const param of pendingWorkflowParamReq.missing) {
+    const label = document.createElement('label')
+    label.className = 'wfField'
+    label.textContent = `${param.label || param.name} ({{${param.name}}})`
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.required = true
+    input.maxLength = 500
+    input.autocomplete = 'off'
+    input.dataset.wfParam = param.name
+    input.value = pendingWorkflowParamReq.providedParams[param.name] || ''
+    label.append(input)
+    fields.append(label)
+  }
+  setWorkflowView('params')
+  fields.querySelector('input')?.focus()
+}
+
+function openWorkflowJsonView(mode, initialJson = '') {
+  if (settingsOpen) closeSettings()
+  workflowsOpen = true
+  $('workflowsPanel').hidden = false
+  clearWorkflowMessages()
+  $('wfJsonArea').value = initialJson
+  $('wfJsonArea').readOnly = mode === 'export'
+  $('wfJsonCopy').hidden = mode !== 'export'
+  $('wfJsonImportSubmit').hidden = mode !== 'import'
+  setWorkflowView('json')
+  $('wfJsonArea').focus()
+}
+
+async function openWorkflowsPanel(view = 'list') {
+  if (settingsOpen) closeSettings()
+  workflowsOpen = true
+  $('workflowsPanel').hidden = false
+  clearWorkflowMessages()
+  try {
+    const list = await call('workflowList')
+    if (Array.isArray(list)) workflows = list
+  } catch (e) {
+    showWorkflowError(e)
+  }
+  renderWorkflowList()
+  setWorkflowView(view)
+}
+
+function closeWorkflowsPanel(restoreFocus = false) {
+  workflowsOpen = false
+  editingWorkflow = null
+  if (pendingWorkflowParamReq) {
+    pendingWorkflowParamReq = null
+    call('workflowCancelPending').catch(() => {})
+  }
+  clearWorkflowMessages()
+  $('wfParamFields').replaceChildren()
+  $('wfJsonArea').value = ''
+  $('workflowsPanel').hidden = true
+  if (restoreFocus) field.focus({ preventScroll: true })
+}
+
 function submit(value) {
   if (!value.trim()) return
   retryHint = ''
   field.value = ''
   closeSettings()
+  if (workflowsOpen) closeWorkflowsPanel()
   refresh()
   call('submit', value).catch(report)
 }
@@ -1473,6 +1906,13 @@ function event(op, data) {
       if (settingsOpen) notice()
       launch?.refresh(caps)
       break
+    case 'workflowsChanged':
+      workflows = Array.isArray(data) ? data : []
+      if (workflowsOpen) renderWorkflowList()
+      break
+    case 'workflowParamsNeeded':
+      openWorkflowParamPrompt(data)
+      break
   }
 }
 
@@ -1552,6 +1992,7 @@ if (native) {
   $('computer').hidden = true
   $('mic').hidden = true
   $('target').disabled = true
+  workflows = readLocalWorkflows()
 }
 document.addEventListener('keydown', (e) => {
   if (recordingShortcutSlot) return
@@ -1614,6 +2055,11 @@ document.addEventListener('keydown', (e) => {
     return
   }
   if (e.key === 'Escape') {
+    if (workflowsOpen) {
+      e.preventDefault()
+      closeWorkflowsPanel(true)
+      return
+    }
     if (settingsOpen) {
       e.preventDefault()
       closeSettings(true)
@@ -3484,6 +3930,107 @@ $('fullScreen').onclick = () => {
   changeScope()
 }
 $('closeSettings').onclick = () => closeSettings(true)
+for (const id of ['workflowsBtn', 'panelWorkflows']) {
+  $(id).onclick = () => (workflowsOpen ? closeWorkflowsPanel(true) : openWorkflowsPanel('list'))
+}
+$('closeWorkflows').onclick = () => closeWorkflowsPanel(true)
+async function startSaveLastWorkflow() {
+  clearWorkflowMessages()
+  try {
+    const draft = await call('workflowLastDraft')
+    if (!draft) throw Error('没有可保存的最近任务')
+    openWorkflowEditor(draft, false)
+  } catch (e) {
+    if (workflowsOpen) showWorkflowError(e)
+    else report(e)
+  }
+}
+$('wfNewFromLast').onclick = startSaveLastWorkflow
+$('saveWorkflowBtn').onclick = startSaveLastWorkflow
+$('wfCancelEdit').onclick = () => {
+  editingWorkflow = null
+  clearWorkflowMessages()
+  setWorkflowView('list')
+}
+$('wfSaveEdit').onclick = async () => {
+  if (!editingWorkflow) return
+  clearWorkflowMessages()
+  try {
+    editingWorkflow.name = $('wfName').value.trim()
+    editingWorkflow.description = $('wfDesc').value.trim()
+    await call('workflowSave', editingWorkflow)
+    const list = await call('workflowList')
+    if (Array.isArray(list)) workflows = list
+    editingWorkflow = null
+    renderWorkflowList()
+    setWorkflowView('list')
+    showWorkflowNotice('已保存工作流')
+  } catch (e) {
+    showWorkflowError(e)
+  }
+}
+$('wfImportToggle').onclick = () => openWorkflowJsonView('import', '')
+$('wfExportAll').onclick = async () => {
+  clearWorkflowMessages()
+  try {
+    const json = await call('workflowExport', null)
+    openWorkflowJsonView('export', json)
+  } catch (e) {
+    showWorkflowError(e)
+  }
+}
+$('wfJsonClose').onclick = () => {
+  clearWorkflowMessages()
+  setWorkflowView('list')
+}
+$('wfJsonCopy').onclick = async () => {
+  try {
+    await navigator.clipboard?.writeText?.($('wfJsonArea').value)
+    showWorkflowNotice('已复制无敏工作流 JSON')
+  } catch {
+    $('wfJsonArea').select()
+  }
+}
+$('wfJsonImportSubmit').onclick = async () => {
+  clearWorkflowMessages()
+  try {
+    const res = await call('workflowImport', { json: $('wfJsonArea').value })
+    if (Array.isArray(res?.workflows)) workflows = res.workflows
+    renderWorkflowList()
+    setWorkflowView('list')
+    showWorkflowNotice('已导入工作流')
+  } catch (e) {
+    showWorkflowError(e)
+  }
+}
+$('wfParamCancel').onclick = () => closeWorkflowsPanel(true)
+$('wfParamSubmit').onclick = async () => {
+  if (!pendingWorkflowParamReq) return
+  clearWorkflowMessages()
+  const values = { ...pendingWorkflowParamReq.providedParams }
+  for (const input of $('wfParamFields').querySelectorAll('input[data-wf-param]')) {
+    const val = input.value.trim()
+    if (!val) {
+      input.focus()
+      return showWorkflowError(`请填写参数：${input.dataset.wfParam}`)
+    }
+    values[input.dataset.wfParam] = val
+  }
+  const req = pendingWorkflowParamReq
+  pendingWorkflowParamReq = null
+  try {
+    const res = await call('workflowRun', {
+      id: req.workflow.id,
+      params: values,
+      voice: req.voice,
+      fromPending: true,
+    })
+    if (res?.status === 'started') closeWorkflowsPanel()
+  } catch (e) {
+    pendingWorkflowParamReq = req
+    showWorkflowError(e)
+  }
+}
 $('forget').onclick = () => {
   closeSettings()
   call('reset')
@@ -3583,6 +4130,11 @@ document.addEventListener('pointerdown', (e) => {
     !e.target.closest('#settings,#config,#connection,#computer,#more,#launchSettings,#panelBrain,#panelLive,#updateBadge')
   )
     closeSettings()
+  if (
+    workflowsOpen &&
+    !e.target.closest('#workflowsPanel,#workflowsBtn,#panelWorkflows,#saveWorkflowBtn')
+  )
+    closeWorkflowsPanel()
 })
 refresh()
 document.body.dataset.ready = 'yes'

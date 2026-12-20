@@ -672,6 +672,65 @@
         <button class="solid" id="apply">应用</button>
       </div>
     </aside>
+    <aside id="workflowsPanel" hidden aria-label="工作流">
+      <div class="between">
+        <h2>工作流</h2>
+        <button id="closeWorkflows" type="button" class="icon" title="关闭工作流"><i data-icon="close"></i></button>
+      </div>
+      <div id="wfToolbar" class="row">
+        <button id="wfNewFromLast" type="button" class="outline" disabled><i data-icon="save"></i>保存最近任务</button>
+        <button id="wfImportToggle" type="button" class="outline">导入 JSON</button>
+        <button id="wfExportAll" type="button" class="outline" disabled>导出全部</button>
+      </div>
+      <p id="wfError" role="alert" hidden></p>
+      <p id="wfNotice" role="status" hidden></p>
+      <section id="wfListView">
+        <div id="wfList"></div>
+        <p id="wfEmpty" class="wfMuted">尚未保存工作流。完成任务后可预览参数并保存，或导入无敏 JSON。也可用文字或语音说“运行工作流 名称”。</p>
+      </section>
+      <section id="wfEditorView" hidden>
+        <h3 id="wfEditorTitle">保存工作流预览</h3>
+        <p id="wfEditorWarning" class="wfWarning" role="status" hidden></p>
+        <label class="wfField" for="wfName">工作流名称
+          <input id="wfName" maxlength="80" autocomplete="off" spellcheck="false" placeholder="例如：更新海报标题">
+        </label>
+        <label class="wfField" for="wfDesc">说明（可选）
+          <input id="wfDesc" maxlength="240" autocomplete="off" placeholder="简短描述工作流用途">
+        </label>
+        <div id="wfParamsSection">
+          <div class="wfSectionTitle">参数默认值（支持 {{参数名}}）</div>
+          <div id="wfParamsList"></div>
+        </div>
+        <div id="wfStepsSection">
+          <div class="wfSectionTitle">步骤语义预览（不含凭据与绝对像素）</div>
+          <div id="wfStepsList"></div>
+        </div>
+        <div class="between wfActions">
+          <button id="wfCancelEdit" type="button">取消</button>
+          <button id="wfSaveEdit" type="button" class="solid">保存工作流</button>
+        </div>
+      </section>
+      <section id="wfParamView" hidden>
+        <h3 id="wfParamTitle">填写工作流参数</h3>
+        <p id="wfParamSource" class="wfMuted"></p>
+        <div id="wfParamFields"></div>
+        <div class="between wfActions">
+          <button id="wfParamCancel" type="button">取消</button>
+          <button id="wfParamSubmit" type="button" class="solid">确认并运行</button>
+        </div>
+      </section>
+      <section id="wfJsonView" hidden>
+        <h3 id="wfJsonTitle">导入 / 导出无敏 JSON</h3>
+        <textarea id="wfJsonArea" rows="6" spellcheck="false" aria-label="工作流 JSON" placeholder="粘贴无敏工作流 JSON…"></textarea>
+        <div class="between wfActions">
+          <button id="wfJsonClose" type="button">关闭</button>
+          <div class="row">
+            <button id="wfJsonCopy" type="button" class="outline" hidden>复制 JSON</button>
+            <button id="wfJsonImportSubmit" type="button" class="solid" hidden>导入工作流</button>
+          </div>
+        </div>
+      </section>
+    </aside>
     <div id="feedback" role="status" aria-live="polite" hidden>
       <div class="statusHead">
         <span id="indicator"></span><span id="status"></span>
@@ -687,7 +746,14 @@
         <p id="why"></p>
         <button id="deny">取消</button><button id="allow" class="solid">确认执行</button>
       </div>
-      <button id="resume" class="solid" hidden><span id="resumeLabel">继续执行</span><i data-icon="play"></i></button>
+      <div id="wfDisambig" hidden>
+        <p id="wfDisambigHint"></p>
+        <div id="wfDisambigList"></div>
+      </div>
+      <div class="row feedbackActions">
+        <button id="saveWorkflowBtn" type="button" class="outline" hidden><i data-icon="save"></i>存为工作流</button>
+        <button id="resume" class="solid" hidden><span id="resumeLabel">继续执行</span><i data-icon="play"></i></button>
+      </div>
     </div>
     <div id="panel">
       <div class="deskbar">
@@ -702,6 +768,7 @@
           <option value="turbo">Turbo（自动发送）</option>
         </select>
         <button id="panelLive" title="实时语音状态" hidden></button>
+        <button id="panelWorkflows" type="button" title="工作流"><i data-icon="list"></i></button>
         <button id="erase" title="清除标注"><i data-icon="eraser"></i></button>
         <button id="leave" title="退出控制">退出 <kbd>Esc ×2</kbd></button>
       </div>
@@ -729,6 +796,7 @@
     <div class="row shortcuts">
       <button id="setupVoice" hidden><i data-icon="mic"></i>设置语音</button>
       <button id="guideDesktop" hidden><i data-icon="circle"></i>试试桌面标注</button>
+      <button id="workflowsBtn" type="button"><i data-icon="list"></i>工作流</button>
       <button id="more"><i data-icon="tune"></i>设置</button>
     </div>
   </footer>

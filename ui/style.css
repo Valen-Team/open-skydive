@@ -1294,7 +1294,8 @@ kbd {
   border-radius: 4px;
 }
 .desktop #feedback,
-.desktop #settings {
+.desktop #settings,
+.desktop #workflowsPanel {
   position: static;
   transform: none;
   width: 100%;
@@ -1302,7 +1303,8 @@ kbd {
     0 2px 9px #13244521,
     0 0 0 1px #0e141f14;
 }
-.desktop #settings {
+.desktop #settings,
+.desktop #workflowsPanel {
   max-height: 540px;
   order: 3;
 }
@@ -2543,5 +2545,208 @@ body:not(.desktop) #status {
 @media (prefers-reduced-motion: reduce) {
   .wave b {
     animation: none;
+  }
+}
+#workflowsPanel {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: min(440px, 100%);
+  max-height: min(68vh, 540px);
+  overflow-y: auto;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px 16px;
+  box-shadow: 0 12px 32px #0f1c381f;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#workflowsPanel[hidden] {
+  display: none;
+}
+#workflowsPanel h2 {
+  margin: 0;
+  font-size: 15px;
+}
+#workflowsPanel h3 {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+}
+#wfToolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#wfToolbar button {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+#wfError {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fdecec;
+  color: #ad2b20;
+  font-size: 12px;
+}
+#wfNotice {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #e5f6ef;
+  color: #096a50;
+  font-size: 12px;
+}
+.wfWarning {
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 12px;
+}
+.wfMuted {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+#wfList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wfCard {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 9px 10px;
+  background: #f9fbff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wfCardHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.wfCardHead strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wfMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.wfChip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #eaf0fa;
+  color: #36507a;
+}
+.wfCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wfCardActions button {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.wfField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.wfField input,
+#wfJsonArea,
+.wfStepRow input,
+.wfParamRow input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  background: #fff;
+}
+.wfSectionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: #445977;
+  margin: 6px 0 4px;
+}
+.wfParamRow,
+.wfStepRow {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 8px;
+  margin-bottom: 6px;
+  background: #f9fbff;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.wfStepHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.wfStepGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.wfActions {
+  margin-top: 8px;
+}
+#wfDisambig {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#wfDisambig[hidden] {
+  display: none;
+}
+#wfDisambigHint {
+  margin: 0;
+  font-size: 12px;
+  color: #445977;
+}
+#wfDisambigList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.feedbackActions {
+  gap: 6px;
+  margin-top: 6px;
+  justify-content: flex-end;
+}
+#saveWorkflowBtn {
+  font-size: 12px;
+  padding: 4px 9px;
+}
+#saveWorkflowBtn[hidden] {
+  display: none;
+}
+@media (max-width: 540px) {
+  .wfStepGrid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
