@@ -21,6 +21,7 @@ const DEFAULT_MAX_NAME_CHARS = 80
 const MAX_CONTEXT_CHARS = 40
 const MAX_CHILDREN_PER_NODE = 600
 const MAX_HIT_HOPS = 6
+const MAX_HIT_DESCENT_VISITED = 300
 
 // AT-SPI state numbers from atspi-constants.h (AtspiStateType).
 export const LINUX_STATE = Object.freeze({
@@ -383,6 +384,117 @@ function findApplication(api, pid, budget) {
   } finally {
     api.release(desktop)
   }
+}
+
+// Chromium/Electron report a generic container from getAccessibleAtPoint even
+// when an interactive descendant is under the point. Descend a bounded number
+// of visible children containing the point, failing closed on ambiguity,
+// sensitive roles, exhaustion or timeout. Returns an owned ref or null.
+function findDescendantAtPoint(
+  api,
+  root,
+  point,
+  area,
+  maskRects,
+  budget,
+  maxDepth,
+  limit = MAX_HIT_DESCENT_VISITED,
+) {
+  const state = { visited: 0, timedOut: false, capped: false, sensitive: false, ambiguous: false }
+
+  function visit(parent, depth) {
+    if (depth >= maxDepth) return null
+    if (budget.expired()) {
+      state.timedOut = true
+      return null
+    }
+    budget.apply()
+    const count = api.getChildCount(parent)
+    if (!Number.isInteger(count) || count <= 0) return null
+    const cap = Math.min(count, MAX_CHILDREN_PER_NODE)
+    let best = null
+    let bestDepth = -1
+    for (let i = 0; i < cap; i++) {
+      if (state.timedOut || state.sensitive || state.capped || state.ambiguous) break
+      if (budget.expired()) {
+        state.timedOut = true
+        break
+      }
+      if (state.visited >= limit) {
+        state.capped = true
+        break
+      }
+      const child = api.getChildAt(parent, i)
+      if (!child) continue
+      state.visited++
+      const roleId = api.getRole(child)
+      if (!Number.isInteger(roleId) || roleId <= LINUX_ROLE.INVALID) {
+        api.release(child)
+        continue
+      }
+      if (TOP_LEVEL_ROLES.has(roleId) || roleId === LINUX_ROLE.APPLICATION) {
+        api.release(child)
+        continue
+      }
+      const rect = api.getExtents(child)
+      if (!validRect(rect) || !pointInRect(point, rect)) {
+        api.release(child)
+        continue
+      }
+      if (isSensitiveRole(roleId)) {
+        state.sensitive = true
+        api.release(child)
+        break
+      }
+      const states = api.getStates(child)
+      if (!states || !states.showing || !states.visible || !isVisibleRect(rect, area, maskRects)) {
+        api.release(child)
+        continue
+      }
+      const deeper = visit(child, depth + 1)
+      if (state.timedOut || state.sensitive || state.capped || state.ambiguous) {
+        api.release(child)
+        break
+      }
+      let branchRef = child
+      let branchDepth = depth + 1
+      if (deeper) {
+        api.release(child)
+        branchRef = deeper.ref
+        branchDepth = deeper.depth
+      }
+      if (branchDepth > bestDepth) {
+        if (best) api.release(best)
+        best = branchRef
+        bestDepth = branchDepth
+      } else if (branchDepth === bestDepth) {
+        state.ambiguous = true
+        api.release(branchRef)
+      } else {
+        api.release(branchRef)
+      }
+    }
+    if (state.timedOut || state.sensitive || state.capped || state.ambiguous) {
+      if (best) api.release(best)
+      return null
+    }
+    return best ? { ref: best, depth: bestDepth } : null
+  }
+
+  const found = visit(root, 0)
+  if (state.timedOut) {
+    if (found?.ref) api.release(found.ref)
+    return { ok: false, reason: 'timeout' }
+  }
+  if (state.sensitive) {
+    if (found?.ref) api.release(found.ref)
+    return { ok: false, reason: 'sensitive_target' }
+  }
+  if (state.capped || state.ambiguous) {
+    if (found?.ref) api.release(found.ref)
+    return { ok: false, reason: 'unverifiable_hit' }
+  }
+  return { ok: true, ref: found?.ref ?? null }
 }
 
 function appHasActiveWindow(api, app, budget) {
@@ -1138,6 +1250,7 @@ export function createLinuxAxReader(
         return finish({ ok: false, reason: 'unverifiable_hit' })
       if (!current) return finish({ ok: false, reason: 'no_hit' })
       let depth = 1
+      let pointDescended = false
       while (current && stats.hops < MAX_HIT_HOPS) {
         if (budget.expired()) return finish({ ok: false, reason: 'timeout' })
         const roleId = api.getRole(current)
@@ -1287,6 +1400,24 @@ export function createLinuxAxReader(
           !pointInRect(point, subRect)
         ) {
           return finish({ ok: false, reason: 'unverifiable_hit' })
+        }
+        if (!pointDescended) {
+          const down = findDescendantAtPoint(
+            api,
+            current,
+            point,
+            checkArea,
+            maskRects,
+            budget,
+            maxHops,
+          )
+          if (!down.ok) return finish({ ok: false, reason: down.reason })
+          if (down.ref) {
+            pointDescended = true
+            api.release(current)
+            current = down.ref
+            continue
+          }
         }
         const parent = api.getParent(current)
         api.release(current)
