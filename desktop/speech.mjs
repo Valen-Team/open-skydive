@@ -220,6 +220,7 @@ export class WhisperSpeech {
     this.sherpa = sherpa
     this.files = files
     this.onText = onText
+    this.onUnrecognized = options.onUnrecognized
     this.speed = speed
     this.language = normalizeSpeechLanguage(options.language, 'auto')
     this.vad = new sherpa.Vad(
@@ -271,12 +272,20 @@ export class WhisperSpeech {
       const segment = this.vad.front(false)
       this.vad.pop()
       const samples = segment?.samples
-      if (!samples || samples.length < WHISPER_MIN_SEGMENT_SAMPLES) continue
+      // VAD found speech. An undecodable segment is not an empty press:
+      // it could have corrected or withdrawn an earlier command.
+      if (!samples?.length) {
+        this.onUnrecognized?.()
+        continue
+      }
       // Cap/chunk sustained segments to Whisper's 30-second positional window.
       for (let offset = 0; offset < samples.length; offset += WHISPER_MAX_WINDOW_SAMPLES) {
         const end = Math.min(offset + WHISPER_MAX_WINDOW_SAMPLES, samples.length)
         const chunk = offset === 0 && end === samples.length ? samples : samples.subarray(offset, end)
-        if (chunk.length < WHISPER_MIN_SEGMENT_SAMPLES) continue
+        if (chunk.length < WHISPER_MIN_SEGMENT_SAMPLES) {
+          this.onUnrecognized?.()
+          continue
+        }
         const stream = this.recognizer.createStream()
         // Bengali and Hindi UTF-8 characters expand to 2-3 BPE tokens each; raise
         // the per-second cap from Sherpa-ONNX's 6-token default to prevent clipping.
@@ -286,6 +295,7 @@ export class WhisperSpeech {
         const result = this.recognizer.getResult(stream)
         const text = cleanWhisperTranscript(result?.text)
         if (text) this.onText(text, true)
+        else this.onUnrecognized?.()
       }
     }
   }

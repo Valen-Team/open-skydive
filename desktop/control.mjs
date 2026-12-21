@@ -377,6 +377,7 @@ export class Control {
       this.events.user({
         onPanel,
         changedFocus: (down && !onPanel) || typing,
+        keyboardOnly: Boolean(typing && !down && !unexpected),
         moved,
         drift: jitterInfo.drift,
         jitter: jitterInfo.jitter,

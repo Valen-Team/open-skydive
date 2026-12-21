@@ -75,6 +75,10 @@ export class SpeechPool {
         const ready = run.onReady
         run.onReady = null
         ready?.()
+      } else if (data.unrecognized) {
+        run.onUnrecognized?.(data.onsetId)
+      } else if (data.onsetId !== undefined) {
+        run.onText(data.text, data.final, data.onsetId)
       } else {
         run.onText(data.text, data.final)
       }
@@ -134,6 +138,7 @@ export class SpeechPool {
     pack = DEFAULT_SPEECH_PACK,
     language = '',
     onText,
+    onUnrecognized,
     onReady,
     onError,
     lookahead = false,
@@ -143,7 +148,7 @@ export class SpeechPool {
     clearTimeout(this.timer)
     const generation = (this.generation = (this.generation + 1) >>> 0 || 1)
     this.language = language
-    this.run = { generation, onText, onReady, onError, lookahead, pack, language }
+    this.run = { generation, onText, onUnrecognized, onReady, onError, lookahead, pack, language }
     try {
       if (!this.worker) this.spawnWorker(path, speed, pack, language)
       Atomics.store(this.active, 0, generation)
@@ -158,10 +163,10 @@ export class SpeechPool {
     }
   }
 
-  push(samples) {
+  push(samples, onsetId) {
     if (!this.run) return
     try {
-      this.worker.postMessage({ type: 'pcm', generation: this.run.generation, samples })
+      this.worker.postMessage({ type: 'pcm', generation: this.run.generation, samples, onsetId })
     } catch (error) {
       this.fail(this.worker, error)
     }

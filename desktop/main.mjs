@@ -191,6 +191,7 @@ let mic = false,
   openedMicAt = -Infinity,
   utteranceId = 0,
   onset,
+  offlineOnsetId,
   bargeInOnset,
   callId = 0,
   voiceRun = 0
@@ -1337,7 +1338,9 @@ function activeLive() {
 }
 
 function speakState(state) {
-  if (activeLive()) return
+  // A review can arrive while the user is already speaking. Playing it
+  // would flush the decoder and release the pending guard on TTS start.
+  if (activeLive() || ptt.isActive() || turns.acoustic) return
   if (!['done', 'error', 'review'].includes(state.phase)) {
     stopSpeaking('session-' + state.phase)
     return
@@ -1560,6 +1563,7 @@ const turns = new SpeechTurns({
 })
 
 const ptt = new PttSession({
+  session,
   onPartial: (text) => send('transcript', { text, final: false, ptt: true }),
   onCommit: (text) => {
     send('voiceStage', '')
@@ -1938,7 +1942,10 @@ function stopMic(reason = 'mic-stop') {
   void globalPttController?.cancel(reason, pttId)
   targets.clear()
   stream.stop()
-  if (session.task?.flow && typeof session.task.flow === 'object' && session.controller) session.stop()
+  if (session.task?.flow && typeof session.task.flow === 'object' && session.controller) {
+    if (reason === 'mic-restart' || session.voiceHold) session.takeOver()
+    else session.stop()
+  }
   turns.reset()
   mic = false
   openedMicAt = -Infinity
@@ -2236,7 +2243,7 @@ async function configure(options, notify = true) {
         },
         scroll: () => controlNumbers.notifyScroll(),
         escape: escapeSession,
-        user: ({ onPanel, changedFocus, duringInput, jitter }) => {
+        user: ({ onPanel, changedFocus, duringInput, jitter, keyboardOnly }) => {
           if (
             !shouldTakeOver({
               phase: session.state.phase,
@@ -2251,6 +2258,8 @@ async function configure(options, notify = true) {
             })
           )
             return
+          if (keyboardOnly && ptt.isActive() && ptt.currentId() === globalPttController?.activeId())
+            return ptt.keyboardTakeover()
           if (!onPanel && (changedFocus || turns.acoustic || (turns.current && !turns.current.committed)))
             supersedeSpeech()
           const live = activeLive()
@@ -2304,9 +2313,10 @@ async function startMic(options = false) {
   liveRun++
   if (mic || ptt.isActive()) stopMic('mic-restart')
   const run = ++voiceRun
-  if (isPtt) ptt.begin(pttId)
+  if (isPtt) ptt.begin(pttId, tts.echo.snapshot())
   if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
-    if (isPtt && ptt.currentId() === pttId) ptt.cancel('mic-permission-denied')
+    if (run !== voiceRun) return
+    if (isPtt) ptt.cancel('mic-permission-denied')
     throw Error('麦克风权限未开启')
   }
   if (run !== voiceRun) return
@@ -2326,9 +2336,8 @@ async function startMic(options = false) {
   const started = performance.now()
   const streamingPack = Boolean(getSpeechPack(active.pack).streaming)
   bargeInOnset = new VoiceOnset()
-  // Non-streaming Whisper + Silero VAD emits no partials until utterance end + decode.
-  // Skip acoustic streaming-partial onset quarantine so >2.2s utterances are never dropped.
-  if (!isPtt && !inStudio && streamingPack && (session.config.incremental || session.config.fastDecision)) {
+  offlineOnsetId = streamingPack ? undefined : 0
+  if (!isPtt && !inStudio && (!streamingPack || session.config.incremental || session.config.fastDecision)) {
     onset = new VoiceOnset(timing)
   }
   speech.start({
@@ -2343,17 +2352,27 @@ async function startMic(options = false) {
           ? 'continuous'
           : session.config.incremental && !session.config.localOcr,
     onError() {
-      if (run === voiceRun) fault('语音模型启动失败，请检查模型文件')
+      if (run !== voiceRun) return
+      const message = '语音模型启动失败，请检查模型文件'
+      if (!ptt.isActive() && !session.voiceHold && session.state.phase !== 'paused') return fault(message)
+      stopMic('decoder-error')
+      if (session.state.phase === 'paused') send('transcript', { text: message, hint: true, final: true })
+      else send('error', message)
     },
     onReady() {
       if (run !== voiceRun || !mic) return
       timing('speechReady', started)
       send('voiceReady')
     },
-    onText(text, final) {
+    onUnrecognized(onsetId) {
+      if (run !== voiceRun) return
+      if (isPtt) ptt.unrecognized()
+      else if (!inStudio) turns.local('', true, { offline: true, onsetId })
+    },
+    onText(text, final, onsetId) {
       if (run !== voiceRun || (!mic && !ptt.isActive())) return
       if (isPtt) {
-        if (!tts.isEcho(text)) ptt.onTranscript(text, final)
+        ptt.onTranscript(text, final, onsetId)
         return
       }
       if (inStudio) {
@@ -2364,7 +2383,7 @@ async function startMic(options = false) {
       }
       // SpeechTurns must see the final transcript to retire an echo's partial draft.
       onset?.transcript(final)
-      turns.local(text, final)
+      turns.local(text, final, { offline: !streamingPack, onsetId })
     },
   })
   if (run !== voiceRun) return
@@ -2589,20 +2608,29 @@ function register() {
       return
     }
     if (!mic || audio.inputOwner?.id !== 'local-mic') return
+    let onsetId
     const bargeOnset = bargeInOnset?.push(chunk)
     if (tts.speaking && bargeOnset) {
       stopSpeaking('voice-onset')
     }
     if (onset?.push(chunk)) {
       const { task, controller } = session
-      if (session.config.fastDecision) {
-        if (turns.onset(() => session.task === task && session.controller === controller)) onset.held()
+      const runId = task?.runId
+      // Takeover retires the controller but keeps the original task.
+      const active = (afterTakeover = false) => session.task === task && task?.runId === runId &&
+        (afterTakeover ? session.state.phase === 'paused' && !session.controller : session.controller === controller)
+      if (offlineOnsetId !== undefined) {
+        onsetId = ++offlineOnsetId
+        if (turns.onset(active, { streaming: false, onsetId, echo: tts.echo.snapshot() })) onset.held()
+      } else if (session.config.fastDecision) {
+        if (turns.onset(active)) onset.held()
       } else if (controller && !(task?.flow?.started && !task.flow.ended)) {
         session.takeOver('正在听你的新指令')
         onset.held()
       }
     }
-    speech.push(chunk)
+    if (bargeOnset && ptt.isActive()) onsetId = ptt.onset()
+    speech.push(chunk, onsetId)
   })
   ipcMain.handle('control', async (e, op, data) => {
     if (!valid(e)) return

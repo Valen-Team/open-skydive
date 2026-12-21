@@ -1,22 +1,16 @@
-import { cancelled, unfinished } from './voice-intent.mjs'
+import { cancelled, localControl, recordingIntent, unfinished } from './voice-intent.mjs'
+import { joinUtteranceParts } from './ptt.mjs'
 import { amendSpeech, awaitingReplacement } from './voice-flow.mjs'
+import { expectsLabel } from '../src/local.mjs'
 
 // A stalled decoder must not keep an approved input queued indefinitely.
 // This is a watchdog, not a speech endpoint or permission to resume.
 const holdWatchdogMs = 3000
+// Silero can accumulate 15 s of speech before a 5 s Whisper decode.
+const offlineWatchdogMs = 20000
 // Cap settled partial-stage remote decisions per turn so growing or noisy ASR
 // partials cannot trigger unbounded requests. Final transcripts always run.
 const maxPartialDecisions = 4
-
-// Only whole control utterances bypass classification. "Cancel saving" can
-// change one step of an existing task, and "click Stop" can name a button.
-function localControl(text) {
-  const command = text.normalize('NFC').trim().replace(/[。.!！।॥]+$/u, '').trim()
-  if (/^(?:请?(?:暂停|先暂停|先等一下|停一下|等一下)|(?:please )?(?:pause|hold on)|অপেক্ষা করুন|রুকুন|रुकिए|थोड़ा रुकें)$/iu.test(command))
-    return 'pause'
-  if (/^(?:请?(?:停|停止|停下|取消)(?:操作|任务|执行)?|(?:please )?(?:stop|cancel)(?: the (?:whole )?task)?(?: now)?|থামুন|থামো|বাতিল(?: করুন)?|रुकें|रुको|रद्द करें|बंद करें)$/iu.test(command))
-    return 'stop'
-}
 
 // Restrict speech context to the active request. Never copy session memory,
 // submitted field values, assistant responses or unrelated background speech.
@@ -125,6 +119,7 @@ export class SpeechTurns {
     preview,
     takeover,
     transcript,
+    onDiscard,
     submit,
     stop,
     timing,
@@ -140,6 +135,7 @@ export class SpeechTurns {
       preview,
       takeover,
       transcript,
+      onDiscard,
       submit,
       stop,
       timing,
@@ -156,23 +152,29 @@ export class SpeechTurns {
   // Reserve the input gate before the recognizer produces any words. Don't
   // open a turn, send a request or cancel a running task on energy alone.
   // During a growing utterance its semantic gate already owns the input.
-  // Non-streaming offline recognizers (e.g. Whisper + VAD) emit no partials
-  // until an utterance finishes decoding, so skip the 3 s partial watchdog to
-  // avoid quarantining valid >2.2 s speech segments.
-  onset(active = () => true, { streaming = true } = {}) {
+  onset(active = () => true, { streaming = true, onsetId, echo } = {}) {
     this.discardSegment = false
     this.onBargeIn?.('onset')
-    if (!streaming) return false
-    if (this.acoustic || (this.current && !this.current.committed)) return false
+    if (this.acoustic && !this.acoustic.active()) this.reset(true)
+    if (this.acoustic) {
+      // VoiceOnset can fire again during one longer VAD segment. Keep
+      // the original deadline and ownership until the decoder catches up.
+      if (!streaming) {
+        this.acoustic.onsetId = onsetId
+        clearTimeout(this.acoustic.wait)
+      }
+      return false
+    }
+    if (this.current && !this.current.committed) return false
     const release = this.holdInput?.()
-    if (!release && !this.current?.decision) return false
+    if (streaming && !release && !this.current?.decision) return false
     // A pending final now waits for THIS guard. Its older deadline must
     // not cut short the next speaker's recognition window.
     clearTimeout(this.current?.timeout)
-    const guard = (this.acoustic = { release, active, ...Promise.withResolvers() })
+    const guard = (this.acoustic = { release, active, onsetId, firstId: onsetId, echo, ...Promise.withResolvers() })
     guard.timeout = setTimeout(() => {
       if (this.acoustic === guard) this.expire()
-    }, holdWatchdogMs)
+    }, streaming ? holdWatchdogMs : offlineWatchdogMs)
     guard.timeout.unref?.()
     return true
   }
@@ -182,6 +184,7 @@ export class SpeechTurns {
     if (guard) {
       this.acoustic = null
       clearTimeout(guard.timeout)
+      clearTimeout(guard.wait)
       guard.resolve()
     }
     return guard
@@ -231,12 +234,12 @@ export class SpeechTurns {
     const assess = this.classify?.()
     if (!assess) this.takeover()
     const turn = (this.current = { start: performance.now(), committed: false, assess })
+    if (assess && guard) turn.acousticOwner = guard.active
     if (guard?.release) {
       if (assess && guard.active()) {
         // Transfer the SAME hold across the first partial and final verdict.
         // Releasing and reacquiring it can wake an already approved click.
         turn.release = guard.release
-        turn.acousticOwner = guard.active
         this.watch(turn)
       } else guard.release()
     }
@@ -247,16 +250,83 @@ export class SpeechTurns {
 
   // Keep the same draft budget across an ASR endpoint that splits an
   // unfinished sentence. Never dispatch a dangling "click" or "and then".
-  local(text, final) {
+  local(text, final, { offline = false, onsetId } = {}) {
     if (this.discardSegment) {
-      if (final) this.discardSegment = false
+      if (final && !offline) this.discardSegment = false
       return
     }
-    if (this.isEcho?.(text, final)) {
+    const guard = this.acoustic
+    if (offline && guard && !guard.active()) return this.expire()
+    // An expired segment cannot address a new guard, even in the same mic run.
+    if (offline && guard?.firstId != null && !(onsetId >= guard.firstId)) return
+    let echo = guard?.echo?.(text) || this.isEcho?.(text, final)
+    if (offline && (!text || echo === 'uncertain')) {
+      if (!guard?.release) this.takeover()
+      return this.expire()
+    }
+    // If speech has already restarted, a segment can qualify the next
+    // one in either direction ("do not" + "stop", "cancel" + "recording").
+    // Keep the original hold and deadline until decoding catches up.
+    if (offline && guard && guard.onsetId !== onsetId) {
+      if (echo) {
+        if (recordingIntent(text) === 'uncertain') this.expire()
+        return
+      }
+      // A stale resume while paused cannot preempt the next speaker.
+      if (!guard.release && !guard.prefix && /^(?:resume|继续)[。.!！]*$/i.test(text.trim())) return
+      guard.prefix = joinUtteranceParts([guard.prefix, text])
+      return
+    }
+    const heardFinal = final && !echo
+    const repairing = guard?.prefix && (awaitingReplacement(guard.prefix) ||
+      (expectsLabel(guard.prefix) && amendSpeech(guard.prefix).pending))
+    if (guard?.prefix) {
+      if (repairing && echo) return this.reset()
+      if (repairing && /^no[。.!！?？]*$/i.test(text.trim()))
+        return /[?？]/.test(text) ? this.reset() : this.discardPending()
+      // Reconstruct before any task, question or withdrawal routing. A
+      // replacement label like "Stop" is not an independent instruction.
+      text = joinUtteranceParts([guard.prefix, echo ? '' : text])
+      echo = false
+    }
+    const intent = offline && !echo && recordingIntent(text)
+    // A discarded recording (including a button label like "click Stop")
+    // must never enter question, task or model routing.
+    if (echo || intent === 'discard') {
       if (final) this.discardPending()
       return
     }
     this.onBargeIn?.('speech')
+    if (offline) {
+      if (intent === 'pause' || intent === 'stop') {
+        this.takeGuard()
+        try {
+          this.reset(true)
+          return this.submit(text, intent)
+        } finally {
+          guard?.release?.()
+        }
+      }
+      // Keep a split repair on the acoustic guard. The normal 1.2 s gap
+      // only bounds time until speech restarts, never the next decode.
+      const queued = guard?.prefix && !repairing && !intent
+      const repair = awaitingReplacement(text)
+      // A label may sound like a standalone "Stop" or "Resume".
+      if (guard && !queued && !intent && (repair || expectsLabel(text))) {
+        guard.prefix = text
+        guard.wait = setTimeout(() => this.reset(), 1200)
+        return
+      }
+      const incomplete = unfinished(text) || amendSpeech(text).pending
+      if (queued || intent === 'uncertain' || incomplete) {
+        if (!guard?.release) this.takeover()
+        this.reset()
+        // A discarded utterance can contain a question. Never submit it as
+        // a pending revision, or pass it to a task installed during reset.
+        if (heardFinal && !incomplete && guard?.active(true)) this.onDiscard?.('cancelled', text)
+        return
+      }
+    }
     const raw = text
     const turn = this.current && !this.current.committed ? this.current : this.begin()
     clearTimeout(turn.wait)
@@ -385,6 +455,7 @@ export class SpeechTurns {
       if (final && this.acoustic && !job.signal.aborted) await this.acoustic.promise
       if (job.signal.aborted || turn !== this.current) return
       if (final) {
+        if (turn.acousticOwner?.() === false) return
         if (result === 'start') return this.commit(turn, text)
         if (turn.flow?.started && (result === 'background' || result === 'unknown')) turn.flow.reject()
         else turn.flow?.cancel()

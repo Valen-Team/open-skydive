@@ -31,7 +31,7 @@ import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
 import { Activity } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
-import { planLocal, withdrawn } from './local.mjs'
+import { planLocal, withdrawnCommand as withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
 export const REVISION_WAIT_MS = 10_000
@@ -880,6 +880,10 @@ export class Session {
     this.#clearRevisionTimer()
     this.controller?.abort()
     this.controller = null
+    if (this.voiceHold) {
+      this.voiceHold.wake()
+      this.voiceHold = null
+    }
     if (this.task?.walkthrough) this.host.walkthrough?.cancel?.(reason)
     this.host.cancel?.()
   }
@@ -938,6 +942,12 @@ export class Session {
     const hold = (this.voiceHold = { task: this.task, owner, signal: release.signal, wake: () => release.abort() })
     // Rebind existing waiters to the new owner before retiring the old hold.
     previous?.wake()
+    // Native input can be awaiting activation, travel or a text chunk. Cancel
+    // that dispatch, not the task: the transcript still has to resolve the hold.
+    const dispatch = this.task.dispatch
+    if (dispatch && (!owner || dispatch.owner !== owner)) {
+      dispatch.controller.abort(Error('指令未确认，已暂停操作'))
+    }
     return () => {
       if (this.voiceHold === hold) this.voiceHold = null
       release.abort()
@@ -1372,6 +1382,9 @@ export class Session {
   async advance(previous) {
     const cfg = { ...this.config }
     const task = this.task
+    // A resumed task can return to paused with the same identity and a
+    // null controller. Speech captured in the previous run is then stale.
+    task.runId = (task.runId ?? 0) + 1
     const controller = (this.controller = new AbortController())
     let stale = 0, progress = task.history.length
     for (;;) {
@@ -1526,6 +1539,7 @@ export class Session {
         return
       }
       this.update('running', '正在打开网址', { kind: 'navigate' })
+      while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
       parent.throwIfAborted()
       await untilAbort(this.host.openAddress(task.navigation, parent), parent)
       parent.throwIfAborted()
@@ -1595,6 +1609,8 @@ export class Session {
           },
         })
       }
+      while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
+      parent.throwIfAborted()
       const result = await untilAbort(this.host.backgroundSearch(bg, parent, onProgress), parent)
       parent.throwIfAborted()
       const finalPhase = result?.status === 'blocked' || result?.status === 'timeout' ? 'error' : 'done'
@@ -2219,11 +2235,12 @@ export class Session {
           task.turn.stopWatching()
         }
       }
-      const guardVoice = (cfg.fastDecision || task.voice || !!task.flow) && isInput(a)
+      // A spoken interruption also guards a task started from the keyboard.
+      const guardVoice = !visibleOnly.has(a.name)
       const needsRevalidate = cfg.fastDecision && !task.local && !task.workflow && isInput(a)
       let announced = false
       for (;;) {
-        if (guardVoice) await this.waitForVoiceInput(task, signal)
+        if (guardVoice && this.voiceHold?.task === task) await this.waitForVoiceInput(task, signal)
         if (task.flow?.hold) await task.flow.wait(signal, true)
         signal.throwIfAborted()
         const epoch = task.voiceEpoch
@@ -2300,7 +2317,9 @@ export class Session {
       // Only resume a still-identical issued clause after final ASR and a
       // new screen check. New speech, a revision or a second hold still vetoes.
       const issued = guardVoice && a.name === 'click' && task.flow?.issued
+      const dispatch = guardVoice ? { controller: new AbortController(), owner: issued && task.flow } : null
       const beforePress = issued ? async () => {
+        dispatch.owner = null
         const hold = this.voiceHold
         if (hold?.task !== task || hold.owner !== task.flow || task.flow.ended ||
             task.voiceEpoch !== (dispatchEpoch ?? 0) + 1) return
@@ -2375,11 +2394,12 @@ export class Session {
           task.axContext = null
         }
       } else {
+        task.dispatch = dispatch
         try {
           await this.host.perform(
             a,
             cfg,
-            signal,
+            dispatch ? AbortSignal.any([signal, dispatch.controller.signal]) : signal,
             (position) => {
               // A new utterance can start during pointer travel or focus restore.
               // Never send a key or mouse-down on the preceding approval then.
@@ -2393,7 +2413,10 @@ export class Session {
             verifyAx,
             reportInputProgress,
           )
+        } catch (error) {
+          if (!dispatch?.controller.signal.aborted || this.voiceHold?.task !== task) throw error
         } finally {
+          if (task.dispatch === dispatch) task.dispatch = null
           progressOpen = false
           if (axClick) {
             task.axContext?.consume(a[axTarget].id)
@@ -2405,6 +2428,13 @@ export class Session {
             task.localNearProtected = false
             task.localControlAction = false
           }
+        }
+        if (dispatch?.controller.signal.aborted) {
+          // Let the transcript pause or stop the task. A transient may unblock
+          // a queued action, but never replay a partially delivered one.
+          while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
+          parent.throwIfAborted()
+          return this.takeOver('输入已中断，请确认后重新下令')
         }
       }
       signal.throwIfAborted()
