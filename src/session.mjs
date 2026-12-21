@@ -2219,11 +2219,13 @@ export class Session {
           task.turn.stopWatching()
         }
       }
-      const guardVoice = (cfg.fastDecision || task.voice || !!task.flow) && isInput(a)
+      const guardVoice = isInput(a)
       const needsRevalidate = cfg.fastDecision && !task.local && !task.workflow && isInput(a)
       let announced = false
       for (;;) {
-        if (guardVoice) await this.waitForVoiceInput(task, signal)
+        if (guardVoice && this.voiceHold?.task === task && !this.voiceHold.signal.aborted) {
+          await this.waitForVoiceInput(task, signal)
+        }
         if (task.flow?.hold) await task.flow.wait(signal, true)
         signal.throwIfAborted()
         const epoch = task.voiceEpoch

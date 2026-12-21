@@ -10,9 +10,10 @@ const maxPartialDecisions = 4
 
 // Only whole control utterances bypass classification. "Cancel saving" can
 // change one step of an existing task, and "click Stop" can name a button.
-function localControl(text) {
-  const command = text.normalize('NFC').trim().replace(/[。.!！।॥]+$/u, '').trim()
-  if (/^(?:请?(?:暂停|先暂停|先等一下|停一下|等一下)|(?:please )?(?:pause|hold on)|অপেক্ষা করুন|রুকুন|रुकिए|थोड़ा रुकें)$/iu.test(command))
+export function localControl(text) {
+  if (typeof text !== 'string') return undefined
+  const command = text.normalize('NFC').trim().replace(/[。.!！।॥?？]+$/u, '').trim()
+  if (/^(?:请?(?:暂停|先暂停|先等一下|停一下|等一下|等等)|(?:please )?(?:pause|hold on|wait)|অপেক্ষা করুন|রুকুন|रुकिए|थोड़ा रुकें)$/iu.test(command))
     return 'pause'
   if (/^(?:请?(?:停|停止|停下|取消)(?:操作|任务|执行)?|(?:please )?(?:stop|cancel)(?: the (?:whole )?task)?(?: now)?|থামুন|থামো|বাতিল(?: করুন)?|रुकें|रुको|रद्द करें|बंद करें)$/iu.test(command))
     return 'stop'
@@ -162,18 +163,19 @@ export class SpeechTurns {
   onset(active = () => true, { streaming = true } = {}) {
     this.discardSegment = false
     this.onBargeIn?.('onset')
-    if (!streaming) return false
     if (this.acoustic || (this.current && !this.current.committed)) return false
     const release = this.holdInput?.()
     if (!release && !this.current?.decision) return false
     // A pending final now waits for THIS guard. Its older deadline must
     // not cut short the next speaker's recognition window.
     clearTimeout(this.current?.timeout)
-    const guard = (this.acoustic = { release, active, ...Promise.withResolvers() })
-    guard.timeout = setTimeout(() => {
-      if (this.acoustic === guard) this.expire()
-    }, holdWatchdogMs)
-    guard.timeout.unref?.()
+    const guard = (this.acoustic = { release, active, streaming: Boolean(streaming), ...Promise.withResolvers() })
+    if (streaming !== false) {
+      guard.timeout = setTimeout(() => {
+        if (this.acoustic === guard) this.expire()
+      }, holdWatchdogMs)
+      guard.timeout.unref?.()
+    }
     return true
   }
 
@@ -229,7 +231,7 @@ export class SpeechTurns {
     const guard = this.takeGuard()
     this.reset(true)
     const assess = this.classify?.()
-    if (!assess) this.takeover()
+    if (!assess && (!guard || guard.active())) this.takeover?.()
     const turn = (this.current = { start: performance.now(), committed: false, assess })
     if (guard?.release) {
       if (assess && guard.active()) {
@@ -264,6 +266,12 @@ export class SpeechTurns {
     if (turn.assess && localControl(raw)) {
       if (final) return this.finish(turn, raw)
       return this.partial(raw, turn)
+    }
+    const control = !turn.assess && final && !turn.prefix ? localControl(raw) : undefined
+    if (control) {
+      this.reset()
+      if (control === 'stop') return this.stop?.()
+      return
     }
     if (turn.prefix) {
       const gap = /不对$/.test(turn.prefix) || (/[a-z]$/i.test(turn.prefix) && /^[a-z]/i.test(text)) ? ' ' : ''

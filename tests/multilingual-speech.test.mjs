@@ -739,10 +739,10 @@ test('regression #2: non-streaming Whisper utterances >3.5s are never dropped by
     isEcho: () => false,
   })
 
-  // Non-streaming onset notifies barge-in without arming the 3000ms partial watchdog.
-  assert.equal(turns.onset(() => true, { streaming: false }), false)
+  // Non-streaming onset holds input immediately and notifies barge-in without arming the 3000ms partial watchdog.
+  assert.equal(turns.onset(() => true, { streaming: false }), true)
   assert.equal(bargeIns, 1)
-  assert.equal(held, 0)
+  assert.equal(held, 1)
   // Advance past 3000ms watchdog (e.g. 4.5s Whisper segment + CPU decode).
   t.mock.timers.tick(4500)
   assert.equal(turns.discardSegment, false)
@@ -750,7 +750,8 @@ test('regression #2: non-streaming Whisper utterances >3.5s are never dropped by
   assert.deepEqual(submitted, [['থামুন', 'stop']])
 
   // A subsequent >3.5s Whisper command also commits cleanly without quarantine.
-  assert.equal(turns.onset(() => true, { streaming: false }), false)
+  assert.equal(turns.onset(() => true, { streaming: false }), true)
+  assert.equal(held, 2)
   t.mock.timers.tick(4000)
   await turns.local('নিচে স্ক্রোল করুন', true)
   assert.deepEqual(submitted, [

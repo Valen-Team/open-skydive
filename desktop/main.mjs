@@ -192,6 +192,7 @@ let mic = false,
   utteranceId = 0,
   onset,
   bargeInOnset,
+  currentMicStreaming = true,
   callId = 0,
   voiceRun = 0
 const requests = new Map()
@@ -1560,6 +1561,21 @@ const turns = new SpeechTurns({
 })
 
 const ptt = new PttSession({
+  holdInput: (pttId) => session.holdVoiceInput({ pttId }),
+  onPause: () => {
+    session.takeOver('指令未确认，已暂停操作')
+  },
+  onControl: (control, _text, { active = true, sameTask = active } = {}) => {
+    send('voiceStage', '')
+    send('transcript', { text: '', final: true, ptt: true })
+    if (control === 'pause') {
+      if (active) session.takeOver('语音暂停')
+      return
+    }
+    if (control === 'stop' && sameTask) {
+      session.stop()
+    }
+  },
   onPartial: (text) => send('transcript', { text, final: false, ptt: true }),
   onCommit: (text) => {
     send('voiceStage', '')
@@ -2304,7 +2320,14 @@ async function startMic(options = false) {
   liveRun++
   if (mic || ptt.isActive()) stopMic('mic-restart')
   const run = ++voiceRun
-  if (isPtt) ptt.begin(pttId)
+  if (isPtt) {
+    const heldTask = session.task
+    const heldController = session.controller
+    ptt.begin(pttId, {
+      active: () => Boolean(heldTask && session.task === heldTask && session.controller === heldController),
+      sameTask: () => Boolean(heldTask && session.task === heldTask),
+    })
+  }
   if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
     if (isPtt && ptt.currentId() === pttId) ptt.cancel('mic-permission-denied')
     throw Error('麦克风权限未开启')
@@ -2325,10 +2348,11 @@ async function startMic(options = false) {
   })
   const started = performance.now()
   const streamingPack = Boolean(getSpeechPack(active.pack).streaming)
+  currentMicStreaming = streamingPack
   bargeInOnset = new VoiceOnset()
-  // Non-streaming Whisper + Silero VAD emits no partials until utterance end + decode.
-  // Skip acoustic streaming-partial onset quarantine so >2.2s utterances are never dropped.
-  if (!isPtt && !inStudio && streamingPack && (session.config.incremental || session.config.fastDecision)) {
+  // Track speech onset for both streaming and final-only packs so pending input
+  // is held before transcription arrives; offline packs skip the 3s watchdog.
+  if (!isPtt && !inStudio) {
     onset = new VoiceOnset(timing)
   }
   speech.start({
@@ -2353,7 +2377,8 @@ async function startMic(options = false) {
     onText(text, final) {
       if (run !== voiceRun || (!mic && !ptt.isActive())) return
       if (isPtt) {
-        if (!tts.isEcho(text)) ptt.onTranscript(text, final)
+        if (tts.isEcho(text)) ptt.onEcho(text)
+        else ptt.onTranscript(text, final)
         return
       }
       if (inStudio) {
@@ -2595,11 +2620,14 @@ function register() {
     }
     if (onset?.push(chunk)) {
       const { task, controller } = session
-      if (session.config.fastDecision) {
-        if (turns.onset(() => session.task === task && session.controller === controller)) onset.held()
+      if (!currentMicStreaming || session.config.fastDecision) {
+        if (turns.onset(() => session.task === task && session.controller === controller, { streaming: currentMicStreaming })) {
+          onset.held()
+        }
       } else if (controller && !(task?.flow?.started && !task.flow.ended)) {
-        session.takeOver('正在听你的新指令')
-        onset.held()
+        if (turns.onset(() => session.task === task && session.controller === controller, { streaming: true })) {
+          onset.held()
+        }
       }
     }
     speech.push(chunk)
