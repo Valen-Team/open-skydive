@@ -589,3 +589,12 @@ test('executionSettings enables turbo only on single-brain desktop vision and cl
     assert.equal(res.turbo, false, JSON.stringify(opts))
   }
 })
+
+test('executionSettings enables reviseGoal in both Single and Dual desktop vision', () => {
+  const visionCfg = loadConfig('/missing', { OPENAI_API_KEY: 'key-openai', SKYDIVE_MODEL: 'gpt-6.1-terra' })
+  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'single' }, visionCfg).reviseGoal, true)
+  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', brain: 'dual' }, visionCfg).reviseGoal, true)
+  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', guide: true }, visionCfg).reviseGoal, false)
+  assert.equal(executionSettings({ desktop: true, mode: 'vision', modelSlot: 'primary', dryRun: true }, visionCfg).reviseGoal, false)
+  assert.equal(executionSettings({ desktop: true, mode: 'local' }, visionCfg).reviseGoal, false)
+})

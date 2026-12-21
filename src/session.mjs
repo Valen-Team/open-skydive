@@ -34,6 +34,8 @@ import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from '
 import { planLocal, withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
+export const REVISION_WAIT_MS = 10_000
+export const MAX_CARRIED_HISTORY = 24
 export const ROUNDS_PER_CHECKPOINT = 20
 export const MAX_ROUNDS = 60
 export const STEPS_PER_CHECKPOINT = 60
@@ -199,11 +201,26 @@ function repeatedClickFeedback(task, a, config) {
 
 function goalCorrection(text) {
   const marked =
-    /^(?:改口\s*[:：,，。]?\s*|revise\s*[:：]\s*|revise the current task\b\s*[:：,]?\s*)([\s\S]*)$/i.exec(text)
+    /^(?:改口\s*[:：,，。…]*\s*|revise\s*[:：]\s*|revise the current task\b\s*[:：,]?\s*)([\s\S]*)$/i.exec(text)
   if (marked) return marked[1].trim()
+  const cueEn =
+    /^(?:(?:wait|hold on)\s*[,，.…!！]*\s*)?(?:no\s*[,，.…]+\s*actually|actually|instead|change\s+(?:that|it)\s+to|switch\s+(?:that|it\s+)?to|make\s+(?:that|it))\b[\s,，:：.…—-]*([\s\S]*)$/i.exec(
+      text,
+    )
+  if (cueEn) return cueEn[1].trim()
+  if (
+    /^(?:no\s*[,，.…]*\s*)?(?:use|choose|select|pick|click|leave|keep)\b[\s\S]*\binstead\b[\s\S]*$/i.test(text) ||
+    /^no\s*[,，.…]+\s*(?:use|choose|select|pick|click|change|switch|leave|keep)\b[\s\S]*$/i.test(text)
+  )
+    return text
+  const cueZh =
+    /^(?:(?:等等|等一下|慢着)\s*[,，.…!！]*\s*)?(?:不对|不是|其实|换一下|改一下)(?:[,，:：.…—\s]+([\s\S]*)|$)/.exec(
+      text,
+    )
+  if (cueZh) return (cueZh[1] ?? '').trim()
   if (
     /^(?:只改|只把|改[到成为])/.test(text) &&
-    /[,，。；;]\s*[^,，。；;“”「」"\n]*(?:照旧|不变)(?=[,，。；;.!！\s]|$)/.test(
+    /[,，。；;]\s*[^,，。；;“”「」"\n]*(?:照旧|不变|别动|不要动)(?=[,，。；;.!！\s]|$)/.test(
       text.replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, '""'),
     )
   )
@@ -482,10 +499,12 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
   let adaptive = false
   let unchangedTurn = false
   if (focus === undefined && config.desktop && !config.guide) focus = host.focusToken?.()
-  if (rounds === 1) {
-    if (revisions && (focus === null || focus !== task.revisionTarget))
+  if (revisions && !task.revisionTargetVerified) {
+    if (focus === null || focus !== task.revisionTarget)
       throw Error('请在原窗口修改进行中的任务，或输入完整要求')
-    if (config.reviseGoal) task.revisionTarget = focus
+    task.revisionTargetVerified = true
+  } else if (rounds === 1 && config.reviseGoal) {
+    task.revisionTarget = focus
   }
   const turn = task.turn
   task.evidence = undefined
@@ -525,6 +544,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
     voice,
     flow: task.flow,
     ...(task.live && { live: task.live }),
+    ...(task.unresolvedInput && { unresolvedInput: task.unresolvedInput }),
     inputAt: task.inputAt,
     priorEvidence: task.priorEvidence,
     ...(task.validationFeedback && { validationFeedback: task.validationFeedback }),
@@ -733,6 +753,7 @@ export class Session {
     publish,
     {
       countdownMs = COUNTDOWN_MS,
+      revisionWaitMs = REVISION_WAIT_MS,
       roundsPerCheckpoint = ROUNDS_PER_CHECKPOINT,
       maxRounds = MAX_ROUNDS,
       stepsPerCheckpoint = STEPS_PER_CHECKPOINT,
@@ -742,6 +763,7 @@ export class Session {
     this.host = host
     this.publish = publish
     this.countdownMs = countdownMs
+    this.revisionWaitMs = revisionWaitMs
     this.roundsPerCheckpoint = roundsPerCheckpoint
     this.maxRounds = maxRounds
     this.stepsPerCheckpoint = stepsPerCheckpoint
@@ -767,6 +789,15 @@ export class Session {
     }
     this.task.lastObservedFocus = focus
     if (this.task.approvedFocus != null && this.task.approvedFocus !== focus) this.#setApprovedFocus()
+  }
+
+  #revisionTimer = null
+
+  #clearRevisionTimer() {
+    if (this.#revisionTimer) {
+      clearTimeout(this.#revisionTimer)
+      this.#revisionTimer = null
+    }
   }
 
   // Approval can change between phase updates. Publish just the display name,
@@ -846,6 +877,7 @@ export class Session {
     }
     this.approval?.clear?.()
     this.approval = null
+    this.#clearRevisionTimer()
     this.controller?.abort()
     this.controller = null
     if (this.task?.walkthrough) this.host.walkthrough?.cancel?.(reason)
@@ -923,6 +955,7 @@ export class Session {
 
   resume() {
     if (this.state.phase !== 'paused' || !this.task) return
+    if (this.task.awaitingRevision) return this.stop('修改未完成，请重新下令')
     if (this.task.backgroundBrowser) return this.stop('后台检索已中断，请重新发起')
     if (this.task.external) return this.stop('外部操作已中断，请重新下令')
     if (this.task.live) return this.stop('实时语音操作已中断，请重新下令')
@@ -1107,18 +1140,41 @@ export class Session {
     const guideRevision = guide && prev?.walkthrough
       ? (guide.parseRevision?.(text) ?? (route === 'revise' ? text : null))
       : null
+    const awaitingRevision = Boolean(!live && prev?.awaitingRevision)
     const correction = guideRevision ?? (
-      !live && this.config.reviseGoal ? (goalCorrection(text) ?? (route === 'revise' ? text : undefined)) : undefined
+      !live && this.config.reviseGoal
+        ? (goalCorrection(text) ?? (route === 'revise' || awaitingRevision ? text : undefined))
+        : undefined
     )
     // A background lookup replaces a running foreground task, even on a spoken revision.
-    const bgGoal = correction ?? text
+    const bgGoal = correction || text
     const bgRequest = !live && parseBackgroundSearchRequest(bgGoal, {
       allowLoopbackHttp: Boolean(this.config.backgroundBrowserAllowLoopback),
     })
     let goal = text
     let revisions
     if (correction !== undefined && !bgRequest) {
-      if (!correction || !prev || prev.local) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
+      const canRevise =
+        Boolean(prev) && !prev.local && !prev.external && !prev.workflow && !prev.backgroundBrowser
+      if (!correction) {
+        if (!canRevise) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
+        this.interrupt('revise-wait')
+        prev.pending = []
+        prev.awaitingRevision = true
+        this.task = prev
+        this.update('paused', '请说出修改后的要求，或说“取消”停止', { awaitingRevision: true })
+        if (this.revisionWaitMs > 0) {
+          this.#revisionTimer = setTimeout(() => {
+            if (this.task === prev && prev.awaitingRevision) {
+              this.stop('修改已超时，已停止原任务', 'timeout')
+            }
+          }, this.revisionWaitMs)
+          this.#revisionTimer.unref?.()
+        }
+        return
+      }
+      if (!canRevise) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
+      prev.awaitingRevision = false
       goal = prev.goal
       revisions = [...(prev.revisions ?? []), correction]
       if (JSON.stringify(modelGoal(goal, revisions)).length > 2500)
@@ -1148,21 +1204,36 @@ export class Session {
       !flow?.started
         ? browserAddress(goal)
         : null
+    const carriedHistory = revisions ? prev.history.slice(-MAX_CARRIED_HISTORY) : []
+    const carriedSteps = revisions && prev.recordedSteps ? prev.recordedSteps.slice(-MAX_CARRIED_HISTORY) : []
+    const carriedSettled = revisions ? (prev.settledRounds ?? 0) : 0
+    const carriedRounds = revisions && prev.history.length > 0 ? prev.rounds : 0
+    const carriedSpentRounds = revisions ? (prev.spentRounds ?? prev.rounds ?? 0) : 0
+    const carriedSpentSteps = revisions ? (prev.spentSteps ?? prev.history.length) : 0
+    const unresolvedInput = revisions
+      ? (prev.inputInFlight ? String(prev.inputInFlight) : prev.unresolvedInput)
+      : undefined
     this.task = {
       activity: (voice && !revisions && !navigation && voiceActivity) || new Activity(),
       goal,
       revisions,
       revisionTarget: revisions ? prev.revisionTarget : undefined,
+      ...(revisions && { revisionTargetVerified: false }),
+      ...(revisions && prev.axLabels?.size ? { axLabels: new Set(prev.axLabels) } : {}),
+      ...(unresolvedInput && { unresolvedInput }),
       voice: Boolean(voice || live),
       flow: revisions || navigation || live || walkthrough ? undefined : flow,
       ...(walkthrough && { walkthrough: true, completedSteps: [] }),
       ...(live && { live, liveSource: live.provider || 'gemini-live' }),
-      history: [],
-      recordedSteps: [],
+      history: carriedHistory,
+      recordedSteps: carriedSteps,
       pending: [],
-      rounds: 0,
-      roundLimit: this.roundsPerCheckpoint,
-      stepLimit: this.stepsPerCheckpoint,
+      rounds: carriedRounds,
+      settledRounds: carriedSettled,
+      spentRounds: carriedSpentRounds,
+      spentSteps: carriedSpentSteps,
+      roundLimit: revisions ? (prev.roundLimit ?? this.roundsPerCheckpoint) : this.roundsPerCheckpoint,
+      stepLimit: revisions ? (prev.stepLimit ?? this.stepsPerCheckpoint) : this.stepsPerCheckpoint,
       checkpoint: null,
       local: !live && !walkthrough && (this.config.mode === 'local' || !!navigation),
       ...(navigation && { navigation, external: true }),
@@ -1662,17 +1733,19 @@ export class Session {
       }
       if (!task.pending.length) {
         const signal = parent
-        if (task.rounds >= this.maxRounds) throw Error('已达到 ' + this.maxRounds + ' 轮上限，请重新下令')
-        if (task.rounds >= task.roundLimit) {
+        if (Math.max(task.rounds, task.spentRounds ?? 0) >= this.maxRounds)
+          throw Error('已达到 ' + this.maxRounds + ' 轮上限，请重新下令')
+        if (Math.max(task.rounds, task.spentRounds ?? 0) >= task.roundLimit) {
           task.checkpoint = 'rounds'
           task.pending = []
           this.interrupt()
-          this.update('paused', '已完成 ' + task.rounds + ' 轮操作，请确认进度后点「继续执行」', {
+          this.update('paused', '已完成 ' + Math.max(task.rounds, task.spentRounds ?? 0) + ' 轮操作，请确认进度后点「继续执行」', {
             checkpoint: true,
           })
           return
         }
         task.rounds++
+        task.spentRounds = (task.spentRounds ?? 0) + 1
         // Sample an existing grant before publishing thinking, then use that
         // same observation as the next plan's initial focus.
         const focus = task.approvedFocus != null ? this.host.focusToken?.() : undefined
@@ -1694,6 +1767,7 @@ export class Session {
                 clearApproval: () => this.#setApprovedFocus(),
               }))
         signal.throwIfAborted()
+        task.settledRounds = (task.settledRounds ?? 0) + 1
         task.pending = next
         if (!task.pending.length) throw Error('没有可执行的动作')
         if (!task.local) signature = batchSignature(task, cfg)
@@ -1873,12 +1947,13 @@ export class Session {
         this.controller = this.task = null
         return
       }
-      if (task.history.length >= this.maxSteps) throw Error('已达到 ' + this.maxSteps + ' 步上限，请重新下令')
-      if (task.history.length >= task.stepLimit) {
+      if (Math.max(task.history.length, task.spentSteps ?? 0) >= this.maxSteps)
+        throw Error('已达到 ' + this.maxSteps + ' 步上限，请重新下令')
+      if (Math.max(task.history.length, task.spentSteps ?? 0) >= task.stepLimit) {
         task.checkpoint = 'steps'
         task.pending = []
         this.interrupt()
-        this.update('paused', '已完成 ' + task.history.length + ' 步操作，请确认进度后点「继续执行」', {
+        this.update('paused', '已完成 ' + Math.max(task.history.length, task.spentSteps ?? 0) + ' 步操作，请确认进度后点「继续执行」', {
           checkpoint: true,
         })
         return
@@ -2373,6 +2448,7 @@ export class Session {
       }
       task.validationFeedback = null
       task.history.push(a)
+      task.spentSteps = (task.spentSteps ?? 0) + 1
       if (task.workflow) {
         const wf = task.workflow
         const verifier = wf.verifyStep || this.host.verifyWorkflowStep

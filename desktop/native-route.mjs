@@ -136,7 +136,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
     axTree,
     askPolicy,
     verifyGoal: !!(options.verifyGoal && textVerifier && provider.textOnly && !options.guide && !dryRun),
-    reviseGoal: !!(vision && !options.guide && !dryRun && (provider.textOnly || fastDecision)),
+    reviseGoal: !!(vision && !options.guide && !dryRun),
     fastClicks: !dryRun && legacyApproval && desktop && (!dual || fastDecision) && options.fastClicks === true,
     taskReview: !dryRun && legacyApproval && desktop && vision && !options.guide && options.taskReview === true,
     autoOrdinary: canSmart && !dual && askPolicy === 'smart',

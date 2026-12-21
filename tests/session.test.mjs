@@ -3217,3 +3217,323 @@ test('movePanel runs without approval, acts as a frame boundary before blind cli
   assert.equal(guideActions[0].name, 'movePanel')
   assert.equal(guideActions[1].name, 'mark')
 })
+
+test('issue #176: spoken EN/ZH revisions keep completed steps, drop stale approvals, and avoid repeating clicks', async () => {
+  const openFilters = { name: 'click', x: 120, y: 80 }
+  const chooseCompleted = { name: 'click', x: 120, y: 180 }
+  const chooseActive = { name: 'click', x: 120, y: 240 }
+
+  async function waitForReview(s, prevId = null) {
+    for (let i = 0; i < 200 && !(s.state.phase === 'review' && s.state.id !== prevId); i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.equal(s.state.phase, 'review')
+    assert.notEqual(s.state.id, prevId)
+    return s.state.id
+  }
+
+  for (const scenario of [
+    {
+      initial: 'Open Filters and choose Completed.',
+      revision: 'Actually … Active. Leave the date range alone.',
+      expectedRevision: 'Active. Leave the date range alone.',
+    },
+    {
+      initial: '打开筛选并选择已完成',
+      revision: '不对，选择进行中，日期范围别动',
+      expectedRevision: '选择进行中，日期范围别动',
+    },
+  ]) {
+    const seen = []
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'filters-app',
+        plan(task) {
+          seen.push({ goal: task.goal, history: task.history.slice(), rounds: task.rounds })
+          task.observe({ hash: String(seen.length) })
+          if (typeof task.goal === 'string') {
+            if (task.history.length === 0) return [openFilters]
+            return [chooseCompleted]
+          }
+          if (task.history.length === 1) return [chooseActive]
+          return [done]
+        },
+      },
+      { desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' },
+    )
+
+    const initialRun = session.submit(scenario.initial)
+    const id1 = await waitForReview(session)
+    session.review(id1, true)
+    const staleId = await waitForReview(session, id1)
+
+    const revisedRun = session.submit(scenario.revision, { voice: true })
+    const id3 = await waitForReview(session, staleId)
+    assert.notEqual(id3, staleId)
+
+    // Late resolution of the superseded Completed approval must do nothing.
+    session.review(staleId, true)
+    await initialRun
+    assert.deepEqual(actions, [openFilters])
+
+    // Planner saw the preserved completed step and continued round counter.
+    assert.deepEqual(seen[2].goal, {
+      originalRequest: scenario.initial,
+      revisions: [scenario.expectedRevision],
+    })
+    assert.deepEqual(seen[2].history, [openFilters])
+    assert.equal(seen[2].rounds, 3)
+
+    session.review(id3, true)
+    await revisedRun
+    assert.equal(session.state.phase, 'done')
+    assert.deepEqual(actions, [openFilters, chooseActive])
+  }
+})
+
+test('issue #176: revising twice preserves progress, stops on window mismatch, and lets a fresh task start cleanly', async () => {
+  const step1 = { name: 'click', x: 100, y: 100 }
+  const step2 = { name: 'click', x: 200, y: 200 }
+  const step3 = { name: 'click', x: 300, y: 300 }
+  let activeWindow = 'filters-app'
+  const seen = []
+
+  const { session, actions } = harness(
+    {
+      focusToken: () => activeWindow,
+      plan(task) {
+        seen.push({ goal: task.goal, history: task.history.slice(), rounds: task.rounds })
+        task.observe({ hash: String(seen.length) })
+        if (task.goal === 'Check inbox') return [done]
+        if (task.history.length === 0) return [step1]
+        if (task.history.length === 1) return [step2]
+        return [step3]
+      },
+    },
+    { desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' },
+  )
+
+  async function waitForReview(prevId = null) {
+    for (let i = 0; i < 200 && !(session.state.phase === 'review' && session.state.id !== prevId); i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.equal(session.state.phase, 'review')
+    assert.notEqual(session.state.id, prevId)
+    return session.state.id
+  }
+
+  const run1 = session.submit('Open Filters and choose Completed')
+  const id1 = await waitForReview()
+  session.review(id1, true)
+  const id2 = await waitForReview(id1)
+
+  const run2 = session.submit('Actually choose Active', { voice: true })
+  await run1
+  const id3 = await waitForReview(id2)
+  session.review(id3, true)
+  const id4 = await waitForReview(id3)
+
+  const run3 = session.submit('Instead, sort by newest', { voice: true })
+  await run2
+  await waitForReview(id4)
+  assert.deepEqual(seen.at(-1).history, [step1, step2])
+  assert.equal(seen.at(-1).rounds, 5)
+
+  // Switch to another window and try a 3rd revision: must fail on target mismatch even with rounds > 1.
+  activeWindow = 'mail-app'
+  await session.submit('Actually sort by oldest', { voice: true })
+  await run3
+  assert.equal(session.state.phase, 'error')
+  assert.match(session.state.text, /原窗口/)
+  assert.deepEqual(actions, [step1, step2])
+
+  // A new unrelated command in the new window starts cleanly with empty history and round 1.
+  await session.submit('Check inbox')
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(seen.at(-1).history, [])
+  assert.equal(seen.at(-1).rounds, 1)
+})
+
+test('issue #176: bare actually/不对 pauses for delayed replacement, and cancel or timeout fires zero old actions', async () => {
+  const openFilters = { name: 'click', x: 120, y: 80 }
+  const chooseCompleted = { name: 'click', x: 120, y: 180 }
+  const chooseActive = { name: 'click', x: 120, y: 240 }
+
+  async function waitForReview(s, prevId = null) {
+    for (let i = 0; i < 200 && !(s.state.phase === 'review' && s.state.id !== prevId); i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.equal(s.state.phase, 'review')
+    return s.state.id
+  }
+
+  // 1) Delayed replacement succeeds with preserved progress.
+  {
+    const seen = []
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'filters-app',
+        plan(task) {
+          seen.push({ goal: task.goal, history: task.history.slice(), rounds: task.rounds })
+          task.observe({ hash: String(seen.length) })
+          if (typeof task.goal === 'string') return task.history.length === 0 ? [openFilters] : [chooseCompleted]
+          return task.history.length === 1 ? [chooseActive] : [done]
+        },
+      },
+      { desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' },
+    )
+    const run1 = session.submit('Open Filters and choose Completed')
+    const id1 = await waitForReview(session)
+    session.review(id1, true)
+    const staleId = await waitForReview(session, id1)
+
+    await session.submit('actually', { voice: true })
+    await run1
+    assert.equal(session.state.phase, 'paused')
+    assert.equal(session.state.awaitingRevision, true)
+    session.review(staleId, true)
+    assert.deepEqual(actions, [openFilters])
+
+    const run2 = session.submit('Active. Leave the date range alone.', { voice: true })
+    const id3 = await waitForReview(session, staleId)
+    assert.deepEqual(seen.at(-1).history, [openFilters])
+    session.review(id3, true)
+    await run2
+    assert.equal(session.state.phase, 'done')
+    assert.deepEqual(actions, [openFilters, chooseActive])
+  }
+
+  // 2) Cancel after "不对" fires zero old actions.
+  {
+    const { session, actions } = harness(
+      {
+        focusToken: () => 'filters-app',
+        plan(task) {
+          task.observe({ hash: '1' })
+          return [chooseCompleted]
+        },
+      },
+      { desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' },
+    )
+    const run1 = session.submit('选择已完成')
+    const staleId = await waitForReview(session)
+    await session.submit('不对', { voice: true })
+    await run1
+    assert.equal(session.state.phase, 'paused')
+    session.submit('取消', { voice: true })
+    assert.equal(session.state.phase, 'idle')
+    session.review(staleId, true)
+    assert.deepEqual(actions, [])
+  }
+
+  // 3) Timeout after "actually" cancels cleanly and fires zero old actions.
+  {
+    const actions = []
+    let state
+    const session = new Session(
+      {
+        focusToken: () => 'filters-app',
+        plan(task) {
+          task.observe({ hash: '1' })
+          return [chooseCompleted]
+        },
+        perform: (a) => actions.push(a),
+      },
+      (s) => (state = s),
+      { revisionWaitMs: 25 },
+    )
+    session.config = { ...session.config, desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' }
+    const run1 = session.submit('Choose Completed')
+    const staleId = await waitForReview(session)
+    await session.submit('actually', { voice: true })
+    await run1
+    assert.equal(state.phase, 'paused')
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(state.phase, 'idle')
+    session.review(staleId, true)
+    assert.deepEqual(actions, [])
+  }
+})
+
+test('issue #176: revisions cannot reset hard round/step limits or inherit grouped send approval', async () => {
+  async function waitForReview(s, prevId = null) {
+    for (let i = 0; i < 200 && !(s.state.phase === 'review' && s.state.id !== prevId); i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.equal(s.state.phase, 'review')
+    return s.state.id
+  }
+
+  // 1) Hard maxRounds cannot be bypassed by revising.
+  {
+    let state
+    const session = new Session(
+      {
+        focusToken: () => 'app',
+        plan(task) {
+          task.observe({ hash: String(task.rounds) })
+          return [{ name: 'click', x: 100 + task.rounds * 20, y: 100 }]
+        },
+        perform() {},
+      },
+      (s) => (state = s),
+      { maxRounds: 2, roundsPerCheckpoint: 2 },
+    )
+    session.config = { ...session.config, desktop: true, mode: 'vision', reviseGoal: true, countdown: false, speed: 'fast' }
+    const r1 = session.submit('Click first then second')
+    const id1 = await waitForReview(session)
+    session.review(id1, true)
+    await waitForReview(session, id1)
+    await session.submit('Actually click third', { voice: true })
+    await r1
+    assert.equal(state.phase, 'error')
+    assert.match(state.text, /2 轮上限/)
+  }
+
+  // 2) Grouped task approval is revoked on revision; Send requires fresh review.
+  {
+    const step1 = { name: 'click', x: 150, y: 150 }
+    const sendClick = { name: 'click', x: 400, y: 400, review: 'Send message' }
+    const revisedClick = { name: 'click', x: 260, y: 260 }
+    let reviewCount = 0
+    let state
+    const session = new Session(
+      {
+        focusToken: () => 'mail-app',
+        plan(task) {
+          task.observe({ hash: String(task.rounds) })
+          if (typeof task.goal === 'string') return task.history.length === 0 ? [step1] : [sendClick]
+          return task.history.length === 1 ? [revisedClick] : [done]
+        },
+        perform() {},
+      },
+      (s) => {
+        state = s
+        if (s.phase === 'review') reviewCount++
+      },
+    )
+    session.config = {
+      ...session.config,
+      desktop: true,
+      mode: 'vision',
+      reviseGoal: true,
+      taskReview: true,
+      countdown: false,
+      speed: 'fast',
+    }
+    const r1 = session.submit('Draft reply and send')
+    const id1 = await waitForReview(session)
+    session.review(id1, true)
+    const id2 = await waitForReview(session, id1)
+    const beforeReviseReviews = reviewCount
+
+    const r2 = session.submit('Actually select Alex instead', { voice: true })
+    await r1
+    const id3 = await waitForReview(session, id2)
+    assert.equal(reviewCount, beforeReviseReviews + 1)
+    assert.equal(session.task.approvedFocus, undefined)
+    session.review(id3, true)
+    await r2
+    assert.equal(state.phase, 'done')
+  }
+})
