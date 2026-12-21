@@ -2396,6 +2396,7 @@ export class Session {
       }
       // An interrupted verification must never make Resume repeat a dispatched input.
       task.inputInFlight = null
+      task.inputProgress = null
       // Keep only risk flags across clicks, scrolling and cursor movement. A failed
       // or rejected action must never clear the pending draft or count as a send.
       if (explicitPolicy === 'turbo') {

@@ -455,7 +455,8 @@ export function openMac(platform, _display, api = macApi(platform)) {
         signal.throwIfAborted()
         guardFocus(target)
         assertFocus?.()
-        const chunk = chars.splice(0, 10).join('')
+        const batch = chars.splice(0, 10)
+        const chunk = batch.join('')
         const utf16 = Buffer.from(chunk, 'utf16le')
         try {
           api.unicode(utf16, chunk.length, true)
@@ -470,7 +471,7 @@ export function openMac(platform, _display, api = macApi(platform)) {
             throw error
           }
         }
-        dispatched += Array.from(chunk).length
+        dispatched += batch.length
         reportInputProgress?.({ dispatched, complete: dispatched === total })
         if (chars.length) await delay(18, signal)
       }
