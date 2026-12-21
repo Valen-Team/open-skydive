@@ -1812,7 +1812,7 @@ test('hitTest descends through Chromium-style containers to verify the reviewed 
   assert.equal(slowApi.doubleReleases, 0)
 })
 
-test('hitTest fails closed when container descent is ambiguous', () => {
+test('hitTest rejects overlapping controls regardless of tree depth or sibling order', () => {
   const nodes = makeTree({
     desktop: { children: ['app'] },
     app: {
@@ -1860,13 +1860,49 @@ test('hitTest fails closed when container descent is ambiguous', () => {
     ]
   const hitApi = makeFakeLinuxApi({ nodes })
   hitApi.getAccessibleAtPoint = hitRef(hitApi, 'panel')
-  const result = createLinuxAxReader(hitApi).hitTest({
-    binding,
-    area: AREA,
-    point: { x: 120, y: 110 },
-  })
-  assert.equal(result.ok, false)
-  assert.equal(result.reason, 'unverifiable_hit')
-  assert.equal(hitApi.activeRefs, 0)
-  assert.equal(hitApi.doubleReleases, 0)
+  const reader = createLinuxAxReader(hitApi)
+  function hit(options) {
+    const result = reader.hitTest({ binding, area: AREA, point: { x: 120, y: 110 }, ...options })
+    assert.equal(hitApi.activeRefs, 0)
+    assert.equal(hitApi.doubleReleases, 0)
+    return result
+  }
+  function ambiguous(options) {
+    const result = hit(options)
+    assert.equal(result.ok, false)
+    assert.equal(result.reason, 'unverifiable_hit')
+  }
+  ambiguous()
+
+  // An extra label does not put Save above Cancel.
+  nodes.get('save').children = ['label']
+  nodes.set('label', { role: LINUX_ROLE.STATIC, parent: 'save', rect: nodes.get('save').rect })
+  ambiguous()
+  nodes.get('panel').children.reverse()
+  ambiguous()
+
+  // A nested control can also overlap a direct child after review.
+  nodes.set('group', { role: LINUX_ROLE.GROUPING, parent: 'panel', rect: AREA, children: ['save'] })
+  nodes.get('save').parent = 'group'
+  nodes.get('panel').children = ['group', 'cancel']
+  ambiguous()
+  // A failed AT-SPI read cannot establish that Save is the only target.
+  const cancel = nodes.get('cancel')
+  nodes.set('cancel', { ...cancel, role: -1 })
+  ambiguous()
+  nodes.set('cancel', { ...cancel, rect: null })
+  ambiguous()
+  nodes.set('cancel', cancel)
+  nodes.get('panel').children = ['group', null]
+  ambiguous()
+  nodes.get('panel').children = ['group', 'cancel']
+  // Masking the far edge of Cancel does not remove it from the hit point.
+  cancel.rect = { x: 110, y: 100, width: 120, height: 30 }
+  ambiguous({ maskRects: [{ x: 200, y: 100, width: 20, height: 30 }] })
+  cancel.states = { showing: false }
+  assert.equal(hit().matched, true)
+  ambiguous({ maxDepth: 2 })
+  const count = hitApi.getChildCount
+  hitApi.getChildCount = (ref) => ref.id === 'label' ? -1 : count(ref)
+  ambiguous()
 })

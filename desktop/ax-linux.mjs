@@ -400,101 +400,88 @@ function findDescendantAtPoint(
   maxDepth,
   limit = MAX_HIT_DESCENT_VISITED,
 ) {
-  const state = { visited: 0, timedOut: false, capped: false, sensitive: false, ambiguous: false }
+  let visited = 0
+  let reason
 
   function visit(parent, depth) {
-    if (depth >= maxDepth) return null
     if (budget.expired()) {
-      state.timedOut = true
+      reason = 'timeout'
       return null
     }
     budget.apply()
     const count = api.getChildCount(parent)
-    if (!Number.isInteger(count) || count <= 0) return null
+    if (count === 0) return null
+    if (!Number.isInteger(count) || count < 0 || depth >= maxDepth) {
+      reason = 'unverifiable_hit'
+      return null
+    }
     const cap = Math.min(count, MAX_CHILDREN_PER_NODE)
-    let best = null
-    let bestDepth = -1
+    let match = null
     for (let i = 0; i < cap; i++) {
-      if (state.timedOut || state.sensitive || state.capped || state.ambiguous) break
       if (budget.expired()) {
-        state.timedOut = true
+        reason = 'timeout'
         break
       }
-      if (state.visited >= limit) {
-        state.capped = true
+      if (++visited > limit) {
+        reason = 'unverifiable_hit'
         break
       }
       const child = api.getChildAt(parent, i)
-      if (!child) continue
-      state.visited++
-      const roleId = api.getRole(child)
-      if (!Number.isInteger(roleId) || roleId <= LINUX_ROLE.INVALID) {
-        api.release(child)
-        continue
-      }
-      if (TOP_LEVEL_ROLES.has(roleId) || roleId === LINUX_ROLE.APPLICATION) {
-        api.release(child)
-        continue
+      if (!child) {
+        reason = 'unverifiable_hit'
+        break
       }
       const rect = api.getExtents(child)
-      if (!validRect(rect) || !pointInRect(point, rect)) {
+      if (validRect(rect) && !pointInRect(point, rect)) {
         api.release(child)
         continue
       }
+      const roleId = api.getRole(child)
       if (isSensitiveRole(roleId)) {
-        state.sensitive = true
+        reason = 'sensitive_target'
         api.release(child)
         break
       }
       const states = api.getStates(child)
-      if (!states || !states.showing || !states.visible || !isVisibleRect(rect, area, maskRects)) {
+      if (states && (!states.showing || !states.visible)) {
         api.release(child)
         continue
       }
-      const deeper = visit(child, depth + 1)
-      if (state.timedOut || state.sensitive || state.capped || state.ambiguous) {
+      // A failed read cannot rule out a second control at the same point.
+      if (
+        !states || !validRect(rect) || !isVisibleRect(rect, area, maskRects) ||
+        !Number.isInteger(roleId) || roleId <= LINUX_ROLE.INVALID ||
+        TOP_LEVEL_ROLES.has(roleId) || roleId === LINUX_ROLE.APPLICATION
+      ) {
+        reason = 'unverifiable_hit'
         api.release(child)
         break
       }
-      let branchRef = child
-      let branchDepth = depth + 1
-      if (deeper) {
+      const deeper = visit(child, depth + 1)
+      // Labels and Chromium's empty hit panel are not separate controls.
+      if (reason || deeper || PASSTHROUGH_ROLES.has(roleId)) {
         api.release(child)
-        branchRef = deeper.ref
-        branchDepth = deeper.depth
+        if (reason) break
+        if (!deeper) continue
       }
-      if (branchDepth > bestDepth) {
-        if (best) api.release(best)
-        best = branchRef
-        bestDepth = branchDepth
-      } else if (branchDepth === bestDepth) {
-        state.ambiguous = true
-        api.release(branchRef)
-      } else {
-        api.release(branchRef)
+      // Tree depth says nothing about which sibling is on top at this point.
+      const candidate = deeper ?? child
+      if (match) {
+        api.release(candidate)
+        reason = 'unverifiable_hit'
+        break
       }
+      match = candidate
     }
-    if (state.timedOut || state.sensitive || state.capped || state.ambiguous) {
-      if (best) api.release(best)
+    if (reason && match) {
+      api.release(match)
       return null
     }
-    return best ? { ref: best, depth: bestDepth } : null
+    return match
   }
 
-  const found = visit(root, 0)
-  if (state.timedOut) {
-    if (found?.ref) api.release(found.ref)
-    return { ok: false, reason: 'timeout' }
-  }
-  if (state.sensitive) {
-    if (found?.ref) api.release(found.ref)
-    return { ok: false, reason: 'sensitive_target' }
-  }
-  if (state.capped || state.ambiguous) {
-    if (found?.ref) api.release(found.ref)
-    return { ok: false, reason: 'unverifiable_hit' }
-  }
-  return { ok: true, ref: found?.ref ?? null }
+  const ref = visit(root, 0)
+  return reason ? { ok: false, reason } : { ok: true, ref }
 }
 
 function appHasActiveWindow(api, app, budget) {
@@ -1582,12 +1569,11 @@ export function linuxAxApi(koffiRef = null) {
       }
     },
     getChildCount(ref) {
-      if (!ensureInit() || closed) return 0
+      if (!ensureInit() || closed) return -1
       try {
-        const n = fns.getChildCount(ref, null)
-        return Number.isInteger(n) && n > 0 ? n : 0
+        return Number(fns.getChildCount(ref, null))
       } catch {
-        return 0
+        return -1
       }
     },
     getChildAt(ref, index) {
