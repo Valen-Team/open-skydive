@@ -92,6 +92,7 @@ import { createWorkflowRunner, createWorkflowStore } from './workflows.mjs'
 import { createBackgroundBrowser } from './background-browser.mjs'
 import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
 import { createGlobalPttController, createShortcutManager, detectGlobalPttCapability } from './global-ptt.mjs'
+import { answerPausedQuestion } from './question-answer.mjs'
 
 const { app, BrowserWindow, Menu, dialog, globalShortcut, ipcMain, screen, shell, systemPreferences } = electron
 const screenshotSize = (frame) => electron.nativeImage.createFromDataURL(frame).getSize()
@@ -1287,6 +1288,23 @@ const host = {
     control?.release()
     mark({ name: 'clearPreview' })
     send('cancel')
+  },
+  answerQuestion(req, signal) {
+    return answerPausedQuestion(
+      {
+        getConfig: () => ({ app: config, session: session.config, fastProvider }),
+        canCaptureScreen: () =>
+          session.config.mode !== 'local' &&
+          (!session.config.desktop || Boolean(control)),
+        captureScreen: async (sig) => {
+          if (session.config.mode === 'local') return null
+          if (session.config.desktop && !control) return null
+          return await image(sig, true)
+        },
+      },
+      req,
+      signal,
+    )
   },
   exit: exitControl,
 }

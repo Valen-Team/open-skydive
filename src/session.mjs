@@ -32,6 +32,16 @@ import { Activity } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
 import { planLocal, withdrawn } from './local.mjs'
+import {
+  buildClarificationAnswer,
+  buildLocalStatusAnswer,
+  buildRedactedQuestionContext,
+  classifyPausedFollowUp,
+  isEchoedPausedAnswer,
+  isExplicitResume,
+  sanitizeQuestionAnswer,
+  scopeFingerprint,
+} from './session-question.mjs'
 
 export const COUNTDOWN_MS = 2500
 export const REVISION_WAIT_MS = 10_000
@@ -201,7 +211,7 @@ function repeatedClickFeedback(task, a, config) {
 
 function goalCorrection(text) {
   const marked =
-    /^(?:改口\s*[:：,，。…]*\s*|revise\s*[:：]\s*|revise the current task\b\s*[:：,]?\s*)([\s\S]*)$/i.exec(text)
+    /^(?:改口\s*[:：,，。…]*\s*|revise\s*[:：]\s*|revise the current task\b\s*[:：,]?\s*|revisar\s*[:：]\s*|cambiar\s*[:：]\s*)([\s\S]*)$/i.exec(text)
   if (marked) return marked[1].trim()
   const cueEn =
     /^(?:(?:wait|hold on)\s*[,，.…!！]*\s*)?(?:no\s*[,，.…]+\s*actually|actually|instead|change\s+(?:that|it)\s+to|switch\s+(?:that|it\s+)?to|make\s+(?:that|it))\b[\s,，:：.…—-]*([\s\S]*)$/i.exec(
@@ -774,6 +784,31 @@ export class Session {
     this.lastCompletedTask = null
     this.seq = 0
     this.escAt = -Infinity
+    this.questionController = null
+    this.lastPausedAnswer = ''
+  }
+
+  cancelPendingQuestion(reason = 'cancelled') {
+    if (!this.questionController) return
+    this.questionController.abort(reason)
+    this.questionController = null
+    if (
+      (reason === 'narration_interrupted' || reason === 'barge_in') &&
+      this.state.phase === 'paused' &&
+      this.task &&
+      this.state.pausedAnswering
+    ) {
+      this.update('paused', this.task.pauseReason || this.state.text || '已暂停', {
+        pausedQuestion: this.state.pausedQuestion,
+        pausedAnswer: this.state.pausedAnswer || '',
+        pausedAnswering: false,
+        pausedOptions: ['resume', 'revise', 'stop'],
+      })
+    }
+  }
+
+  interruptQuestion(reason = 'narration_interrupted') {
+    this.cancelPendingQuestion(reason)
   }
 
   observeFocus(focus) {
@@ -842,6 +877,7 @@ export class Session {
   }
 
   interrupt(reason = 'cancelled') {
+    this.cancelPendingQuestion(reason)
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
@@ -886,6 +922,7 @@ export class Session {
 
   stop(message = '已停止', reason = 'cancelled') {
     this.scroll = null
+    this.lastPausedAnswer = ''
     this.interrupt(reason)
     this.update('idle', message)
     this.task = null
@@ -915,9 +952,22 @@ export class Session {
     if (!this.controller || !this.task) return
     const isWalkthrough = Boolean(this.task.walkthrough)
     const prevWalkthrough = this.state.walkthrough
+    const pausedReview =
+      this.state.phase === 'review'
+        ? {
+            title: this.state.text || '',
+            review: this.state.review || '',
+            messageReview: Boolean(this.state.messageReview),
+          }
+        : null
     this.interrupt('takeover')
+    this.task.pauseReason = reason
+    if (pausedReview) this.task.pausedReview = pausedReview
+    this.task.pausedScope = scopeFingerprint(this.config)
+    this.lastPausedAnswer = ''
     if (isWalkthrough) {
       this.update('paused', reason === '已由你接管' ? '引导教学已暂停，准备好后可继续' : reason, {
+        pausedOptions: ['resume', 'revise', 'stop'],
         walkthrough: {
           ...(prevWalkthrough ?? {}),
           active: true,
@@ -927,7 +977,7 @@ export class Session {
       })
       return
     }
-    this.update('paused', reason)
+    this.update('paused', reason, { pausedOptions: ['resume', 'revise', 'stop'] })
   }
 
   holdVoiceInput(owner) {
@@ -955,6 +1005,10 @@ export class Session {
 
   resume() {
     if (this.state.phase !== 'paused' || !this.task) return
+    this.cancelPendingQuestion('resumed')
+    this.lastPausedAnswer = ''
+    this.task.pausedReview = null
+    this.task.pauseReason = null
     if (this.task.awaitingRevision) return this.stop('修改未完成，请重新下令')
     if (this.task.backgroundBrowser) return this.stop('后台检索已中断，请重新发起')
     if (this.task.external) return this.stop('外部操作已中断，请重新下令')
@@ -1121,7 +1175,86 @@ export class Session {
     )
   }
 
-  submit(text, { voice = false, voiceActivity, flow, route, live } = {}) {
+  async #answerPausedQuestion(task, question, { language, needsScreen }) {
+    this.cancelPendingQuestion('superseded')
+    const controller = new AbortController()
+    this.questionController = controller
+    const scope = scopeFingerprint(this.config)
+    const pauseText = task.pauseReason || this.state.text || '已暂停'
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      this.questionController === controller &&
+      this.task === task &&
+      this.state.phase === 'paused' &&
+      scopeFingerprint(this.config) === scope
+
+    this.update('paused', pauseText, {
+      pausedQuestion: question,
+      pausedAnswer: '',
+      pausedAnswering: true,
+      pausedOptions: ['resume', 'revise', 'stop'],
+    })
+
+    if (typeof this.host.answerQuestion !== 'function') {
+      if (!isCurrent()) return
+      this.questionController = null
+      const fallback = buildLocalStatusAnswer(task, this.state, language)
+      this.lastPausedAnswer = fallback
+      this.update('paused', pauseText, {
+        pausedQuestion: question,
+        pausedAnswer: fallback,
+        pausedAnswering: false,
+        pausedOptions: ['resume', 'revise', 'stop'],
+      })
+      return
+    }
+
+    const context = buildRedactedQuestionContext(task, this.state)
+    const onChunk = (chunk) => {
+      if (!isCurrent()) return
+      const safe = sanitizeQuestionAnswer(chunk, language)
+      if (!safe) return
+      this.update('paused', pauseText, {
+        pausedQuestion: question,
+        pausedAnswer: safe,
+        pausedAnswering: true,
+        pausedOptions: ['resume', 'revise', 'stop'],
+      })
+    }
+
+    try {
+      const res = await this.host.answerQuestion(
+        { question, needsScreen, language, context, onChunk },
+        controller.signal,
+      )
+      if (!isCurrent()) return
+      this.questionController = null
+      const answer = sanitizeQuestionAnswer(res, language)
+      this.lastPausedAnswer = answer
+      this.update('paused', pauseText, {
+        pausedQuestion: question,
+        pausedAnswer: answer,
+        pausedAnswering: false,
+        pausedOptions: ['resume', 'revise', 'stop'],
+      })
+    } catch {
+      if (!isCurrent()) return
+      this.questionController = null
+      const errMsg =
+        language === 'en'
+          ? 'Could not answer the question right now. The task remains paused.'
+          : '暂时无法回答该问题，当前任务保持暂停状态。'
+      this.lastPausedAnswer = errMsg
+      this.update('paused', pauseText, {
+        pausedQuestion: question,
+        pausedAnswer: errMsg,
+        pausedAnswering: false,
+        pausedOptions: ['resume', 'revise', 'stop'],
+      })
+    }
+  }
+
+  submit(text, { voice = false, voiceActivity, flow, route, live, echoed = false } = {}) {
     text = text.trim()
     if (!text || text.length > 2500) return this.stop('请输入 1 到 2500 个字符')
     if (
@@ -1131,7 +1264,13 @@ export class Session {
         ((this.config.mode === 'local' || (voice && this.config.incremental)) && withdrawn(text)))
     )
       return this.stop()
-    if (!live && /^(继续|resume)[。.!！]?$/i.test(text) && this.state.phase === 'paused') return this.resume()
+    if (!live && this.state.phase === 'paused' && this.task) {
+      if (echoed || (voice && isEchoedPausedAnswer(text, this.lastPausedAnswer))) {
+        flow?.cancel?.()
+        return
+      }
+      if (isExplicitResume(text)) return this.resume()
+    }
     const prev = this.task
     if (!live && prev?.walkthrough && this.host.walkthrough?.isPause?.(text)) {
       return this.takeOver('引导教学已暂停，准备好后可继续')
@@ -1151,6 +1290,44 @@ export class Session {
     const bgRequest = !live && parseBackgroundSearchRequest(bgGoal, {
       allowLoopbackHttp: Boolean(this.config.backgroundBrowserAllowLoopback),
     })
+    if (
+      !live &&
+      this.state.phase === 'paused' &&
+      prev &&
+      !awaitingRevision &&
+      correction === undefined &&
+      !bgRequest
+    ) {
+      const followUp = classifyPausedFollowUp(text)
+      if (followUp) {
+        flow?.cancel?.()
+        if (followUp.kind === 'local_status') {
+          this.cancelPendingQuestion('superseded')
+          const answer = buildLocalStatusAnswer(prev, this.state, followUp.language)
+          this.lastPausedAnswer = answer
+          this.update('paused', prev.pauseReason || this.state.text || '已暂停', {
+            pausedQuestion: text,
+            pausedAnswer: answer,
+            pausedAnswering: false,
+            pausedOptions: ['resume', 'revise', 'stop'],
+          })
+          return
+        }
+        if (followUp.kind === 'clarify') {
+          this.cancelPendingQuestion('superseded')
+          const answer = buildClarificationAnswer(followUp.language)
+          this.lastPausedAnswer = answer
+          this.update('paused', prev.pauseReason || this.state.text || '已暂停', {
+            pausedQuestion: text,
+            pausedAnswer: answer,
+            pausedAnswering: false,
+            pausedOptions: ['resume', 'revise', 'stop'],
+          })
+          return
+        }
+        return this.#answerPausedQuestion(prev, text, followUp)
+      }
+    }
     let goal = text
     let revisions
     if (correction !== undefined && !bgRequest) {

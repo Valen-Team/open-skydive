@@ -568,6 +568,11 @@ function render(state) {
       prefix = pick('Guide paused  ·  ', '引导已暂停  ·  ', 'Guía en pausa  ·  ')
     } else if (wt?.status === 'complete') {
       prefix = pick('Guide complete  ·  ', '引导完成  ·  ', 'Guía completada  ·  ')
+    } else if (phase === 'paused') {
+      const shownText = String(t(state.text) || '').trim()
+      prefix = /^(?:paused|已暂停|en pausa)[.。!！]?$/i.test(shownText)
+        ? ''
+        : pick('Paused  ·  ', '已暂停  ·  ', 'En pausa  ·  ')
     } else {
       prefix =
         (en
@@ -652,7 +657,27 @@ function render(state) {
   if ($('wfNewFromLast')) {
     $('wfNewFromLast').disabled = !canSaveLastWorkflow
   }
-  $('resume').hidden = phase !== 'paused' || Boolean(disambigCandidates)
+  const pausedCard = $('pausedAnswerCard')
+  if (pausedCard) {
+    const showPausedAnswer =
+      phase === 'paused' && (Boolean(state.pausedAnswering) || Boolean(state.pausedAnswer))
+    pausedCard.hidden = !showPausedAnswer
+    pausedCard.textContent = showPausedAnswer
+      ? state.pausedAnswer || pick('Answering…', '正在回答…', 'Respondiendo…')
+      : ''
+  }
+  const showPausedActions = phase === 'paused' && !disambigCandidates
+  const isWalkthrough = Boolean(state.walkthrough?.active)
+  const awaitingRev = Boolean(state.awaitingRevision)
+  if ($('revisePaused')) {
+    $('revisePaused').hidden = !showPausedActions || awaitingRev || isWalkthrough
+    $('revisePaused').textContent = pick('Revise', '修改要求', 'Cambiar')
+  }
+  if ($('stopPaused')) {
+    $('stopPaused').hidden = !showPausedActions || isWalkthrough
+    $('stopPaused').textContent = pick('Stop', '停止', 'Detener')
+  }
+  $('resume').hidden = !showPausedActions || awaitingRev
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
@@ -4085,6 +4110,22 @@ $('stop').onclick = () => call('stop')
 $('stopTts').onclick = () => call('stopTts').catch(report)
 $('erase').onclick = () => call('erase')
 $('resume').onclick = () => call('resume')
+if ($('revisePaused')) {
+  $('revisePaused').onclick = () => {
+    if (!field) return
+    const prefix = pick('Revise: ', '改口：', 'Revisar: ')
+    if (!/^(?:改口\s*[:：]|revise\s*[:：]|revisar\s*[:：]|cambiar\s*[:：])/i.test(field.value.trim())) {
+      field.value = field.value.trim() ? prefix + field.value.trim() : prefix
+    }
+    field.focus()
+    const end = field.value.length
+    field.setSelectionRange?.(end, end)
+    refresh()
+  }
+}
+if ($('stopPaused')) {
+  $('stopPaused').onclick = () => call('stop').catch(report)
+}
 $('mic').onclick = () => {
   if (globalPttState === 'starting' || globalPttState === 'holding') {
     void call('globalPttEvent', { action: 'cancel', pttId: activeGlobalPttId, reason: 'mic-button' }).catch(() => {})

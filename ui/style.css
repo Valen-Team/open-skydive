@@ -700,6 +700,21 @@ footer {
   overflow-wrap: anywhere;
   color: #172234;
 }
+#pausedAnswerCard {
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #f7f9fc;
+  border: 1px solid #dde4ef;
+  color: #1e293b;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#pausedAnswerCard[hidden] {
+  display: none;
+}
 #backgroundResultCard {
   margin-top: 9px;
   padding: 9px 11px;
@@ -2907,6 +2922,7 @@ body:not(.desktop) #status {
   gap: 6px;
 }
 .feedbackActions {
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
   justify-content: flex-end;
@@ -2916,6 +2932,15 @@ body:not(.desktop) #status {
   padding: 4px 9px;
 }
 #saveWorkflowBtn[hidden] {
+  display: none;
+}
+#revisePaused,
+#stopPaused {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+#revisePaused[hidden],
+#stopPaused[hidden] {
   display: none;
 }
 @media (max-width: 540px) {
