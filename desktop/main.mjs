@@ -178,7 +178,7 @@ const backgroundBrowser = createBackgroundBrowser(electron)
 let mic = false,
   liveMic = false,
   liveRun = 0,
-  geminiLive = null,
+  sharedLive = null,
   openaiRealtime = null,
   liveFrameTimer = null,
   liveFrameController = null,
@@ -1335,7 +1335,7 @@ function warmSpeech(speed = preferredWarmSpeed()) {
 }
 
 function activeLive() {
-  return geminiLive || openaiRealtime
+  return sharedLive || openaiRealtime
 }
 
 function speakState(state) {
@@ -1731,11 +1731,11 @@ function stopLive(reason = 'closed') {
   liveRun++
   stopLiveFrameLoop()
   const live = activeLive()
-  geminiLive = null
+  sharedLive = null
   openaiRealtime = null
   const hadLiveMic = liveMic
   liveMic = false
-  audio.releaseInput('gemini-live')
+  audio.releaseInput('shared-live')
   audio.releaseInput('openai-realtime')
   audio.stopOutput(reason)
   send('liveAudioStop', { reason })
@@ -1850,50 +1850,52 @@ async function startLive(options = {}) {
   const allowed = !needsMic || process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
   if (run !== liveRun) return null
   if (!allowed) throw Error('麦克风权限未开启')
-  audio.claimInput({
-    id: 'gemini-live',
-    stop: (reason) => stopLive(reason),
-  })
-  const live = (geminiLive = new LiveSession(
+  if (needsMic) {
+    audio.claimInput({
+      id: 'shared-live',
+      stop: (reason) => stopLive(reason),
+    })
+  }
+  const live = (sharedLive = new LiveSession(
     settings,
     {
       onState(status) {
-        if (geminiLive === live) send('liveState', { provider, ...status })
+        if (sharedLive === live) send('liveState', { provider, ...status })
       },
       onAudioChunk(chunk) {
-        if (geminiLive !== live) return
+        if (sharedLive !== live) return
         audio.claimOutput({
-          id: 'gemini-live-audio',
+          id: 'shared-live-audio',
           stop: (reason) => send('liveAudioStop', { reason }),
         })
         send('liveAudioChunk', chunk)
       },
       onStopAudio(reason) {
-        if (audio.outputOwner?.id === 'gemini-live-audio') audio.stopOutput(reason)
+        if (audio.outputOwner?.id === 'shared-live-audio') audio.stopOutput(reason)
         else send('liveAudioStop', { reason })
       },
       onTranscript(entry) {
-        if (geminiLive === live) send('liveTranscript', { provider, ...entry })
+        if (sharedLive === live) send('liveTranscript', { provider, ...entry })
       },
       onText(entry) {
-        if (geminiLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
+        if (sharedLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
       },
       onProposeActions(entry) {
-        if (geminiLive !== live || !live.isCallCurrent(entry)) {
+        if (sharedLive !== live || !live.isCallCurrent(entry)) {
           return { status: 'cancelled', reason: 'stale_turn', executed: false }
         }
         return submitLiveProposal(session, entry)
       },
       onError(reason) {
-        if (geminiLive === live) send('error', reason)
+        if (sharedLive === live) send('error', reason)
       },
       onClose() {
-        if (geminiLive !== live) return
-        geminiLive = null
+        if (sharedLive !== live) return
+        sharedLive = null
         stopLiveFrameLoop()
         const hadMic = liveMic
         liveMic = false
-        audio.releaseInput('gemini-live')
+        audio.releaseInput('shared-live')
         audio.stopOutput('disconnected')
         send('liveAudioStop', { reason: 'disconnected' })
         if (hadMic) send('endMic')
@@ -1902,12 +1904,12 @@ async function startLive(options = {}) {
   ))
   try {
     await live.connect()
-    if (geminiLive !== live) return null
+    if (sharedLive !== live) return null
     liveMic = needsMic
     live.setMicActive(needsMic)
     return { sampleRate: needsMic ? LIVE_INPUT_SAMPLE_RATE : null, provider, ...live.status() }
   } catch (e) {
-    if (geminiLive === live) stopLive('connect_failed')
+    if (sharedLive === live) stopLive('connect_failed')
     throw e
   }
 }
@@ -2589,7 +2591,7 @@ function register() {
     if (testId !== undefined) return voiceTest.push(testId, chunk)
     if (tts.isGatingMic()) return
     const live = activeLive()
-    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'gemini-live'
+    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'shared-live'
     if (liveMic && live?.ready && audio.inputOwner?.id === liveOwnerId) {
       try {
         live.pushAudio(chunk)
@@ -2883,7 +2885,7 @@ function register() {
         case 'liveSubmit':
         case 'submit':
           if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
-            const live = geminiLive
+            const live = sharedLive
             if (!live?.ready || !live.protocol) throw Error('请先在设置中连接千问实时会话')
             if (typeof data !== 'string' || !data.trim() || data.length > 2500) throw Error('请输入 1 到 2500 个字符')
             if (/^(停止|取消|stop|cancel)$/i.test(data.trim())) return live.interrupt('user_interrupt')

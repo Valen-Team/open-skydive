@@ -130,6 +130,7 @@ export class QwenRealtime {
       }
       if (status !== 'executed' || !executed || !this.live.screenSharing || ++this.steps >= 12) {
         this.live.interrupt('step_stopped')
+        if (status === 'cancelled' || (status === 'rejected' && reason === 'user_rejected')) return true
         const message =
           reason === 'frame_binding_unavailable' ? '画面编号不匹配或已过期，请重新下令' : '操作已停止 · ' + reason
         this.live.handlers.onError?.(status === 'executed' ? '已达到连续操作上限，请核对后继续' : message)
@@ -148,6 +149,7 @@ export class QwenRealtime {
   }
 
   audio(audio) {
+    if (!this.live?.socket) throw Error('Qwen Live 连接已断开')
     if (this.live.socket.bufferedAmount > 1500000) throw Error('Qwen Live 发送拥塞')
     this.emit('input_audio_buffer.append', { audio })
     this.buffered = true
@@ -250,7 +252,10 @@ export class QwenRealtime {
       return content({ inputTranscription: { text: event.transcript } })
     if (type === 'response.created') {
       const pending = this.pendingStarts.shift()
-      if (pending && pending === this.request) pending.id = event.response.id
+      if (pending && pending === this.request) {
+        if (!event.response?.id) return { error: true }
+        pending.id = event.response.id
+      }
       return
     }
     if (!this.request?.id || (event.response_id ?? event.response?.id) !== this.request.id) return
@@ -261,17 +266,35 @@ export class QwenRealtime {
     if (type === 'response.audio_transcript.done') return content({ outputTranscription: { text: event.transcript } })
     if (type === 'response.text.done') return content({ modelTurn: { parts: [{ text: event.text }] } })
     if (type !== 'response.done') return
+    if (event.response?.id !== this.request.id) return
     clearTimeout(this.responseTimer)
     this.request = null
-    if (event.response.status !== 'completed') return { error: true }
-    const calls = event.response.output.filter((item) => item.type === 'function_call')
+    if (event.response.status !== 'completed' || !Array.isArray(event.response.output)) {
+      this.reset()
+      this.live.handlers.onError?.('Qwen Live 返回了无效的操作结果')
+      return content({ turnComplete: true })
+    }
+    const calls = event.response.output.filter((item) => item?.type === 'function_call')
     if (!calls.length) {
       this.reset()
       return content({ turnComplete: true })
     }
     const call = calls[0]
-    if (calls.length !== 1 || !call.call_id || this.live.seenCallIds.has(call.call_id)) return { error: true }
-    this.callId = call.call_id
-    return { toolCall: { functionCalls: [{ id: call.call_id, name: call.name, args: JSON.parse(call.arguments) }] } }
+    const id = typeof call.call_id === 'string' ? call.call_id.trim() : ''
+    if (calls.length !== 1 || !id || this.live.seenCallIds.has(id)) {
+      this.reset()
+      this.live.handlers.onError?.('Qwen Live 工具调用无效或重复')
+      return content({ turnComplete: true })
+    }
+    this.callId = id
+    // Invalid arguments follow the normal single-call rejection path. This
+    // preserves the socket, records the call ID and returns a tool result.
+    let args
+    try {
+      args = JSON.parse(call.arguments)
+    } catch {
+      args = null
+    }
+    return { toolCall: { functionCalls: [{ id, name: call.name, args }] } }
   }
 }

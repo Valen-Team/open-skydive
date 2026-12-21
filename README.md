@@ -92,9 +92,25 @@ With local speech recognition, microphone audio stays on your device. Vision req
 | **Anthropic Claude, OpenRouter and NVIDIA NIM** | v0.6.3 (Claude, OpenRouter & NVIDIA NIM preset) | `ANTHROPIC_API_KEY` (`claude-sonnet-4-5`), `OPENROUTER_API_KEY`, or NVIDIA NIM preset in the setup form | Screenshots and context go to the selected provider endpoint. Speech stays local | Same Dual options. API fees apply |
 | **Local Ollama / LM Studio** | v0.6.2+ (read-only intent card in v0.6.3) | Local vision model at `127.0.0.1:11434` (Ollama) or `127.0.0.1:1234` (LM Studio) | For on-device processing, use a locally hosted model in Single and leave cloud features off | Never downloads models or starts/stops local services. Remote Dual sends screenshots to the displayed verifier |
 | **ChatGPT / Codex account** | v0.6.2+ (on-demand SHA-256 verified CLI prep & isolated HOME in v0.6.3) | Sign in through the official Codex CLI (`Use ChatGPT account`) | The local `codex app-server` sends screenshots and task context to the Codex service. Its read-only session disables external tools, MCP, web search and local history. | Uses your ChatGPT / Codex quota; cancelling setup preserves your existing saved connection. [Setup and platform checks](docs/getting-started.md#model-setup) |
+| **Qwen Live** | Text, microphone or synthesized speech on Windows | `DASHSCOPE_API_KEY` and `DASHSCOPE_WORKSPACE_ID` | [Alibaba Cloud receives input, shared frames and tool results](#qwen-live) | Screen sharing requires separate consent. API charges may apply. |
 | **Gemini Live** | v0.6.2+, off by default | `GEMINI_API_KEY`, optional `GEMINI_LIVE_MODEL` (default `gemini-live-1`) | Google receives live microphone audio. Sharing the selected screen or region requires separate consent. | Voice alone cannot act on the desktop. Shared-screen actions follow the active approval and verification settings. API fees may apply. |
 | **Experimental background browser** | v0.6.3, off by default (`#147`) | Explicit opt-in in Settings + per-request domain and query approval | Signed-out isolated temporary browser visits only the approved domain for read-only lookups | Never reuses personal cookies/logins, never steals focus/clipboard, blocks CAPTCHA/login/POST/downloads, never falls back to foreground |
 | **Custom endpoint** | v0.6.2+ | Base URL (`HTTPS` on public hosts, `HTTP` allowed only on localhost/private IP), Model ID, API key in the setup form | Screenshots and context go to your configured endpoint (Responses or Chat Completions) | Same Dual options. Billed by your endpoint |
+
+<a id="qwen-live"></a>
+
+### Using Qwen Live
+
+The default model is `qwen3.8-omni-flash-realtime`. The [DashScope WebSocket guide](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access) specifies `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime` for Beijing. Only if your console explicitly provides `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime`, set `QWEN_REALTIME_URL` to that exact address and omit the workspace ID. The app never switches hosts automatically.
+
+1. Set `DASHSCOPE_API_KEY` and `DASHSCOPE_WORKSPACE_ID` in the project root `.env` and restart the app.
+2. For desktop actions, choose Desktop, select a display or region, select **Qwen Live** and apply. This mode asks before each interaction and works without a separate vision model.
+3. Open **Connect Live**, choose text, microphone or simulated voice, and connect. Text and simulated voice use the command box without opening the microphone. The optional Windows production feature uses PowerShell and System.Speech to synthesize up to 300 characters locally.
+4. Enable screen sharing separately, then close settings without applying again. Press Esc to end the session or use Interrupt to stop the current request.
+
+Sharing samples at one frame per second by default and skips unchanged frames. Typed commands request a fresh frame with silent audio. The reference frame stays fixed during generation and review. After successful execution the app observes again, up to 12 tool calls per command. Stale or mismatched frames cannot authorize input. After a disconnect, reconnect and opt into sharing again.
+
+Set `LIVE_INPUT_MODE` to `text`, `microphone` or `synthetic`, and `LIVE_AUDIO_OUTPUT=false` to disable speech output. `LIVE_VIDEO_FPS` accepts 1 or 2. Width and height cap the uploaded dimensions. See [.env.example](.env.example) for other settings.
 
 **Desktop controls and privacy**
 

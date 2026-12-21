@@ -21,14 +21,16 @@ const DEFAULT_MAX_FRAME_AGE_MS = 5_000
 const DEFAULT_START_TIMEOUT_MS = 15_000
 const BARGE_IN_RMS = 0.035
 const BARGE_IN_MIN_SAMPLES = Math.round(LIVE_INPUT_SAMPLE_RATE * 0.08)
-export function parseLiveFrame(dataUrl) {
+const defaultName = 'Gemini Live'
+
+export function parseLiveFrame(dataUrl, name = defaultName) {
   if (
     typeof dataUrl !== 'string' ||
     !dataUrl.startsWith(JPEG_PREFIX) ||
     dataUrl.length === JPEG_PREFIX.length ||
     dataUrl.length > MAX_FRAME_CHARS
   ) {
-    throw Error('Gemini Live 画面帧无效')
+    throw Error(name + ' 画面帧无效')
   }
   return { mimeType: 'image/jpeg', data: dataUrl.slice(JPEG_PREFIX.length) }
 }
@@ -93,7 +95,8 @@ export class LiveSession {
     handlers = {},
   ) {
     const key = typeof apiKey === 'string' ? apiKey.trim() : ''
-    if (!key) throw Error('Gemini Live 需要先配置 Gemini API 密钥')
+    this.name = protocol?.name || defaultName
+    if (!key) throw Error(this.name + ' 需要先配置 API 密钥')
     if (typeof Socket !== 'function') throw Error('当前运行环境不支持原生 WebSocket')
     this.protocol = protocol
     this.#apiKey = key
@@ -205,7 +208,7 @@ export class LiveSession {
     )
     this.startTimer = setTimeout(() => {
       if (this.sessionId === sessionId && !this.ready && !this.closed) {
-        this.#handleDisconnect('Gemini Live 连接超时', true)
+        this.#handleDisconnect(this.name + ' 连接超时', true)
       }
     }, this.startTimeoutMs)
     this.startTimer.unref?.()
@@ -236,19 +239,19 @@ export class LiveSession {
         this.#handleServerEvent(this.protocol ? this.protocol.receive(parsed) : parsed, sessionId)
       } catch {
         if (this.socket === socket && !this.closed) {
-          this.#handleDisconnect('Gemini Live 返回了无效消息', true)
+          this.#handleDisconnect(this.name + ' 返回了无效消息', true)
         }
       }
     }
 
     const onError = () => {
       if (this.socket !== socket || this.closed) return
-      this.#handleDisconnect('Gemini Live 连接失败，请检查网络、密钥和模型权限', true)
+      this.#handleDisconnect(this.name + ' 连接失败，请检查网络、密钥和模型权限', true)
     }
 
     const onClose = () => {
       if (this.socket !== socket || this.closed) return
-      this.#handleDisconnect('Gemini Live 连接已断开', false)
+      this.#handleDisconnect(this.name + ' 连接已断开', false)
     }
 
     this.unbindSocket = [
@@ -290,7 +293,7 @@ export class LiveSession {
   setScreenSharing(enabled, reason = 'screen_share_stopped') {
     const next = Boolean(enabled)
     if (next && (!this.ready || this.closed)) {
-      throw Error('请先开启 Gemini Live 实时语音连接')
+      throw Error('请先开启 ' + this.name + ' 实时连接')
     }
     if (!next) {
       const wasSharing = this.screenSharing
@@ -316,7 +319,7 @@ export class LiveSession {
   pushAudio(samples) {
     if (!this.ready || this.closed || !this.micActive || !samples?.length) return false
     if ((this.socket?.bufferedAmount ?? 0) > MAX_BUFFERED_BYTES) {
-      this.#handleDisconnect('Gemini Live 连接拥塞，已停止收音', true)
+      this.#handleDisconnect(this.name + ' 连接拥塞，已停止收音', true)
       return false
     }
     if (this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || this.protocol?.request)) {
@@ -353,7 +356,7 @@ export class LiveSession {
   sendFrame(dataUrl, meta = {}) {
     if (!this.ready || this.closed || !this.screenSharing) return null
     if ((this.socket?.bufferedAmount ?? 0) > MAX_BUFFERED_BYTES) return null
-    const parsed = parseLiveFrame(dataUrl)
+    const parsed = parseLiveFrame(dataUrl, this.name)
     const now = typeof meta.now === 'number' ? meta.now : Date.now()
     const hash = frameDigest(parsed.data)
     const reliable = meta.reliable !== false
@@ -403,7 +406,7 @@ export class LiveSession {
     }
     const frameId = String(randomInt(10_000_000, 100_000_000))
     const { image, scaleY } = this.tagFrame(dataUrl, frameId)
-    const sent = this.#sendJson({ realtimeInput: { video: parseLiveFrame(image) } })
+    const sent = this.#sendJson({ realtimeInput: { video: parseLiveFrame(image, this.name) } })
     if (!sent) return null
     this.lastFrameHash = hash
     this.lastFrameSentAt = now
@@ -485,7 +488,7 @@ export class LiveSession {
     if (!event || typeof event !== 'object' || sessionId !== this.sessionId || this.closed) return
 
     if (event.error) {
-      this.#handleDisconnect('Gemini Live 未接受请求，请检查模型和额度', true)
+      this.#handleDisconnect(this.name + ' 未接受请求，请检查模型和额度', true)
       return
     }
 
@@ -818,7 +821,6 @@ export class LiveSession {
 
   #handleDisconnect(reason, isError) {
     if (this.closed) return
-    if (this.protocol) reason = reason.replaceAll('Gemini Live', this.protocol.name)
     const hadPendingActions = this.pendingCalls.size > 0
     this.closed = true
     this.ready = false

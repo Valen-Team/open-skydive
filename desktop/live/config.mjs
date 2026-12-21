@@ -1,4 +1,17 @@
-const endpoint = 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime'
+// Never forward a DashScope credential to an arbitrary configurable host.
+const consoleEndpoint = 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime'
+
+function realtimeEndpoint(env) {
+  const workspace = env.DASHSCOPE_WORKSPACE_ID?.trim()
+  const override = env.QWEN_REALTIME_URL?.trim()
+  if (override) {
+    if (override !== consoleEndpoint || workspace) throw Error('Qwen Live 实时地址无效或与业务空间冲突')
+    return override
+  }
+  if (!workspace) return null
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(workspace)) throw Error('百炼业务空间 ID 无效')
+  return 'wss://' + workspace + '.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime'
+}
 
 function bounded(value, min, max, fallback) {
   const n = Number(value)
@@ -10,6 +23,8 @@ export function qwenConfig(env) {
   if (!apiKey) return null
   const model = env.QWEN_REALTIME_MODEL?.trim() || 'qwen3.8-omni-flash-realtime'
   if (!/^qwen[\w.-]*omni[\w.-]*realtime[\w.-]*$/i.test(model)) throw Error('Qwen 实时模型名称无效')
+  const endpoint = realtimeEndpoint(env)
+  if (!endpoint) return null
   const modes = ['text', 'microphone']
   if (process.platform === 'win32') modes.push('synthetic')
   return {
