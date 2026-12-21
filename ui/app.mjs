@@ -62,6 +62,7 @@ import {
 
 const $ = (id) => document.getElementById(id)
 const field = $('prompt')
+const revisionPrefix = en ? 'Revise: ' : '改口：'
 const native = window.sky
 const practiceHint = $('hint').textContent
 let caps = {},
@@ -224,7 +225,7 @@ async function call(op, data) {
   }
   switch (op) {
     case 'submit': {
-      const trigger = parseWorkflowTrigger(data)
+      const trigger = !local.isFollowUp(data) && parseWorkflowTrigger(data)
       if (trigger) {
         return triggerLocalWorkflow(trigger.name, { params: trigger.inlineParams, voice: false, source: 'text' })
       }
@@ -322,9 +323,10 @@ function refresh() {
   $('home').disabled = active || micOn || $('mic').disabled
   $('pause').hidden = !(cfg.desktop || walkthroughState?.active) || !['running', 'thinking'].includes(phase) || currentKind === 'background-browser'
   $('stop').hidden = !active
+  $('revise').disabled = field.value.length + revisionPrefix.length > field.maxLength
   $('stopTts').hidden = !native || !ttsState.speaking
   $('submit').hidden = active && !field.value.trim()
-  $('submit').disabled = !field.value.trim()
+  $('submit').disabled = !field.value.trim() || (!$('revise').hidden && field.value.trim() === revisionPrefix.trim())
   const isPtt = native && voiceTriggerMode === 'ptt'
   const pttActive = pttState !== 'idle'
   const globalPttActive = globalPttState !== 'idle'
@@ -415,7 +417,9 @@ function refresh() {
                 ? '正在聆听…'
                 : '正在准备语音…'
               : active
-                ? '输入新的指令以调整…'
+                ? $('pausedLabel').hidden
+                  ? '输入新的指令以调整…'
+                  : '询问进度或原因…'
                 : cfg.desktop && cfg.mode === 'local' && cfg.guide
                   ? '试试“圈出 500,500 中心”'
                   : native
@@ -585,8 +589,8 @@ function render(state) {
             })[phase] || ''
     }
     $('status').textContent = prefix + t(state.text)
-    $('status').title = state.text
-  }
+  } else $('status').textContent = ''
+  $('status').title = state.text || ''
   const wtMeta = $('walkthroughMeta')
   if (wtMeta) {
     const wt = state.walkthrough
@@ -614,6 +618,11 @@ function render(state) {
   $('messageRecipient').hidden = !review || !state.messageReview
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
   renderBackgroundApproval(review ? state.backgroundApproval || null : null)
+  const canRevise = phase === 'paused' && state.canRevise === true
+  if (!$('revise').hidden && !canRevise && field.value === revisionPrefix) field.value = ''
+  $('revise').hidden = !canRevise
+  $('pausedLabel').hidden = $('stopLabel').hidden = !canRevise && !state.followUp
+  if (state.followUp) $('status').scrollTop = 0
   const resumeLabel = $('resumeLabel')
   if (resumeLabel) resumeLabel.textContent = t(walkthroughState?.active ? '继续引导' : '继续执行')
   const disambigCandidates =
@@ -2112,7 +2121,8 @@ document.addEventListener('keydown', (e) => {
   ) {
     if (phase === 'paused') {
       e.preventDefault()
-      call('resume').catch(report)
+      // A second Enter after submitting a question must not authorize input.
+      if ($('pausedLabel').hidden) call('resume').catch(report)
     } else if (phase === 'review' && reviewId != null && document.activeElement === field) {
       e.preventDefault()
       call('review', { id: reviewId, accept: true }).catch(report)
@@ -4084,6 +4094,13 @@ $('panelPolicy').onchange = () => {
 $('stop').onclick = () => call('stop')
 $('stopTts').onclick = () => call('stopTts').catch(report)
 $('erase').onclick = () => call('erase')
+$('revise').onclick = () => {
+  // Prepare an explicit revision, leaving submission to the user.
+  if (!field.value.startsWith(revisionPrefix)) field.value = revisionPrefix + field.value
+  field.focus()
+  field.setSelectionRange(field.value.length, field.value.length)
+  refresh()
+}
 $('resume').onclick = () => call('resume')
 $('mic').onclick = () => {
   if (globalPttState === 'starting' || globalPttState === 'holding') {

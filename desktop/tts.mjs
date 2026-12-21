@@ -469,7 +469,8 @@ export class EchoGuard {
       }
       const ratio = matched / heard.length
       if (heard.length >= 2 && ratio >= 0.72) return true
-      if (heard.length === 1 && this.speaking && ratio === 1) return true
+      // A delayed one-word fragment must not resume a paused task.
+      if (heard.length === 1 && (this.speaking || normalized === 'resume') && ratio === 1) return true
     }
     return false
   }

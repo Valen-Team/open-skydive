@@ -1363,6 +1363,72 @@ export async function checkIncrementalUI(browser, origin, lang) {
     else assert.equal(shown, text)
   }
 
+  // A long answer must leave the paused controls visible within the fixed AX dock.
+  await page.setViewportSize({ width: 360, height: 720 })
+  await emit('configured', { ...config, desktop: true, modelSlot: 'deepseek', axTree: true })
+  await page.evaluate(() => { window.calls.length = 0 })
+  const answer = '<b>“resume”</b> '.repeat(40)
+  await emit('state', { phase: 'paused', canRevise: true, followUp: true, text: answer })
+  assert.equal(await $('status').textContent(), answer)
+  assert.equal(await $('pausedLabel').innerText(), lang === 'en' ? 'Paused' : '已暂停')
+  assert.equal(await $('revise').innerText(), lang === 'en' ? 'Revise' : '修改任务')
+  assert.equal(await $('stopLabel').innerText(), lang === 'en' ? 'Stop' : '停止')
+  assert(await $('resumeLabel').isVisible())
+  assert(await $('feedback').evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth))
+  assert(await $('status').evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+    return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth
+  }))
+  await emit('state', { phase: 'paused', canRevise: true, followUp: true, text: answer + '?' })
+  assert.equal(await $('status').evaluate((el) => el.scrollTop), 0)
+  await $('prompt').press('Enter')
+  await $('revise').click()
+  assert(await $('submit').isDisabled())
+  await $('prompt').press('Enter')
+  await $('prompt').fill('Active')
+  await $('revise').click()
+  assert.deepEqual(await page.evaluate(() => window.calls.filter((op) => op !== 'layout')), [])
+  await $('prompt').press('Enter')
+  assert.equal(await page.evaluate(() => window.submittedCommands.at(-1)), lang === 'en' ? 'Revise: Active' : '改口：Active')
+  await emit('state', { phase: 'paused', followUp: true, text: answer })
+  assert(await $('pausedLabel').isVisible())
+  assert(await $('revise').isHidden())
+  await $('prompt').press('Enter')
+  await $('resume').press('Enter')
+  await $('resume').press('Space')
+  assert.deepEqual(await page.evaluate(() => window.calls.filter((op) => op !== 'layout')), ['submit', 'resume', 'resume'])
+  await emit('state', { phase: 'idle' })
+  assert.equal(await $('status').textContent(), '')
+  assert(await $('revise').isHidden())
+  await page.setViewportSize({ width: 510, height: 720 })
+
+  // Exercise the offline canvas through its own submit path, without the IPC stub.
+  const demo = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  try {
+    await demo.goto(url)
+    await demo.evaluate(() => {
+      const workflow = { id: 'w', name: 'Test', scope: 'canvas', steps: [{ name: 'type', text: '{{title}}' }] }
+      localStorage.setItem('skydive_workflows_v1', JSON.stringify({ version: 1, workflows: [workflow] }))
+    })
+    const prompt = demo.locator('#prompt')
+    await prompt.fill('wait 1200; use forest')
+    await prompt.press('Enter')
+    await demo.waitForSelector('#feedback[data-phase="running"]')
+    const question = lang === 'en' ? 'Can you run workflow Test?' : '能不能运行工作流 Test？'
+    await prompt.fill(question)
+    await prompt.press('Enter')
+    await prompt.press('Enter')
+    assert(await demo.locator('#workflowsPanel').isHidden())
+    assert(await demo.locator('#pausedLabel').isVisible())
+    assert(await demo.locator('#resumeLabel').isVisible())
+    await demo.locator('#stop').press('Enter')
+    await prompt.fill('run workflow Test')
+    await prompt.press('Enter')
+    assert(await demo.locator('#wfParamFields input').isVisible())
+  } finally {
+    await demo.close()
+  }
+
   // The fast visual preset enables spoken steps. Prelocating screen
   // controls before speech always requires its own explicit consent.
   await page.goto(url)

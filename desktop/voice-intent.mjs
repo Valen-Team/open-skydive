@@ -1,8 +1,9 @@
-import { withdrawn } from '../src/local.mjs'
+import * as local from '../src/local.mjs'
 
 export function cancelled(text) {
   return (
-    withdrawn(text) ||
+    local.withdrawnCommand(text) ||
+    /^(?:撤销录音|撤回录音|discard (?:this |the )?recording)[。.!！]*$/i.test(text) ||
     /(?:^|[，,。.!！?？\s])(?:请?(?:停|停下|停止|暂停|撤回)(?:操作|执行)?|pause|pausa|paus[aá]|pará|det[eé]n(?:lo|te)?|cancela|cancel[aá])[。.!！?？]*$/iu.test(text)
   )
 }
@@ -75,7 +76,7 @@ function localOnly(label) {
     return false
   if (/\b(?:a|an|the|on|at|to|for|of|is|this|that|el|la|los|las|un|una|en|de|del|al|para|por|con)$/i.test(label)) return false
   const compact = label.replace(/[ -]/g, '')
-  if (withdrawn(label) || clauseZh.test(compact) || sensitiveZh.test(compact)) return false
+  if (local.withdrawn(label) || clauseZh.test(compact) || sensitiveZh.test(compact)) return false
   if (/password|passwd|passcode|token|apikey|secret|login|signin|checkout|payment|contrase[nñ]a|pago|tarjeta/i.test(compact))
     return false
   const words = label.replace(/([a-z])([A-Z])/g, '$1 $2')
@@ -145,7 +146,7 @@ export function voicePreview(text) {
   const esEnd = '(?=$|[^\\p{L}])'
   if (
     !sequence ||
-    withdrawn(text) ||
+    local.withdrawn(text) ||
     new RegExp(`如果|不要|先别|改成|换成|不是|停|取消|等一下|\\b(if|unless|wait|instead|actually|not|stop)\\b|${esWord}(si|salvo|espera|esperá|en realidad|no|para|pará|cancela|cancelá)${esEnd}`, 'iu').test(
       sequence[2],
     )

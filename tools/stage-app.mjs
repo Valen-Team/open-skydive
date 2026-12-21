@@ -110,6 +110,7 @@ const sources = {
     'key-detect.mjs',
     'local.mjs',
     'openai-models.mjs',
+    'paused-questions.mjs',
     'planning-turn.mjs',
     'safety-floor.mjs',
     'session.mjs',
