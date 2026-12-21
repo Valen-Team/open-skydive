@@ -1231,7 +1231,7 @@ const host = {
     timing('inference', inference)
     return actions
   },
-  async perform(a, cfg, signal, assertFocus, beforePress, verifyAx) {
+  async perform(a, cfg, signal, assertFocus, beforePress, verifyAx, reportInputProgress) {
     const started = performance.now()
     if (cfg.desktop) {
       if (!control) throw Error('桌面控制已退出')
@@ -1239,7 +1239,7 @@ const host = {
       await control.dodgePanelFor(a, signal)
       const settle = cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow
       const focusBefore = settle && a.name === 'click' ? focusToken() : null
-      await control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx)
+      await control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx, reportInputProgress)
       if (settle) {
         const settleMs =
           a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))

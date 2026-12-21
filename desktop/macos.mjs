@@ -445,10 +445,12 @@ export function openMac(platform, _display, api = macApi(platform)) {
         api.key(code, false, flags)
       }
     },
-    async type(text, signal, assertFocus) {
+    async type(text, signal, assertFocus, reportInputProgress) {
       const target = foreground()
       // Chunk on Unicode code points, never between surrogate pairs.
       const chars = Array.from(text)
+      const total = chars.length
+      let dispatched = 0
       while (chars.length) {
         signal.throwIfAborted()
         guardFocus(target)
@@ -457,9 +459,19 @@ export function openMac(platform, _display, api = macApi(platform)) {
         const utf16 = Buffer.from(chunk, 'utf16le')
         try {
           api.unicode(utf16, chunk.length, true)
+        } catch (error) {
+          reportInputProgress?.({ dispatched, uncertain: true })
+          throw error
         } finally {
-          api.unicode(utf16, chunk.length, false)
+          try {
+            api.unicode(utf16, chunk.length, false)
+          } catch (error) {
+            reportInputProgress?.({ dispatched, uncertain: true })
+            throw error
+          }
         }
+        dispatched += Array.from(chunk).length
+        reportInputProgress?.({ dispatched, complete: dispatched === total })
         if (chars.length) await delay(18, signal)
       }
     },
