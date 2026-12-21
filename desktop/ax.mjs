@@ -663,7 +663,7 @@ export function createAxCollector({
   WorkerType = Worker,
   workerUrl = new URL('./ax-worker.mjs', import.meta.url),
   workerData = { platform },
-  defaultBudgetMs = DEFAULT_BUDGET_MS,
+  defaultBudgetMs,
   coldStartGraceMs = COLD_START_GRACE_MS,
   now = () => performance.now(),
 } = {}) {
@@ -747,7 +747,12 @@ export function createAxCollector({
       })
     }
 
-    const defaultForRequest = type === 'snapshot' && platform === 'win32' ? WINDOWS_SNAPSHOT_BUDGET_MS : defaultBudgetMs
+    const defaultForRequest =
+      defaultBudgetMs != null
+        ? defaultBudgetMs
+        : type === 'snapshot' && platform === 'win32'
+          ? WINDOWS_SNAPSHOT_BUDGET_MS
+          : DEFAULT_BUDGET_MS
     const budgetMs = Math.max(
       15,
       request.budgetMs != null ? request.budgetMs : defaultForRequest + (warmed ? 0 : coldStartGraceMs),

@@ -728,6 +728,17 @@ test('Windows snapshots get a longer default budget while hitTest stays bounded'
     await collector.snapshot({ pid: 123, budgetMs: 75 })
     assert.equal(sent.at(-1).request.budgetMs, 75)
   } finally { await collector.close() }
+
+  const custom = createAxCollector({
+    platform: 'win32',
+    WorkerType: BudgetWorker,
+    defaultBudgetMs: 60,
+    coldStartGraceMs: 0,
+  })
+  try {
+    await custom.snapshot({ pid: 123 })
+    assert.equal(sent.at(-1).request.budgetMs, 60)
+  } finally { await custom.close() }
 })
 
 test('modelAction and vision prompts withhold uiControls when sensitiveBoundaryUnknown is set', () => {
