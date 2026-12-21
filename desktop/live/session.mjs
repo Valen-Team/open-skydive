@@ -322,7 +322,10 @@ export class LiveSession {
       this.#handleDisconnect(this.name + ' 连接拥塞，已停止收音', true)
       return false
     }
-    if (this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || this.protocol?.request)) {
+    // Qwen can be waiting for a fresh frame between calls with no request in flight.
+    // Keep listening for interruptions, but never interrupt the user's own recording.
+    const awaitingResponse = this.protocol?.busy && !this.protocol.recording
+    if (this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || awaitingResponse)) {
       let sum = 0
       for (let i = 0; i < samples.length; i++) {
         const s = Number(samples[i]) || 0

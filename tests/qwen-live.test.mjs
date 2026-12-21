@@ -2,9 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { setImmediate as tick } from 'node:timers/promises'
+import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises'
 import { qwenConfig, publicQwenConfig } from '../desktop/live/config.mjs'
-import { liveOptions, LiveSession } from '../desktop/live/index.mjs'
+import { liveOptions, LiveSession, submitLiveProposal } from '../desktop/live/index.mjs'
+import { executionSettings } from '../desktop/native-route.mjs'
+import { Session } from '../src/session.mjs'
 import { LIVE_TOOL_NAME } from '../desktop/live/tools.mjs'
 import { synthesize } from '../desktop/live/streams/synthetic.mjs'
 
@@ -53,9 +55,9 @@ class Socket extends EventEmitter {
   }
 }
 
-async function connect(t, handlers = {}) {
+async function connect(t, handlers = {}, inputMode = 'text') {
   const errors = []
-  const options = liveOptions({ qwenLive: qwenConfig(env) }, { provider: 'qwen' }, null, () =>
+  const options = liveOptions({ qwenLive: qwenConfig(env) }, { provider: 'qwen', inputMode }, null, () =>
     live.sendFrame(frame, { force: true }),
   )
   const live = new LiveSession(
@@ -173,6 +175,72 @@ for (const [status, reason] of [
     assert(live.ready && !live.protocol.busy)
   })
 }
+
+test('Qwen keeps local execution errors out of tool results', async (t) => {
+  const { live, start, finish, call, results } = await connect(t, {
+    onProposeActions() {
+      throw Error('private window title')
+    },
+  })
+  live.setScreenSharing(true)
+  await start('failed')
+  await finish('failed', [call('fail')])
+  assert.equal(results()[0].status, 'failed')
+  assert.doesNotMatch(JSON.stringify(results()), /private window title/)
+})
+
+test('Qwen microphone takeover cancels approval and stops the next step after an approved click', async (t) => {
+  const clicks = []
+  const session = new Session({
+    focusToken: () => 'window',
+    plan(task) {
+      task.observe({ hash: 'screen-' + clicks.length })
+      return task.rounds === 1 ? task.live.actions : [{ name: 'done', text: 'OK' }]
+    },
+    perform: (action) => clicks.push(action.name),
+  }, () => {})
+  session.config = executionSettings(
+    { mode: 'qwen-live', desktop: true, askPolicy: 'turbo' },
+    { qwenLive: qwenConfig(env) },
+  )
+  assert.equal(session.config.askPolicy, 'always')
+  t.after(() => session.stop())
+  let proposal
+  const { live, socket, call, finish, results } = await connect(t, {
+    onProposeActions: (entry) => (proposal = submitLiveProposal(session, entry)),
+  }, 'microphone')
+  live.setMicActive(true)
+  live.setScreenSharing(true)
+  const speech = new Float32Array(1600).fill(0.1)
+  live.pushAudio(speech)
+  async function propose(id) {
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    assert.equal(socket.sent.at(-1).type, 'response.create')
+    await socket.deliver('response.created', { response: { id } })
+    await finish(id, [call('call-' + id)])
+    assert.equal(session.state.phase, 'review')
+    return session.state.id
+  }
+  const stale = await propose('first')
+  live.pushAudio(speech)
+  session.review(stale, true)
+  await tick()
+  assert.deepEqual(clicks, [])
+  assert.equal(live.pendingCalls.size, 0)
+
+  const current = await propose('second')
+  session.review(current, true)
+  await proposal
+  await tick()
+  assert.deepEqual(clicks, ['click'])
+  assert.equal(results().at(-1).status, 'executed')
+  // Interruption during the repaint delay must cancel the queued follow-up.
+  live.pushAudio(speech)
+  await delay(400)
+  assert.equal(socket.sent.filter((e) => e.type === 'response.create').length, 2)
+  assert.equal(live.protocol.recording, true)
+})
 
 test('12 successful interactions stop before requesting a thirteenth response', async (t) => {
   const { live, socket, start, finish, call, results, errors } = await connect(t, {

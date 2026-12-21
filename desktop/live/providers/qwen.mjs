@@ -122,7 +122,8 @@ export class QwenRealtime {
       this.callId = null
       const { status, executed, reason } = result.response
       try {
-        const { error, ...outcome } = result.response
+        // formatToolOutcome puts local exception messages in detail.
+        const { detail, ...outcome } = result.response
         this.item({ type: 'function_call_output', call_id: result.id, output: JSON.stringify(outcome) })
       } catch {
         this.fail('Qwen Live 操作结果发送失败')
