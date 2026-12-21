@@ -434,6 +434,7 @@
           <option value="local">本地指令</option>
           <option value="deepseek" disabled hidden>DeepSeek 视觉</option>
           <option value="gemini" disabled hidden>Google Gemini</option>
+          <option value="qwen-live" disabled hidden>Qwen Live</option>
           <option value="valen" disabled hidden>Valen-Decision</option>
           <option value="vision">视觉模型</option>
           <option value="anthropic" disabled hidden>Anthropic Claude</option>
@@ -561,6 +562,7 @@
           <select id="liveProvider">
             <option value="gemini">Gemini Live</option>
             <option value="openai">OpenAI Realtime</option>
+            <option value="qwen" disabled hidden>Qwen Live</option>
           </select>
         </div>
         <div class="setting" id="liveVoiceRow" hidden>
@@ -582,6 +584,9 @@
           <span id="liveKeyLabel">密钥状态</span>
           <span id="liveKeyStatus" role="status"></span>
         </div>
+        <label class="setting" id="liveInputRow" hidden><span id="liveInputLabel">指令来源</span>
+          <select id="liveInput"></select>
+        </label>
         <div id="liveDisclosure" class="disclosure"></div>
         <div class="setting">
           <span id="liveStatus" role="status">未连接</span>

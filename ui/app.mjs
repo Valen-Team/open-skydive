@@ -845,7 +845,8 @@ function configure(settings) {
   document.body.classList.toggle('desktop', cfg.desktop)
   const choice = modeChoice(cfg)
   const model = visionProfile(choice)
-  $('model').textContent = model?.model || t('本地模式')
+  if (native) $('mic').hidden = choice === 'qwen-live'
+  $('model').textContent = choice === 'qwen-live' ? 'Qwen Live' : model?.model || t('本地模式')
   $('panelBrain').hidden = !model || model.textOnly
   $('panelBrain').textContent = t(cfg.brain === 'dual' ? '双脑' : '单脑')
   const canPanelPolicy = cfg.desktop && !!model && !model.textOnly && !cfg.guide
@@ -904,7 +905,9 @@ function notice() {
         ? `Full ${screenName}`
         : `整个${screenName}`
     : t('练习画布')
-  $('quickBox').hidden = !desktop
+  const liveOnly = mode === 'qwen-live'
+  if (liveOnly && !desktop) $('apply').disabled = true
+  $('quickBox').hidden = !desktop || liveOnly
   $('voiceBox').hidden = !native
   $('micDeviceBox').hidden = !native
   $('voiceTriggerBox').hidden = !native
@@ -924,7 +927,7 @@ function notice() {
   $('fullScreen').hidden = !region
   $('regionLabel').textContent = region ? region.width + ' × ' + region.height : pick(`Full ${screenName}`, `整个${screenName}`, `Toda ${screenName}`)
   $('moveTakeoverBox').hidden = !desktop || $('guide').checked
-  $('preferences').hidden = mode === 'local'
+  $('preferences').hidden = mode === 'local' || liveOnly
   $('verifyGoalBox').hidden = !native || !model?.textOnly || !caps.goalVerifier || $('guide').checked
   incrementalOptions(model, desktop)
   $('advancedMode').textContent = $('continuous').checked ? t('语音分步执行') : ''
@@ -1056,6 +1059,10 @@ function notice() {
           ? 'Unencrypted HTTP. Only test non-sensitive data on a trusted network.'
           : '当前使用明文 HTTP，仅在可信网络测试非敏感内容。',
       )
+  } else if (liveOnly) {
+    parts.push(en
+      ? 'Choose Desktop and apply, then connect Qwen in Live and enable screen sharing separately. Desktop input requires approval.'
+      : '请选择桌面并应用，再在 Live 中连接千问，单独开启画面共享。桌面输入需要审批。')
   } else if (desktop) {
     parts.push(
       en
@@ -1475,12 +1482,17 @@ function closeWorkflowsPanel(restoreFocus = false) {
 
 function submit(value) {
   if (!value.trim()) return
+  if (cfg.mode === 'qwen-live' && !liveState.ready) {
+    $('panelLive').click()
+    return
+  }
   retryHint = ''
   field.value = ''
   closeSettings()
   if (workflowsOpen) closeWorkflowsPanel()
   refresh()
-  call('submit', value).catch(report)
+  const toLive = liveState.ready && liveState.provider === 'qwen' && liveState.inputMode !== 'microphone'
+  call(toLive ? 'liveSubmit' : 'submit', value).catch(report)
 }
 
 function clearVoiceHints() {
@@ -1901,7 +1913,7 @@ function event(op, data) {
       break
     case 'liveTranscript':
       if (liveState.ready && data?.text && phase !== 'review') {
-        const engineName = (data.provider || liveState.provider) === 'openai' ? 'OpenAI Realtime' : 'Gemini Live'
+        const engineName = liveName(data.provider || liveState.provider)
         const prefix = data.role === 'user' ? pick('Live you · ', '实时语音 · ', 'Live tú · ') : `${engineName} · `
         $('feedback').hidden = false
         $('feedback').dataset.phase = phase === 'idle' ? 'done' : phase
@@ -2213,6 +2225,8 @@ function refreshModels() {
   $('mode').querySelector('[value=alternate]')?.remove()
   primary.disabled = !caps.vision
   if (!native) return
+  const qwenOption = $('mode').querySelector('[value="qwen-live"]')
+  qwenOption.disabled = qwenOption.hidden = !caps.qwenLive
   const label = (profile) => (profile.textOnly ? 'OCR · ' : pick('Vision · ', '视觉 · ', 'Visión · ')) + profile.model
   primary.textContent = caps.vision ? label(caps) : t('视觉模型')
   if (caps.vision && caps.alternate) primary.after(new Option(label(caps.alternate), 'alternate'))
@@ -2320,14 +2334,20 @@ function refreshMcpBridge(next = mcpBridgeState, errorMessage = '') {
   }
 }
 
+function liveName(provider) {
+  return provider === 'openai' ? 'OpenAI Realtime' : provider === 'qwen' ? 'Qwen Live' : 'Gemini Live'
+}
+
 function selectedLiveProvider() {
+  if (cfg.mode === 'qwen-live') return 'qwen'
   if (
     (liveState.ready || liveState.state === 'connecting') &&
-    (liveState.provider === 'openai' || liveState.provider === 'gemini')
+    ['openai', 'gemini', 'qwen'].includes(liveState.provider)
   ) {
     return liveState.provider
   }
   if (liveProviderChoice === 'openai' || liveProviderChoice === 'gemini') return liveProviderChoice
+  if (caps.qwenLive && (liveProviderChoice === 'qwen' || caps.qwenLive.preferred || !caps.geminiLive && !caps.openaiRealtime)) return 'qwen'
   if (caps.geminiLive?.configured) return 'gemini'
   if (caps.openaiRealtime?.configured) return 'openai'
   return 'gemini'
@@ -2348,7 +2368,7 @@ function refreshLive() {
     providerSelect.value = provider
     providerSelect.disabled = liveBusy
   }
-  const info = isOpenAi
+  const voiceInfo = isOpenAi
     ? caps.openaiRealtime || {
         configured: false,
         model: 'gpt-realtime',
@@ -2362,6 +2382,26 @@ function refreshLive() {
       }
   const connected = liveState.ready === true
   const connecting = liveState.state === 'connecting'
+  const input = $('liveInput')
+  const qwenOnly = cfg.mode === 'qwen-live'
+  const qwenOption = providerSelect.querySelector('[value="qwen"]')
+  qwenOption.hidden = qwenOption.disabled = !caps.qwenLive
+  providerSelect.disabled = liveBusy || qwenOnly
+  input.disabled = liveBusy || connected || connecting
+  const qwen = provider === 'qwen'
+  const info = qwen ? caps.qwenLive : voiceInfo
+  $('liveInputLabel').textContent = en ? 'Input' : '指令来源'
+  $('liveInputRow').hidden = !qwen
+  if (qwen && !input.options.length) {
+    const labels = en ? { text: 'Text', synthetic: 'Simulated voice', microphone: 'Microphone' }
+      : { text: '文字', synthetic: '模拟语音', microphone: '麦克风' }
+    for (const mode of info.modes || []) input.add(new Option(labels[mode], mode))
+    input.value = info.inputMode
+  }
+  const typed = qwen && input.value !== 'microphone'
+  pill.title = en ? 'Live session' : '实时会话'
+  const source = qwen ? input.selectedOptions[0]?.textContent : en ? 'microphone' : '麦克风'
+  const name = liveName(provider)
   const sharing = connected && liveState.screenSharing === true
   const speaking = connected && liveState.speaking === true
   const voiceRow = $('liveVoiceRow')
@@ -2382,7 +2422,7 @@ function refreshLive() {
   const keyStatus = $('liveKeyStatus')
   if (keyStatus) {
     keyStatus.dataset.ready = info.configured ? 'yes' : 'no'
-    keyStatus.textContent = isOpenAi
+    keyStatus.textContent = qwen ? (en ? 'Qwen key ready' : '千问密钥已就绪') : isOpenAi
       ? t(info.configured ? '官方 OpenAI 密钥已就绪' : '缺少官方 OpenAI 密钥')
       : t(info.configured ? 'Gemini 密钥已就绪' : '缺少 Gemini 密钥')
   }
@@ -2392,35 +2432,51 @@ function refreshLive() {
   const area = !cfg.desktop ? t('桌面选区') : cfg.region
     ? screen + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height
     : screen
-  $('liveDisclosure').textContent = isOpenAi
-    ? pick(
-        `Off by default. Starting OpenAI Realtime streams continuous 24 kHz microphone audio to OpenAI (${info.endpoint}, ${info.model}); real-time API charges may apply. Only an explicit official OpenAI API key is accepted (proxies, custom endpoints, ChatGPT sign-in, and third-party keys are excluded). Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Realtime is voice-only and never executes desktop input. Local mode never falls back to cloud Realtime.`,
-        `默认关闭。开启 OpenAI Realtime 后会向 OpenAI（${info.endpoint}，${info.model}）持续传输 24kHz 麦克风音频，可能产生实时 API 费用。仅使用明确配置的官方 OpenAI API 密钥（不包含代理、自定义端点、ChatGPT 登录或第三方密钥）。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。纯本地模式下绝不隐式外发画面或回退到云端实时语音。`,
-        `Desactivado de forma predeterminada. OpenAI Realtime transmite audio continuo del micrófono a 24 kHz a OpenAI (${info.endpoint}, ${info.model}). Pueden aplicarse cargos de API. Se requiere una clave de API oficial de OpenAI. No se admiten proxies, servidores personalizados, cuentas de ChatGPT ni claves de terceros. La pantalla de ${area} solo se comparte si lo activas por separado y el panel del asistente se oculta. Sin pantalla compartida solo se permite conversar por voz. El modo local nunca cambia automáticamente a la nube.`,
-      )
-    : en
-      ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
-      : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
-  $('liveBadge').textContent = sharing
-    ? t('已连接 · 画面共享')
-    : connected
-      ? t('已连接 · 仅语音')
-      : connecting
-        ? t('连接中…')
-        : t('未开启')
-  $('liveStatus').textContent = sharing
-    ? t('实时语音 + 画面共享已开启')
-    : connected
-      ? t('实时语音已连接（仅语音）')
-      : connecting
-        ? t(isOpenAi ? '正在连接 OpenAI Realtime…' : '正在连接 Gemini Live…')
-        : t('未连接')
+  if (qwen) {
+    const recipient = en ? 'Alibaba Cloud' : '阿里云百炼'
+    const inputData = !typed
+      ? (en ? '16 kHz microphone audio' : '16 kHz 麦克风音频')
+      : input.value === 'synthetic'
+        ? (en ? '16 kHz speech synthesized on this device' : '本机合成的 16 kHz 语音')
+        : (en ? 'typed instructions' : '文字指令')
+    $('liveDisclosure').textContent = !info.configured ? '' : en
+      ? `Live is off by default. When connected, Live sends ${inputData} and tool results to ${recipient} (${info.model}, ${info.endpoint}). API charges may apply. Screen sharing requires separate consent. Only then can Live see ${area} with the assistant panel masked and request desktop actions.`
+      : `Live 默认关闭。连接后会将${inputData}和操作结果发送到${recipient}（${info.model}，${info.endpoint}），可能产生费用。单独开启画面共享后，Live 才能查看${area}的画面（已遮罩助手面板）并请求桌面操作。`
+    const status = sharing ? t('已连接 · 画面共享') : connected ? (en ? 'Connected' : '已连接') : connecting ? t('连接中…') : t('未开启')
+    $('liveBadge').textContent = status
+    $('liveStatus').textContent = name + ' · ' + status
+  } else {
+    $('liveDisclosure').textContent = isOpenAi
+      ? pick(
+          `Off by default. Starting OpenAI Realtime streams continuous 24 kHz microphone audio to OpenAI (${info.endpoint}, ${info.model}); real-time API charges may apply. Only an explicit official OpenAI API key is accepted (proxies, custom endpoints, ChatGPT sign-in, and third-party keys are excluded). Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Realtime is voice-only and never executes desktop input. Local mode never falls back to cloud Realtime.`,
+          `默认关闭。开启 OpenAI Realtime 后会向 OpenAI（${info.endpoint}，${info.model}）持续传输 24kHz 麦克风音频，可能产生实时 API 费用。仅使用明确配置的官方 OpenAI API 密钥（不包含代理、自定义端点、ChatGPT 登录或第三方密钥）。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。纯本地模式下绝不隐式外发画面或回退到云端实时语音。`,
+          `Desactivado de forma predeterminada. OpenAI Realtime transmite audio continuo del micrófono a 24 kHz a OpenAI (${info.endpoint}, ${info.model}). Pueden aplicarse cargos de API. Se requiere una clave de API oficial de OpenAI. No se admiten proxies, servidores personalizados, cuentas de ChatGPT ni claves de terceros. La pantalla de ${area} solo se comparte si lo activas por separado y el panel del asistente se oculta. Sin pantalla compartida solo se permite conversar por voz. El modo local nunca cambia automáticamente a la nube.`,
+        )
+      : en
+        ? `Off by default. Starting Live Voice streams continuous 16 kHz microphone audio to Google Gemini (${info.endpoint}, ${info.model}); API charges may apply. Screen sharing of ${area} (with the assistant panel masked) stays off unless you enable it separately. Without screen sharing, Live is voice-only and never executes desktop input. Local mode never falls back to cloud Live.`
+        : `默认关闭。开启实时语音后会向 Google Gemini（${info.endpoint}，${info.model}）持续传输 16kHz 麦克风音频，可能产生 API 费用。${area}画面（已遮罩助手面板）需另行开启后才会发送；未开启画面共享时仅语音对话，禁止执行桌面输入。本地模式失败时不会自动切换到云端 Live。`
+    $('liveBadge').textContent = sharing
+      ? t('已连接 · 画面共享')
+      : connected
+        ? t('已连接 · 仅语音')
+        : connecting
+          ? t('连接中…')
+          : t('未开启')
+    $('liveStatus').textContent = sharing
+      ? t('实时语音 + 画面共享已开启')
+      : connected
+        ? t('实时语音已连接（仅语音）')
+        : connecting
+          ? t(isOpenAi ? '正在连接 OpenAI Realtime…' : '正在连接 Gemini Live…')
+          : t('未连接')
+  }
   const toggle = $('liveVoiceToggle')
-  toggle.textContent = t(connected || connecting ? '关闭实时语音' : '开启实时语音')
+  toggle.textContent = connected || connecting ? (en ? 'Disconnect' : '断开连接') : (en ? 'Connect' : '连接')
   toggle.disabled = liveBusy || (!connected && !connecting && !info.configured)
-  $('liveInterrupt').hidden = !speaking
+  $('liveInterrupt').hidden = !speaking && !(connected && qwen)
+  $('liveInterrupt').textContent = en ? 'Interrupt' : '中断'
   const screenToggle = $('liveScreenToggle')
-  const canShareScreen = !missing && cfg.desktop && (cfg.mode === 'vision' || cfg.guide)
+  const canShareScreen = !missing && cfg.desktop && (cfg.mode === 'vision' || qwenOnly || cfg.guide)
   screenToggle.checked = sharing
   screenToggle.disabled = liveBusy || !connected || (!sharing && !canShareScreen)
   const note = $('liveNote')
@@ -2428,6 +2484,8 @@ function refreshLive() {
     note.textContent = isOpenAi
       ? t('请先在模型设置中配置官方 OpenAI API 密钥（不支持代理网关或 ChatGPT 订阅登录），再开启 OpenAI Realtime。')
       : t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
+  } else if (qwen && (!connected || !cfg.desktop)) {
+    note.textContent = en ? 'Apply the desktop settings first, then connect and enable screen sharing.' : '如需操作电脑，先应用桌面设置，再连接并开启画面共享。'
   } else if (!connected) {
     note.textContent = t('开启实时语音后可语音对话；如需查看画面并执行受控桌面动作，请另行勾选画面共享。')
   } else if (!cfg.desktop) {
@@ -2436,17 +2494,17 @@ function refreshLive() {
     note.textContent = pick('Select the display again before sharing.', '请重新选择屏幕后再共享。', 'Vuelve a elegir la pantalla antes de compartir.')
   } else if (!canShareScreen) {
     note.textContent = t('纯本地模式下禁止开启云端画面共享，请切换到视觉模式或开启仅标注模式。')
-  } else if (!sharing) {
-    note.textContent = t('当前为纯语音对话模式，缺少画面观察证据时禁止执行桌面动作。')
   } else {
-    note.textContent = t('正在共享所选画面（已遮罩助手面板），动作仍走会话核验与审批。插话或按 Esc 立即停止播报并作废待执行动作。')
+    note.textContent = sharing
+      ? (en ? 'Sharing the selected area. Esc interrupts actions.' : '正在共享选区，动作需核验。按 Esc 可中断。')
+      : (en ? 'No screen sharing. Desktop input is disabled.' : '未共享画面，不能操作桌面。')
   }
-  pill.hidden = !connected
-  pill.textContent = speaking
-    ? t('Live · 播报中')
-    : sharing
-      ? t('Live · 画面')
-      : t('Live · 语音')
+  if (connected && typed) note.textContent += en ? ' Close settings without applying again, then use the command box.' : ' 直接关闭设置后在主输入框下达指令，重新应用设置会断开连接。'
+  pill.hidden = !connected && !qwenOnly
+  if (!connected) pill.textContent = en ? 'Connect Live' : '连接 Live'
+  else if (speaking) pill.textContent = t('Live · 播报中')
+  else if (sharing) pill.textContent = t('Live · 画面')
+  else pill.textContent = 'Live · ' + source
   pill.dataset.speaking = String(speaking)
 }
 
@@ -3452,8 +3510,9 @@ if (native) {
     $('updateBox').scrollIntoView({ block: 'center' })
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
+  $('liveInput').onchange = refreshLive
   $('liveProvider').onchange = async () => {
-    const nextProvider = $('liveProvider').value === 'openai' ? 'openai' : 'gemini'
+    const nextProvider = $('liveProvider').value
     liveProviderChoice = nextProvider
     if (liveState.ready || liveState.state === 'connecting') {
       liveBusy = true
@@ -3487,6 +3546,7 @@ if (native) {
         const res = await call('liveStart', {
           provider,
           consent: true,
+          ...(provider === 'qwen' ? { inputMode: $('liveInput').value } : {}),
           ...(provider === 'openai' ? { voice: $('liveVoice').value || 'alloy' } : {}),
         })
         if (res?.sampleRate) {
