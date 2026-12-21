@@ -731,7 +731,7 @@ function replacePlaceholdersOnce(template, values) {
   if (typeof template !== 'string' || !template.includes('{{')) return template
   return template.replace(PLACEHOLDER_RE, (_, rawKey) => {
     const key = rawKey.trim()
-    if (!Object.hasOwn(values, key) || values[key] === '') {
+    if (!Object.hasOwn(values, key)) {
       throw Error(`缺少工作流参数：${key}`)
     }
     return values[key]

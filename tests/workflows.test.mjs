@@ -143,6 +143,88 @@ test('extractWorkflowDraft parameterizes typed text by default, preserves semant
   assert.equal(rendered[1].text, '周一例会 {{不会二次展开}}')
 })
 
+test('optional workflow parameters render empty values and preserve defaults and single-pass substitution', () => {
+  const workflow = {
+    name: 'Report',
+    params: [{ name: 'note', required: false }],
+    steps: [{ name: 'type', text: 'Report{{note}}' }],
+  }
+  for (const values of [{}, { note: '' }]) {
+    assert.deepEqual(resolveWorkflowParams(workflow, values).missing, [])
+    assert.equal(renderWorkflowSteps(workflow, values)[0].text, 'Report')
+  }
+  assert.equal(renderWorkflowSteps(workflow, { note: ' detail' })[0].text, 'Report detail')
+  assert.equal(renderWorkflowSteps(workflow, { note: ' {{literal}}' })[0].text, 'Report {{literal}}')
+
+  const withDefault = {
+    ...workflow,
+    params: [{ name: 'note', required: false, defaultValue: ' default' }],
+  }
+  for (const values of [{}, { note: '' }]) {
+    assert.equal(renderWorkflowSteps(withDefault, values)[0].text, 'Report default')
+  }
+  assert.equal(renderWorkflowSteps(withDefault, { note: ' override' })[0].text, 'Report override')
+})
+
+test('required workflow parameters still reject missing and empty values', () => {
+  for (const params of [undefined, [{ name: 'note' }], [{ name: 'note', required: true }]]) {
+    const workflow = { name: 'Report', steps: [{ name: 'type', text: 'Report{{note}}' }], params }
+    for (const values of [{}, { note: '' }]) {
+      assert.throws(() => renderWorkflowSteps(workflow, values), /缺少必填参数：note/)
+    }
+  }
+})
+
+test('empty optional parameters retain final-field validation and sensitive target checks', () => {
+  for (const [step, values, error] of [
+    [{ name: 'type', text: '{{note}}' }, {}, /替换后的输入文本长度/],
+    [{ name: 'click', target: '{{note}}' }, {}, /替换后的目标控件为空/],
+    [{ name: 'click', target: 'Save', expectedEffect: '{{note}}' }, {}, /替换后的预期效果为空/],
+    [{ name: 'mark', label: '{{note}}', relativePos: { x: 100, y: 100 } }, {}, /替换后的标注文字为空/],
+    [{ name: 'click', target: 'Send', messageReview: { recipient: '{{note}}', text: 'Report' } }, {}, /替换后的收件人为空/],
+    [{ name: 'click', target: 'Send', messageReview: { recipient: 'Alex', text: '{{note}}' } }, {}, /替换后的消息内容无效/],
+    [{ name: 'type', text: 'Report{{note}}' }, { note: '\nInjected' }, /非法控制字符|换行/],
+    [{ name: 'click', target: 'Save{{note}}' }, { note: '\x00' }, /非法控制字符|换行/],
+    [{ name: 'click', target: 'Save {{note}}' }, { note: 'Bearer test_only_placeholder_token' }, /敏感信息/],
+  ]) {
+    const workflow = { name: 'Report', params: [{ name: 'note', required: false }], steps: [step] }
+    assert.throws(() => renderWorkflowSteps(workflow, values), error)
+  }
+})
+
+test('imported optional workflow parameters start replay without a missing-parameter prompt', async () => {
+  const [workflow] = importWorkflowJson(exportWorkflowJson({
+    name: 'Report',
+    scope: 'canvas',
+    params: [{ name: 'note', required: false }],
+    steps: [{ name: 'type', text: 'Report{{note}}' }],
+  }))
+  assert.equal(workflow.params[0].required, false)
+  const submitted = []
+  const session = {
+    config: { desktop: false },
+    submitWorkflow(task, options) {
+      submitted.push({ steps: task.steps, voice: options.voice })
+      return Promise.resolve()
+    },
+  }
+  const runner = createWorkflowRunner({
+    session,
+    store: { get: () => workflow },
+    onEvent: () => assert.fail('Optional parameters must not prompt for a value'),
+  })
+  for (const voice of [false, true]) {
+    const result = runner.trigger(workflow.id, { voice })
+    assert.equal(result.status, 'started')
+    assert.equal(result.flow, true)
+    await result.promise
+  }
+  assert.deepEqual(submitted, [
+    { steps: [{ name: 'type', text: 'Report' }], voice: false },
+    { steps: [{ name: 'type', text: 'Report' }], voice: true },
+  ])
+})
+
 test('import/export enforces strict schema, rejects prototype pollution, oversized inputs, secrets, screenshots and tokens', () => {
   const valid = validateWorkflow({
     name: '导出周报',
