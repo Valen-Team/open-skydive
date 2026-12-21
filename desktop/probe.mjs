@@ -291,6 +291,7 @@ export async function probeConnection(input, { send = fetch, timeout, codex } = 
   if (input.provider === 'codex') {
     return await probeCodex({
       model: config.codexModel,
+      effort: config.codexEffort,
       image: testImage,
       timeout: timeout ?? 30000,
       ...codex,

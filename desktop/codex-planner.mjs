@@ -1213,7 +1213,7 @@ export async function readCodexStatus(options = {}) {
 }
 
 // End-to-end probe for setup/probe.mjs: verifies CLI, isolation, login, image modality, and built-in image test.
-export async function probeCodex({ model = '', image, timeout = 30000, signal, ...options } = {}) {
+export async function probeCodex({ model = '', effort = 'low', image, timeout = 30000, signal, ...options } = {}) {
   const controller = new AbortController()
   const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
   const timer = setTimeout(() => controller.abort(codedError('timeout')), timeout)
@@ -1226,7 +1226,7 @@ export async function probeCodex({ model = '', image, timeout = 30000, signal, .
 
     const reply = await runIsolatedTurn(session.server, {
       model: selected.model || undefined,
-      effort: 'low',
+      effort,
       baseInstructions: 'Inspect the attached image and answer strictly in JSON.',
       promptText: PROBE_PROMPT,
       image,
