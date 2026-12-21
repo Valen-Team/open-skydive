@@ -778,7 +778,7 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
       if (!foreground()) throw Error('无法确认目标窗口，已取消输入')
       sendKey(name)
     },
-    async type(text, signal, assertFocus) {
+    async type(text, signal, assertFocus, reportInputProgress) {
       available()
       const target = foreground()
       if (!target) throw Error('无法确认目标窗口，已取消输入')
@@ -795,7 +795,13 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
         if (foreground() !== target) throw Error('无法确认目标窗口，已取消输入')
         // A new utterance can revoke approval even when the window hasn't changed.
         assertFocus?.()
-        sendKey('primary+v')
+        try {
+          sendKey('primary+v')
+        } catch (error) {
+          reportInputProgress?.({ dispatched: 0, uncertain: true })
+          throw error
+        }
+        reportInputProgress?.({ dispatched: 0, uncertain: true })
         await delay(170, signal)
       } finally {
         if ((await clipboard.readText()) === text) {

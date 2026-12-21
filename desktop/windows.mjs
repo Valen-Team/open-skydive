@@ -293,7 +293,7 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       throw Error('无法确认目标窗口，已取消输入')
   }
 
-  function send(packets, kind, heldAfter = held) {
+  function send(packets, kind, heldAfter = held, onSent) {
     const before = api.lastInput()
     const unobserved = before !== last && !consumeSynthetic(before)
     if (unobserved && (kind === 'text' || kind === 'shortcut')) throw Error('检测到手动按键，已取消输入')
@@ -311,6 +311,7 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       throw Error(inputError)
     }
     held = heldAfter
+    onSent?.()
     if (!unobserved) syncAfterSend(before)
   }
 
@@ -437,10 +438,11 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       guardFocus(foreground(), api.focus())
       send([...press, ...release], 'shortcut')
     },
-    async type(text, signal, assertFocus) {
+    async type(text, signal, assertFocus, reportInputProgress) {
       const target = foreground()
       const child = api.focus()
       const chars = Array.from(text)
+      let dispatched = 0
       for (let i = 0; i < chars.length; i += 12) {
         signal.throwIfAborted()
         guardFocus(target, child)
@@ -452,7 +454,15 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
           const unit = chunk.charCodeAt(j)
           packets.push(keyboard(0, UNICODE, unit), keyboard(0, UNICODE | KEY_UP, unit))
         }
-        send(packets, 'text')
+        try {
+          send(packets, 'text', held, () => {
+            dispatched += Math.min(12, chars.length - i)
+            reportInputProgress?.({ dispatched, complete: dispatched === chars.length })
+          })
+        } catch (error) {
+          reportInputProgress?.({ dispatched, uncertain: true })
+          throw error
+        }
         if (i + 12 < chars.length) await delay(18, signal)
       }
     },

@@ -2200,6 +2200,24 @@ export class Session {
       }
       // Dequeue before dispatch so a partially delivered key or drag isn't replayed.
       task.inputInFlight = !cfg.dryRun && isInput(a) ? a.name : null
+      const inputProgress = task.inputInFlight === 'type'
+        ? { dispatched: 0, total: Array.from(a.text).length, uncertain: false, complete: false }
+        : null
+      task.inputProgress = inputProgress
+      let progressOpen = true
+      const reportInputProgress = inputProgress
+        ? (update) => {
+            if (!progressOpen || this.task !== task || task.inputProgress !== inputProgress) return
+            if (Number.isInteger(update.dispatched) &&
+                update.dispatched >= inputProgress.dispatched &&
+                update.dispatched <= inputProgress.total) {
+              inputProgress.dispatched = update.dispatched
+            }
+            if (update.uncertain) inputProgress.uncertain = true
+            if (update.complete && inputProgress.dispatched === inputProgress.total)
+              inputProgress.complete = true
+          }
+        : undefined
       if (task.live && task.inputInFlight) task.live.inputStarted = true
       task.pending.shift()
       let dispatchEpoch = task.voiceEpoch
@@ -2298,8 +2316,10 @@ export class Session {
             },
             beforePress,
             verifyAx,
+            reportInputProgress,
           )
         } finally {
+          progressOpen = false
           if (axClick) {
             task.axContext?.consume(a[axTarget].id)
             task.axContext = null
@@ -2376,6 +2396,7 @@ export class Session {
       }
       // An interrupted verification must never make Resume repeat a dispatched input.
       task.inputInFlight = null
+      task.inputProgress = null
       // Keep only risk flags across clicks, scrolling and cursor movement. A failed
       // or rejected action must never clear the pending draft or count as a send.
       if (explicitPolicy === 'turbo') {

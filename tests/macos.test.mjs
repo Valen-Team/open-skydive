@@ -5,6 +5,34 @@ import assert from 'node:assert/strict'
 import { openMac } from '../desktop/macos.mjs'
 import { keys } from '../src/actions.mjs'
 
+test('macOS reports complete Unicode code-point batches and uncertain release', async () => {
+  const { driver, api } = fixture()
+  const progress = []
+  const value = '中😀' + 'x'.repeat(23)
+  await driver.type(value, new AbortController().signal, undefined, (report) => progress.push(report))
+  assert.deepEqual(progress, [
+    { dispatched: 10, complete: false },
+    { dispatched: 20, complete: false },
+    { dispatched: 25, complete: true },
+  ])
+  const interruption = new AbortController()
+  progress.length = 0
+  await assert.rejects(driver.type(value, interruption.signal, undefined, (report) => {
+    progress.push(report)
+    interruption.abort()
+  }))
+  assert.deepEqual(progress, [{ dispatched: 10, complete: false }])
+  progress.length = 0
+  const unicode = api.unicode
+  api.unicode = (bytes, length, down) => {
+    if (!down) throw Error('release failed')
+    unicode(bytes, length, down)
+  }
+  await assert.rejects(driver.type(value, new AbortController().signal, undefined, (report) => progress.push(report)), /release failed/)
+  assert.deepEqual(progress, [{ dispatched: 0, uncertain: true }])
+  driver.close()
+})
+
 function fixture() {
   const monitor = {
     point: { x: 20, y: 42 },

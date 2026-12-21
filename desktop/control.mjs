@@ -642,7 +642,7 @@ export class Control {
     await delay(70, signal)
   }
 
-  async perform(a, cfg, parentSignal, assertFocus, beforePress, verifyAx) {
+  async perform(a, cfg, parentSignal, assertFocus, beforePress, verifyAx, reportInputProgress) {
     const signal = parentSignal ? AbortSignal.any([parentSignal, this.abortController.signal]) : this.abortController.signal
     signal.throwIfAborted()
     const isDryRun = Boolean(this.dryRun || cfg?.dryRun)
@@ -676,7 +676,7 @@ export class Control {
       if (a.name === 'key') {
         const res = this.driver.key(a.key)
         if (res && typeof res.then === 'function') await res
-      } else await this.driver.type(a.text, signal, checkInput)
+      } else await this.driver.type(a.text, signal, checkInput, reportInputProgress)
       return
     }
     if (!this.capabilities.pointerInject) {

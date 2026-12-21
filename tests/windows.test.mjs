@@ -16,6 +16,50 @@ import { keys } from '../src/actions.mjs'
 
 const MOVE_VIRTUAL = 0x0001 | 0x4000 | 0x8000
 
+test('Windows reports whole Unicode code-point batches and an uncertain short write', async () => {
+  const { driver, env } = fixture()
+  const reports = []
+  const value = '中😀' + 'x'.repeat(23)
+  await driver.type(value, new AbortController().signal, undefined, (progress) => reports.push(progress))
+  assert.deepEqual(reports, [
+    { dispatched: 12, complete: false },
+    { dispatched: 24, complete: false },
+    { dispatched: 25, complete: true },
+  ])
+  const interruption = new AbortController()
+  reports.length = 0
+  await assert.rejects(driver.type(value, interruption.signal, undefined, (progress) => {
+    reports.push(progress)
+    interruption.abort()
+  }))
+  assert.deepEqual(reports, [{ dispatched: 12, complete: false }])
+  env.accepts.push(1)
+  reports.length = 0
+  await assert.rejects(driver.type(value, new AbortController().signal, undefined, (progress) => reports.push(progress)))
+  assert.deepEqual(reports, [{ dispatched: 0, uncertain: true }])
+  driver.close()
+})
+
+test('Windows keeps a completed batch when input-state synchronization fails afterward', async () => {
+  const { driver, api } = fixture()
+  const reports = []
+  const lastInput = api.lastInput
+  let reads = 0
+  api.lastInput = () => {
+    if (++reads === 2) throw Error('input-state failure')
+    return lastInput()
+  }
+  await assert.rejects(
+    driver.type('hello', new AbortController().signal, undefined, (progress) => reports.push(progress)),
+    /input-state failure/,
+  )
+  assert.deepEqual(reports, [
+    { dispatched: 5, complete: true },
+    { dispatched: 5, uncertain: true },
+  ])
+  driver.close()
+})
+
 function fixture({
   asyncTick = false,
   virtualScreen = { left: 0, top: 0, width: 1920, height: 1080 },

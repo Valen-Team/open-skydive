@@ -16,6 +16,41 @@ function harness(extra = {}, config = {}) {
   return { session, actions, states }
 }
 
+test('interrupted typing retains dispatched counts and rejects callbacks from an older task', async () => {
+  let report
+  const { session } = harness({
+    perform: async (_action, _config, _signal, _focus, _press, _ax, progress) => {
+      report = progress
+      progress({ dispatched: 12 })
+      session.takeOver()
+      progress({ dispatched: 25, complete: true })
+    },
+  })
+  const work = session.submitActions([{ name: 'type', text: '中😀' + 'x'.repeat(23) }])
+  if (session.state.phase === 'review') session.review(session.state.id, true)
+  await work
+  assert.equal(session.state.phase, 'paused')
+  assert.deepEqual(session.task.inputProgress, { dispatched: 25, total: 25, uncertain: false, complete: true })
+  report({ dispatched: 0, uncertain: true })
+  assert.equal(session.task.inputProgress.uncertain, false)
+  session.stop()
+  assert.equal(session.task, null)
+  const oldReport = report
+  let nextReport
+  let nextUncertain
+  session.host.perform = async (_action, _config, _signal, _focus, _press, _ax, progress) => {
+    nextReport = progress
+    progress({ dispatched: 3, complete: true })
+    oldReport({ dispatched: 25, uncertain: true })
+    nextUncertain = session.task.inputProgress.uncertain
+  }
+  const next = session.submitActions([{ name: 'type', text: 'abc' }])
+  if (session.state.phase === 'review') session.review(session.state.id, true)
+  await next
+  assert.notEqual(report, nextReport)
+  assert.equal(nextUncertain, false)
+})
+
 test('an explicit Edge URL replaces the old approval and opens once without a model or pointer input', async () => {
   const opened = []
   const { session, actions, states } = harness(
