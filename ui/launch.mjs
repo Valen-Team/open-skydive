@@ -3,8 +3,8 @@ import { createDesktopTrial } from './desktop-trial.mjs'
 import { createMacStart } from './mac-start.mjs'
 import { defaults } from '../src/session.mjs'
 import { phraseMatch, testPhraseFor } from '../src/voice-test.mjs'
-import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
-import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
+import { codexEffortFor, DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
+import { inspectApiKey, isLoopbackUrl, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { migrateAskPolicy } from '../src/safety-floor.mjs'
 import { paint } from './art.mjs'
 import { openMic, endMic } from './media.mjs'
@@ -49,10 +49,6 @@ const PROVIDER_LABELS = {
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
   nvidia: 'NVIDIA NIM',
-}
-
-function isLoopbackOrigin(url) {
-  return /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url || ''))
 }
 
 export function hasValidCustomBaseUrl(rawValue) {
@@ -208,7 +204,7 @@ export function dualDisclosure(fast, localPlanner = false) {
       : t('同一模型独立核对点击位置，共用密钥，可能额外计费。')
   }
   const name = [fast.name, fast.model].filter(Boolean).join(' · ')
-  const remoteFast = !isLoopbackOrigin(fast.endpoint)
+  const remoteFast = !isLoopbackUrl(fast.endpoint)
   const notice =
     localPlanner && remoteFast
       ? pick(
@@ -1137,6 +1133,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     }
   }
 
+  function codexDraft() {
+    const model = caps.connection.codexModel || ''
+    const entry = codexInfo.models?.find((m) => model ? m.id === model : m.isDefault)
+    return { provider: 'codex', model, effort: codexEffortFor(entry, caps.connection.codexEffort) }
+  }
+
   async function runCodexTest() {
     if (busy || !codexLoginConfirmed) return
     busy = true
@@ -1147,7 +1149,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     result.hidden = false
     update()
     try {
-      const code = await call('testConnection', { provider: 'codex', model: '' })
+      const code = await call('testConnection', codexDraft())
       const ok = code === 'vision'
       result.dataset.error = ok ? 'no' : 'yes'
       result.textContent = ok
@@ -1169,8 +1171,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     update()
     try {
       const next = await call('saveConnection', {
-        provider: 'codex',
-        model: '',
+        ...codexDraft(),
         persist: !$('launchCodexRememberRow').hidden && $('launchCodexPersist').checked,
       })
       switching = false
@@ -1585,10 +1586,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     if ($('launchPrelocateRow').hidden) $('launchPrelocate').checked = false
 
     const hasKey = !!$('launchKey').value.trim()
+    const localChat = $('launchCustomProtocol').value === 'chat' && isLoopbackUrl($('launchCustomBaseUrl').value)
+    $('launchCustomKey').placeholder = localChat ? pick('Optional', '可选', 'Opcional') : t('粘贴 API 密钥')
     const customReadyToSend =
       hasValidCustomBaseUrl($('launchCustomBaseUrl').value) &&
       !!$('launchCustomModel').value.trim() &&
-      !!$('launchCustomKey').value.trim() &&
+      (localChat || !!$('launchCustomKey').value.trim()) &&
       !needsCustomConfirm
     if (missingDisplay) {
       $('launchDisclosure').textContent = en

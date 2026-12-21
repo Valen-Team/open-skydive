@@ -18,6 +18,18 @@ const response = {
 }
 const chat = { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] }
 
+test('a keyless loopback probe sends the built-in image without authorization', async () => {
+  const input = { ...draft, baseUrl: 'http://127.0.0.2:8080/v1', protocol: 'chat', token: '' }
+  const send = async (url, init) => {
+    assert.equal(url.href, input.baseUrl + '/chat/completions')
+    assert.equal(new Headers(init.headers).has('Authorization'), false)
+    assert.equal(init.redirect, 'error')
+    assert.match(JSON.parse(init.body).messages[0].content[1].image_url.url, /^data:image\/png;base64,/)
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"color":"blue"}' } }] })
+  }
+  assert.equal(await probeConnection(input, { send }), 'vision')
+})
+
 test('a custom Chat Completions connection uses a built-in vision probe', async () => {
   const input = { ...draft, protocol: 'chat', model: 'deepseek-v4.1-flash-1017' }
   const send = async (url, init) => {

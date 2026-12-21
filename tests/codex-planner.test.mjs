@@ -857,6 +857,29 @@ test('distinguishes missing CLI, unauthenticated, unavailable account, quota, an
   assert.equal(classifyCodexError({ codexErrorInfo: 'unauthorized' }), 'codexUnauthenticated')
 })
 
+test('Codex status and probes use the reasoning levels advertised by the selected model', async () => {
+  // Selected fields from codex-cli 0.172.0 model/list.
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+  const model = 'gpt-6.2-sol'
+  const mock = createFakeCodexSpawn(defaultRpcHandler({
+    models: [{
+      id: model, model, isDefault: false, inputModalities: ['text', 'image'],
+      defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: levels.map((reasoningEffort) => ({ reasoningEffort })),
+    }],
+  }))
+  const codex = { binary: '/fake/codex', spawn: mock.spawn }
+  const status = await readCodexStatus(codex)
+  assert.equal(status.defaultModel, model)
+  assert.equal(status.models[0].isDefault, true)
+  assert.deepEqual(status.models[0].efforts, levels)
+  assert.equal(status.models[0].defaultEffort, 'low')
+  assert.equal(await probeConnection({ provider: 'codex', model, effort: 'max' }, { codex }), 'vision')
+  assert.equal(await probeConnection({ provider: 'codex', model: '', effort: 'none' }, { codex }), 'codexEffort')
+  const turns = mock.spawns.flatMap((s) => s.received.filter((msg) => msg.method === 'turn/start'))
+  assert.deepEqual(turns.map((msg) => msg.params.effort), ['max'])
+})
+
 test('config, setup, probe, native-route, doctor, and Session approval rules integrate codex cleanly without credentials', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-codex-setup-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -868,7 +891,7 @@ test('config, setup, probe, native-route, doctor, and Session approval rules int
     decryptString: (b) => Buffer.from(b).reverse().toString(),
   }
   const setup = createSetup({ base, safeStorage, directory: dir, platform: 'linux' })
-  setup.save({ provider: 'codex', model: 'gpt-6.3-astra', persist: true })
+  setup.save({ provider: 'codex', model: 'gpt-6.3-astra', effort: 'max', persist: true })
   assert.equal(defaultVisionSlot(setup.config), 'codex')
   assert.equal(selectModel(setup.config, 'codex').model, 'gpt-6.3-astra')
   assert.equal(selectModel(setup.config, 'codex').textOnly, false)
@@ -880,10 +903,15 @@ test('config, setup, probe, native-route, doctor, and Session approval rules int
   const restored = createSetup({ base, safeStorage, directory: dir, platform: 'linux' })
   assert.equal(restored.status().source, 'saved')
   assert.equal(defaultVisionSlot(restored.config), 'codex')
+  assert.equal(restored.status().codexModel, 'gpt-6.3-astra')
+  assert.equal(restored.status().codexEffort, 'max')
+  assert.equal(selectModel(restored.config, 'codex').effort, 'max')
 
   const defCfg = draftConfig({ provider: 'codex', model: '' })
   assert.equal(defaultVisionSlot(defCfg), 'codex')
   assert.equal(selectModel(defCfg, 'codex').model, 'codex')
+  assert.equal(selectModel(defCfg, 'codex').effort, 'low')
+  assert.throws(() => draftConfig({ provider: 'codex', effort: 'bad level' }), /reasoning level/)
   assert.throws(() => draftConfig({ provider: 'codex', model: 'bad model!' }), /valid model ID/)
 
   for (const brain of ['single', 'dual']) {

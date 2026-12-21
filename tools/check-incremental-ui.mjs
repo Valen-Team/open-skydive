@@ -967,8 +967,15 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert(await $('launchTest').isDisabled())
   assert(await $('launchStart').isDisabled())
   await $('launchCustom').click()
-  await $('launchCustomBaseUrl').fill('https://example.invalid/v1')
+  await $('launchCustomBaseUrl').fill('http://127.0.0.2:8080/v1')
   await $('launchCustomModel').fill('example-model')
+  assert(await $('launchCustomApply').isDisabled())
+  await $('launchCustomProtocol').selectOption('chat')
+  assert(await $('launchCustomTest').isEnabled())
+  assert(await $('launchCustomApply').isEnabled())
+  await $('launchCustomBaseUrl').fill('https://example.invalid/v1')
+  assert(await $('launchCustomApply').isDisabled())
+  await $('launchCustomProtocol').selectOption('responses')
   await $('launchCustomKey').fill('dummy-local-fixture')
   assert(await $('launchCustomApply').isEnabled())
   await $('launchReselectIntent').click()
@@ -2198,10 +2205,25 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.match(await $('codexMirrorOption').innerText(), lang === 'en' ? /IP address/ : /IP 地址/)
   await page.evaluate(() => {
     window.mockCodexStatus = window.readyCodexStatus
+    window.mockCodexStatus.models = [
+      { id: 'gpt-6.2-sol', isDefault: true, supportsImage: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low' },
+      { id: 'gpt-5.5', supportsImage: true, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+      { id: 'text-only', supportsImage: false },
+    ]
+    window.mockCodexStatus.defaultModel = 'gpt-6.2-sol'
     delete window.mockCodexPrepareOutcome
   })
   await $('codexMirrorRetry').click()
   await $('codexReuseBox').waitFor()
+  const options = (id) => $(id).evaluate((list) => Array.from(list.options, (o) => o.value))
+  assert.deepEqual(await options('codexModels'), ['gpt-6.2-sol', 'gpt-5.5'])
+  assert.deepEqual(await options('codexEffort'), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+  await $('codexEffort').selectOption('max')
+  await $('modelId').fill('gpt-5.5')
+  assert.equal(await $('codexEffort').inputValue(), 'medium')
+  assert(!(await options('codexEffort')).includes('max'))
+  await $('modelId').fill('')
+  assert.equal(await $('codexEffort').inputValue(), 'max')
   assert.deepEqual(await page.evaluate(() => window.codexSources.slice(-2)), ['direct', 'mirrors'])
   await respondToLogin('codexRelogin', false)
   assert.equal(await loginCount(), 2)
@@ -2209,6 +2231,19 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.match(await $('codexStatusText').innerText(), lang === 'en' ? /cancelled/ : /已取消/)
   assert(await $('codexReuseConfirm').isVisible())
   assert(await $('saveConnection').isDisabled())
+  await $('codexReuseConfirm').click()
+  await $('testConnection').click()
+  await page.waitForFunction(() => window.testedConnections?.at(-1)?.effort === 'max')
+  await $('provider').selectOption('proxy')
+  assert(await $('codexEffort').isHidden())
+  await $('baseUrl').fill('http://127.0.0.2:8080/v1')
+  await $('modelId').fill('example-model')
+  const validForm = () => $('providerForm').evaluate((form) => form.checkValidity())
+  assert(!(await validForm()))
+  await $('apiProtocol').selectOption('chat')
+  assert(await validForm())
+  await $('baseUrl').fill('https://127.0.0.2.example.org/v1')
+  assert(!(await validForm()))
   await $('provider').selectOption('ollama')
   assert(await $('residentBox').isVisible())
   await $('residentBox').locator('summary').click()

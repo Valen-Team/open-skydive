@@ -1,6 +1,6 @@
 import { installStudio } from './studio.mjs'
-import { DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
-import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
+import { codexEffortFor, DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
+import { inspectApiKey, isLoopbackUrl, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { downloadPoster } from './poster-file.mjs'
 import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
 import { visibleOnly } from '../src/actions.mjs'
@@ -2822,6 +2822,8 @@ if (native) {
   let codexPrepareFailed = false
   let settingsCodexReady = false
   let settingsCodexConfirmed = false
+  let settingsCodexModels = []
+  let preferredEffort = 'low'
   const settingsProviderNames = {
     openai: 'OpenAI',
     deepseek: 'DeepSeek',
@@ -3005,9 +3007,11 @@ if (native) {
     const codex = provider === 'codex'
     const custom = provider === 'proxy'
     const customChat = custom && $('apiProtocol').value === 'chat'
-    const host = URL.canParse($('baseUrl').value.trim()) ? new URL($('baseUrl').value.trim()).hostname : ''
-    const keyless = customChat && ['localhost', '127.0.0.1', '[::1]'].includes(host)
-    if (custom) $('apiKey').required = !keyless
+    if (custom) {
+      const keyless = customChat && isLoopbackUrl($('baseUrl').value)
+      $('apiKey').required = !keyless
+      $('apiKey').placeholder = keyless ? pick('Optional', '可选', 'Opcional') : t('输入新密钥')
+    }
     const localChat = localProvider(provider)
     $('secondLabel').hidden =
       $('secondModel').hidden =
@@ -3034,6 +3038,19 @@ if (native) {
     el.textContent = formatCodexProgress(progress)
     el.hidden = !el.textContent
   }
+  function updateCodexEffort() {
+    const id = $('modelId').value.trim()
+    const model = settingsCodexModels.find((m) => id ? m.id === id : m.isDefault)
+    const levels = model?.efforts?.length ? model.efforts : [preferredEffort]
+    const select = $('codexEffort')
+    select.replaceChildren(...levels.map((level) => new Option(level, level)))
+    select.value = codexEffortFor(model, preferredEffort)
+  }
+  $('modelId').oninput = () => {
+    if ($('provider').value === 'codex') updateCodexEffort()
+  }
+  $('codexEffort').onchange = () => { preferredEffort = $('codexEffort').value }
+
   async function refreshCodexStatus({ preserveConfirmed = false } = {}) {
     if ($('provider').value !== 'codex') return
     const version = ++codexStatusVersion
@@ -3075,11 +3092,9 @@ if (native) {
         settingsCodexReady = true
         const plan = info.planType ? ` (${info.planType})` : ''
         const def = info.defaultModel ? pick(`, default: ${info.defaultModel}`, `，默认模型：${info.defaultModel}`, `, modelo predeterminado: ${info.defaultModel}`) : ''
-        $('codexModels').replaceChildren(
-          ...(info.models || []).filter((model) => model.supportsImage).map(
-            (model) => new Option(model.displayName, model.id),
-          ),
-        )
+        settingsCodexModels = info.models.filter((model) => model.supportsImage)
+        $('codexModels').replaceChildren(...settingsCodexModels.map((m) => new Option(m.displayName || m.id, m.id)))
+        updateCodexEffort()
         if (!$('modelId').value && info.defaultModel) $('modelId').placeholder = info.defaultModel
         if (!settingsCodexConfirmed) {
           statusText.dataset.error = 'no'
@@ -3315,8 +3330,10 @@ if (native) {
     else $('modelId').removeAttribute('list')
     $('codexEffortLabel').hidden = $('codexEffort').hidden = $('codexEffort').disabled = !codex
     $('codexEffortLabel').textContent = pick('Codex reasoning', 'Codex 推理强度', 'Razonamiento de Codex')
-    $('codexEffort').value = codex ? caps?.connection?.codexEffort || 'low' : 'low'
+    settingsCodexModels = []
+    preferredEffort = caps.connection.codexEffort || 'low'
     $('modelId').value = codex ? caps?.connection?.codexModel || '' : fixedModel || defaultModels[provider] || ''
+    if (codex) updateCodexEffort()
     $('customModelHint').hidden = !custom
     $('customModelHint').textContent = pick(
       'Use your own vision model: enter your server URL and exact model ID. Local Chat Completions servers can leave the API key blank.',

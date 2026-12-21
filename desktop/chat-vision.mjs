@@ -2,20 +2,13 @@ import { parseResult } from '../src/actions.mjs'
 import { plannerInstructions, requestText, withScreenshotCoordinates } from './vision.mjs'
 import { StreamError, requestPlan } from './action-stream.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
+import { isLoopbackUrl } from '../src/key-detect.mjs'
+
+export { isLoopbackUrl }
 
 export function isDeepSeekVisionModel(model) {
   const name = typeof model === 'string' ? model.trim() : ''
   return Boolean(name) && (isDeepSeekTextModel(name) || /(?:^|\/)deepseek(?:[-_.]|$)/i.test(name))
-}
-
-export function isLoopbackUrl(value) {
-  try {
-    const u = value instanceof URL ? value : new URL(String(value))
-    if (!['http:', 'https:'].includes(u.protocol)) return false
-    return ['localhost', '[::1]'].includes(u.hostname) || /^127(?:\.\d{1,3}){3}$/.test(u.hostname)
-  } catch {
-    return false
-  }
 }
 
 function isPrivateIpv4([a, b, c, d]) {

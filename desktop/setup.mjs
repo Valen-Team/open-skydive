@@ -5,6 +5,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { devNull } from 'node:os'
 import { join } from 'node:path'
 import { providerHost } from '../src/key-detect.mjs'
+import { isCodexEffort } from '../src/openai-models.mjs'
 import { isOllamaCloudModel } from './local-discovery.mjs'
 import { loadConfig } from './config.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
@@ -41,14 +42,12 @@ function connection(input) {
       throw Error('Enter a valid model ID.')
     }
     const effort = input.effort ?? 'low'
-    if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(effort)) {
-      throw Error('Choose a valid Codex reasoning level.')
-    }
+    if (!isCodexEffort(effort)) throw Error('Choose a valid Codex reasoning level.')
     return { provider: 'codex', token: '', model: rawModel, effort, alternate: '', baseUrl: '' }
   }
   const localProvider = provider === 'ollama' || provider === 'lmstudio'
-  const localCustomChat = provider === 'proxy' && input.protocol === 'chat' &&
-    isLoopbackUrl(proxyUrl(input.baseUrl))
+  const baseUrl = provider === 'proxy' ? proxyUrl(input.baseUrl) : ''
+  const localCustomChat = input.protocol === 'chat' && isLoopbackUrl(baseUrl)
   const token = typeof input.token === 'string' ? input.token.trim() : ''
   if (token) {
     if (!/^[\x21-\x7e]{1,4096}$/.test(token)) throw Error('Enter a valid API key.')
@@ -92,7 +91,6 @@ function connection(input) {
   }
   const protocol = provider === 'proxy' ? input.protocol ?? 'responses' : null
   if (provider === 'proxy' && !['responses', 'chat'].includes(protocol)) throw Error('Choose an API protocol.')
-  const baseUrl = provider === 'proxy' ? proxyUrl(input.baseUrl) : ''
   if (protocol === 'chat') return { provider, token, model, protocol, baseUrl }
   const alternate =
     input.alternate == null || (typeof input.alternate === 'string' && !input.alternate.trim())
@@ -164,7 +162,12 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
   // Even probing encryption can display a Keychain password dialog on macOS.
   // Advertise the option first. Check actual availability only on explicit use.
-  const status = () => ({ canPersist: platform === 'darwin' || canPersist(), source, unreadable, ...(config.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }) })
+  const status = () => ({
+    canPersist: platform === 'darwin' || canPersist(),
+    source,
+    unreadable,
+    ...(config.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }),
+  })
 
   function restore(explicit) {
     try {

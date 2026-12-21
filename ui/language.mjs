@@ -944,6 +944,8 @@ const translations = {
   'Codex 账号已达到用量或频率限制，请稍后重试': 'Codex account usage or rate limit reached. Try again later.',
   '所选 Codex 模型不支持图片输入，请更换支持视觉的模型':
     'The selected Codex model does not support image input. Choose a vision-capable model.',
+  '所选 Codex 模型不支持此推理强度，请在设置中重新选择。':
+    'This Codex model does not support that reasoning level. Choose another level in Settings.',
   'Codex CLI 的服务地址或只读隔离校验失败，已阻止连接':
     'Connection blocked because the Codex CLI endpoint or read-only isolation check failed.',
   'Codex 规划会话尝试调用外部工具，已拦截并中止本轮规划':
@@ -1865,6 +1867,7 @@ const spanishTranslations = {
   "This Codex account or plan is unavailable. Check your account status.": "Esta cuenta o plan de Codex no está disponible. Revisa tu cuenta.",
   "Codex account usage or rate limit reached. Try again later.": "Se alcanzó el límite de uso o frecuencia de tu cuenta Codex. Intenta más tarde.",
   "The selected Codex model does not support image input. Choose a vision-capable model.": "El modelo de Codex elegido no admite imágenes. Elige uno con soporte visual.",
+  "This Codex model does not support that reasoning level. Choose another level in Settings.": "Este modelo de Codex no admite ese nivel de razonamiento. Elige otro en Ajustes.",
   "Connection blocked because the Codex CLI endpoint or read-only isolation check failed.": "Conexión bloqueada porque falló la verificación de endpoint o aislamiento de solo lectura de Codex CLI.",
   "Codex planning attempted an unauthorized tool call and was aborted.": "La planificación de Codex intentó una herramienta no autorizada y se abortó.",
   "The selected Codex model is unavailable. Check the model ID.": "El modelo de Codex elegido no está disponible. Revisa el ID.",
@@ -2177,6 +2180,7 @@ const spanishSetupErrors = {
   "Choose a local Ollama model.": "Elige un modelo local de Ollama.",
   "Test this local model with an image before saving.": "Prueba este modelo local con una imagen antes de guardar.",
   "Enter a valid model ID.": "Ingresa un ID de modelo válido.",
+  "Choose a valid Codex reasoning level.": "Elige un nivel de razonamiento válido para Codex.",
   "Use an HTTPS base URL or HTTP with localhost or a private IP address.": "Usa una URL base HTTPS, o HTTP solo con localhost o una IP privada.",
   "Secure storage is unavailable.": "El almacenamiento seguro no está disponible.",
   "Could not update the saved connection.": "No se pudo actualizar la conexión guardada.",
@@ -2189,6 +2193,7 @@ const setupErrors = {
   'Choose a local Ollama model.': '请改选本机运行的 Ollama 模型。',
   'Test this local model with an image before saving.': '保存前请先对该本机模型进行图片测试。',
   'Enter a valid model ID.': '请检查模型名称',
+  'Choose a valid Codex reasoning level.': '请选择有效的 Codex 推理强度。',
   'Use an HTTPS base URL or HTTP with localhost or a private IP address.': '请使用 HTTPS 服务地址。HTTP 仅限本机或内网 IP 地址。',
   'Secure storage is unavailable.': '系统加密存储不可用',
   'Could not update the saved connection.': '无法更新已保存的连接',
@@ -2216,6 +2221,7 @@ const probeMessages = {
   codexAccountUnavailable: '当前 Codex 账号或套餐暂不可用，请核对账号状态或改用其他模型连接。',
   codexQuota: 'Codex 账号已达到当前用量或频率限制，请稍后再试。',
   codexNoVision: '所选 Codex 模型不支持图片输入，请留空使用默认视觉模型或更换支持图片的模型。',
+  codexEffort: '所选 Codex 模型不支持此推理强度，请在设置中重新选择。',
   codexIsolation: '连接已阻止。请检查 Codex CLI 是否使用 OpenAI 官方服务、只读沙箱并已禁用工具和 MCP。',
   codexToolBlocked: '检测到规划会话尝试调用外部工具，已立即拦截。',
 }

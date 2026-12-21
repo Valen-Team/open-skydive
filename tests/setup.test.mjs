@@ -67,6 +67,23 @@ test('a custom Chat Completions connection keeps its vision route after restorin
   assert(!JSON.stringify(modelMenu(restored)).includes(draft.token))
 })
 
+test('only loopback custom Chat Completions can omit the key, including after restore', (t) => {
+  const { start } = fixture(t)
+  const setup = start()
+  const draft = { ...proxy, protocol: 'chat', token: '' }
+  for (const host of ['localhost', '127.0.0.1', '127.0.0.2', '[::1]']) {
+    setup.save({ ...draft, baseUrl: `http://${host}:8080/v1` })
+    const saved = start().config
+    assert.equal(defaultVisionSlot(saved), 'chat')
+    assert.equal(saved.chatKey, '')
+    assert.equal(modelMenu(saved).chat.local, true)
+  }
+  for (const baseUrl of ['https://localhost.example.org', 'https://127.0.0.1.example.org', 'http://192.168.1.2']) {
+    assert.throws(() => setup.save({ ...draft, baseUrl }), /API key/)
+  }
+  assert.throws(() => setup.save({ ...draft, protocol: 'responses', baseUrl: 'http://localhost' }), /API key/)
+})
+
 test('a custom Chat Completions endpoint allows private HTTP without enabling public HTTP', (t) => {
   const setup = fixture(t).start()
   const chat = { ...proxy, protocol: 'chat', persist: false }
