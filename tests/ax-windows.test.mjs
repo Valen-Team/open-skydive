@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { createAxContext, modelAction } from '../src/actions.mjs'
 import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
 import { runAxWorker } from '../desktop/ax-worker.mjs'
+import { createAxCollector } from '../desktop/ax.mjs'
 import {
   WIN_CONTROL_TYPE,
   createWindowsAxReader,
@@ -698,6 +699,35 @@ test('ax-worker selects win32 backend and closes cleanly', async () => {
 
   port.emit('message', { type: 'close' })
   assert.equal(closedBackend, true)
+})
+
+test('Windows snapshots get a longer default budget while hitTest stays bounded', async () => {
+  const sent = []
+  class BudgetWorker extends EventEmitter {
+    postMessage(msg) {
+      if (msg.type === 'close') {
+        setImmediate(() => this.emit('exit', 0))
+        return
+      }
+      sent.push(msg)
+      setImmediate(() => this.emit('message', { id: msg.id, result: { ok: true, stats: { elapsedMs: 1 } } }))
+    }
+    terminate() {
+      this.emit('exit', 0)
+      return Promise.resolve(0)
+    }
+  }
+  const collector = createAxCollector({ platform: 'win32', WorkerType: BudgetWorker })
+  try {
+    await collector.snapshot({ pid: 123 })
+    assert.equal(sent.at(-1).request.budgetMs, 850)
+    await collector.snapshot({ pid: 123 })
+    assert.equal(sent.at(-1).request.budgetMs, 500)
+    await collector.hitTest({ pid: 123 })
+    assert.equal(sent.at(-1).request.budgetMs, 150)
+    await collector.snapshot({ pid: 123, budgetMs: 75 })
+    assert.equal(sent.at(-1).request.budgetMs, 75)
+  } finally { await collector.close() }
 })
 
 test('modelAction and vision prompts withhold uiControls when sensitiveBoundaryUnknown is set', () => {

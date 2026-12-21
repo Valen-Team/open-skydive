@@ -5,6 +5,7 @@ import { compareEvidence } from './capture.mjs'
 import { AX_VISION_SLOTS, SUPPORTED_AX_PLATFORMS, supportsAxTree } from './native-route.mjs'
 
 const DEFAULT_BUDGET_MS = 150
+const WINDOWS_SNAPSHOT_BUDGET_MS = 500
 const COLD_START_GRACE_MS = 350
 const CLOSE_GRACE_MS = 300
 const LOCAL_COMMANDS_FALLBACK = '当前可使用本地命令：滚动、按键、输入文字、等待或标注。'
@@ -746,9 +747,10 @@ export function createAxCollector({
       })
     }
 
+    const defaultForRequest = type === 'snapshot' && platform === 'win32' ? WINDOWS_SNAPSHOT_BUDGET_MS : defaultBudgetMs
     const budgetMs = Math.max(
       15,
-      request.budgetMs != null ? request.budgetMs : defaultBudgetMs + (warmed ? 0 : coldStartGraceMs),
+      request.budgetMs != null ? request.budgetMs : defaultForRequest + (warmed ? 0 : coldStartGraceMs),
     )
     const startedAt = now()
     const sentAt = Date.now()
