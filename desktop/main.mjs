@@ -5,7 +5,7 @@ import { checkReplan, checkRisk, confirmListSelection, createLabelObserver, step
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
 import { AudioCoordinator, speechEvidence, SpeechTurns } from './duplex.mjs'
-import { GeminiLiveSession, LIVE_INPUT_SAMPLE_RATE, submitLiveProposal } from './gemini-live.mjs'
+import { LiveSession, liveOptions, LIVE_INPUT_SAMPLE_RATE, submitLiveProposal } from './live/index.mjs'
 import {
   OpenAiRealtimeSession,
   normalizeOpenAiRealtimeModel,
@@ -114,7 +114,8 @@ let config = base,
   voiceProgress = ''
 
 function syncDeciders(next = config) {
-  config = next
+  // A saved planner connection has its own credentials. Live is selected separately.
+  config = next !== base && base.qwenLive ? { ...next, qwenLive: base.qwenLive } : next
   deciders = buildDeciders(config, { base, development, timing })
   goalVerifier = deciders.goalVerifier
   fastProvider = deciders.fastProvider
@@ -177,7 +178,7 @@ const backgroundBrowser = createBackgroundBrowser(electron)
 let mic = false,
   liveMic = false,
   liveRun = 0,
-  geminiLive = null,
+  sharedLive = null,
   openaiRealtime = null,
   liveFrameTimer = null,
   liveFrameController = null,
@@ -191,6 +192,7 @@ let mic = false,
   openedMicAt = -Infinity,
   utteranceId = 0,
   onset,
+  offlineOnsetId,
   bargeInOnset,
   callId = 0,
   voiceRun = 0
@@ -506,7 +508,7 @@ async function textScene(signal, task) {
 
 function prepareSpeech(turn) {
   const settings = session.config
-  if (!settings.incremental) return
+  if (!settings.incremental || session.state.phase === 'paused') return
   const provider = selectModel(config, settings.modelSlot)
   const route = speechRoute(settings, provider)
   if (!route) return
@@ -1038,6 +1040,7 @@ const host = {
   },
   async plan(task, signal) {
     if (task.live) return planLiveProposal(task, signal)
+    if (task.config.mode === 'qwen-live') throw Error('请先连接千问实时会话')
     const flow = task.flow && typeof task.flow === 'object' ? task.flow : null
     let feedback
     if (flow) {
@@ -1278,7 +1281,10 @@ const host = {
       mark({ name: 'pointer', state: 'aim', x: a.x, y: a.y, preview: true })
     }
   },
-  cancel() {
+  cancel(reason) {
+    // Retire queued audio too: a question decoded after the correction
+    // deadline must not start a new task on an idle session.
+    if (reason === 'timeout' && session.task?.awaitingRevision && (mic || ptt.isActive())) stopMic('revision-timeout')
     backgroundBrowser.cancel()
     workflowRunner?.cancelPendingParams()
     session.task?.flow?.cancel?.()
@@ -1333,11 +1339,13 @@ function warmSpeech(speed = preferredWarmSpeed()) {
 }
 
 function activeLive() {
-  return geminiLive || openaiRealtime
+  return sharedLive || openaiRealtime
 }
 
 function speakState(state) {
-  if (activeLive()) return
+  // A review can arrive while the user is already speaking. Playing it
+  // would flush the decoder and release the pending guard on TTS start.
+  if (activeLive() || ptt.isActive() || turns.acoustic) return
   if (!['done', 'error', 'review'].includes(state.phase)) {
     stopSpeaking('session-' + state.phase)
     return
@@ -1358,6 +1366,7 @@ const session = new Session(host, (state) => {
   const needsEscape = control && !control.capabilities.keyState && state.walkthrough?.active && !state.walkthrough.paused
   const registered = guideEscape(needsEscape)
   if (needsEscape && !registered) state = { ...state, walkthrough: { ...state.walkthrough, escapeUnavailable: true } }
+  if (state.phase === 'paused') targets.clear()
   if (state.checkingTarget || !['thinking', 'running'].includes(state.phase)) stream.stop()
   else if (state.phase === 'thinking' && session.task?.flow && typeof session.task.flow === 'object') startStream(turns.current)
   speakState(state)
@@ -1406,10 +1415,14 @@ function mark(a) {
   }
 }
 
+function shouldRunWorkflow(text) {
+  return workflowRunner && !session.isFollowUp(text) && parseWorkflowTrigger(text)
+}
+
 // Only opt-in OCR can use a speculative frame. Neither the partial text
 // nor its coordinates are sent to a planner or an input driver.
 const preview = new DuplexPreview({
-  focus: () => (mic && session.config.localOcr && session.state.phase !== 'review' ? focusToken() : null),
+  focus: () => (mic && session.config.localOcr && !['review', 'paused'].includes(session.state.phase) ? focusToken() : null),
   scan: async (signal) => ocr.scan(await image(signal), signal, config.ocrLang),
   mark,
   clear: () => mark({ name: 'clearPreview' }),
@@ -1420,6 +1433,12 @@ const turns = new SpeechTurns({
   holdInput: (owner) => session.holdVoiceInput(owner),
   onBargeIn: (reason) => stopSpeaking('voice-' + reason),
   isEcho: (text) => tts.isEcho(text),
+  followUpOwner: (text, fragment) => (fragment || session.isFollowUp(text)) && session.task,
+  expireSpeech() {
+    speech.flush?.()
+    turns.submit('', 'unknown')
+  },
+  onDiscard: answerDiscardedQuestion,
   classify() {
     if (!session.config.fastDecision) return null
     const id = 'utterance-' + ++utteranceId
@@ -1435,6 +1454,7 @@ const turns = new SpeechTurns({
         if (unfinished(text) || cancelled(text) || awaitingReplacement(text)) return 'unknown'
         await delay(120, signal)
       }
+      if (session.state.phase === 'paused') return 'background'
       const input = speechEvidence({
         id, text, final, captured, openedAgo, fullText: readPartial?.(),
         decision: Math.round(performance.now() - started),
@@ -1446,9 +1466,9 @@ const turns = new SpeechTurns({
         justOpened: openedAgo <= 8000,
         explicitRevision: final && !!task && /^(?:改口\s*[:：]?\s*\S|revise\s*[:：]\s*\S)/i.test(text),
       })
-      if (['revise', 'pause', 'stop', 'resume'].includes(route) && (!task || task !== session.task))
+      if (['revise', 'pause', 'stop'].includes(route) && (!task || task !== session.task))
         return 'unknown'
-      if (route === 'resume' && session.state.phase !== 'paused') return 'unknown'
+      if (route === 'resume') return 'unknown'
       return route
     }
   },
@@ -1528,7 +1548,6 @@ const turns = new SpeechTurns({
   submit: (text, route) => {
     if (route === 'pause') return session.takeOver('语音暂停')
     if (route === 'stop') return session.stop()
-    if (route === 'resume') return session.resume()
     if (route === 'unknown') {
       send('voiceStage', '')
       send('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
@@ -1537,7 +1556,7 @@ const turns = new SpeechTurns({
     const draft = turns.current?.draft
     const flow = turns.current?.flow
     const commandText = flow?.finalText || text
-    if (workflowRunner && parseWorkflowTrigger(commandText)) {
+    if (shouldRunWorkflow(commandText)) {
       draft?.cancel()
       flow?.cancel?.()
       try {
@@ -1559,12 +1578,18 @@ const turns = new SpeechTurns({
   stop: () => session.stop(),
 })
 
+// Discarded speech may explain a pause but must never complete an edit.
+function answerDiscardedQuestion(reason, text) {
+  if (reason === 'cancelled') return session.answerDiscardedQuestion(text)
+}
+
 const ptt = new PttSession({
+  session,
   onPartial: (text) => send('transcript', { text, final: false, ptt: true }),
   onCommit: (text) => {
     send('voiceStage', '')
     send('transcript', { text: '', final: true, ptt: true })
-    if (workflowRunner && parseWorkflowTrigger(text)) {
+    if (shouldRunWorkflow(text)) {
       try {
         workflowRunner.handleCommand(text, { voice: true })
       } catch (e) {
@@ -1574,8 +1599,13 @@ const ptt = new PttSession({
     }
     session.submit(text, { voice: true })
   },
-  onDiscard: (reason) => {
+  onDiscard: (reason, text) => {
     send('voiceStage', '')
+    const answer = answerDiscardedQuestion(reason, text)
+    if (answer) {
+      send('transcript', { text: '', final: true, ptt: true })
+      return answer
+    }
     const hint =
       reason === 'incomplete'
         ? '语音指令不完整，未执行，请按住重新说完整指令'
@@ -1606,7 +1636,12 @@ function stopLiveFrameLoop() {
 
 async function captureLiveFrame(force = false) {
   const live = activeLive()
-  if (!live?.ready || !live.screenSharing || !control || liveFrameController) return
+  if (!live?.ready || !live.screenSharing || !control) return
+  if (liveFrameController) {
+    if (!force) return
+    liveFrameController.abort()
+  }
+  if (live.protocol && !live.protocol.acceptsFrame()) return
   const turnId = live.turnId
   const controller = (liveFrameController = new AbortController())
   try {
@@ -1617,7 +1652,7 @@ async function captureLiveFrame(force = false) {
     if (controller.signal.aborted || activeLive() !== live || !live.ready || !live.screenSharing) return
     if (beforeFocus !== afterFocus || turnId !== live.turnId) return
     const evidence = visualEvidence(electron.nativeImage, frame)
-    live.sendFrame(frame, {
+    return live.sendFrame(frame, {
       displayId: control.display.id,
       regionKey: liveRegionKey(),
       focusToken: afterFocus,
@@ -1640,7 +1675,7 @@ function startLiveFrameLoop() {
   void captureLiveFrame(true)
   liveFrameTimer = setInterval(() => {
     void captureLiveFrame(false)
-  }, 1000)
+  }, activeLive().frameIntervalMs)
   liveFrameTimer.unref?.()
 }
 
@@ -1724,11 +1759,11 @@ function stopLive(reason = 'closed') {
   liveRun++
   stopLiveFrameLoop()
   const live = activeLive()
-  geminiLive = null
+  sharedLive = null
   openaiRealtime = null
   const hadLiveMic = liveMic
   liveMic = false
-  audio.releaseInput('gemini-live')
+  audio.releaseInput('shared-live')
   audio.releaseInput('openai-realtime')
   audio.stopOutput(reason)
   send('liveAudioStop', { reason })
@@ -1746,7 +1781,9 @@ function stopLive(reason = 'closed') {
 }
 
 async function startLive(options = {}) {
-  const provider = options?.provider === 'openai' ? 'openai' : 'gemini'
+  if (options?.consent !== true) throw Error('请先确认实时会话数据共享说明')
+  if (session.config.mode === 'qwen-live' && options.provider !== 'qwen') throw Error('当前桌面仅允许千问实时连接')
+  const provider = options.provider || 'gemini'
   if (provider === 'openai') {
     if (options?.consent !== true) throw Error('请先确认 OpenAI Realtime 数据共享说明后再开启')
     const apiKey = resolveOpenAiRealtimeApiKey(config)
@@ -1834,62 +1871,59 @@ async function startLive(options = {}) {
       throw e
     }
   }
-  if (options?.consent !== true) throw Error('请先确认 Gemini Live 数据共享说明后再开启')
-  if (!config.geminiKey) throw Error('Gemini Live 需要先配置 Gemini API 密钥')
-  if (!config.geminiLiveModel) throw Error('Gemini Live 模型名称无效')
+  const settings = liveOptions(config, options, electron.nativeImage, captureLiveFrame)
+  const needsMic = !settings.protocol || settings.protocol.inputMode === 'microphone'
   stopLive('restarting')
   const run = liveRun
-  const allowed = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
+  const allowed = !needsMic || process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
   if (run !== liveRun) return null
   if (!allowed) throw Error('麦克风权限未开启')
-  audio.claimInput({
-    id: 'gemini-live',
-    stop: (reason) => stopLive(reason),
-  })
-  const live = (geminiLive = new GeminiLiveSession(
-    {
-      apiKey: config.geminiKey,
-      model: config.geminiLiveModel,
-      tagFrame: (frame, id) => tagLiveFrame(electron.nativeImage, frame, id),
-    },
+  if (needsMic) {
+    audio.claimInput({
+      id: 'shared-live',
+      stop: (reason) => stopLive(reason),
+    })
+  }
+  const live = (sharedLive = new LiveSession(
+    settings,
     {
       onState(status) {
-        if (geminiLive === live) send('liveState', { provider: 'gemini', ...status })
+        if (sharedLive === live) send('liveState', { provider, ...status })
       },
       onAudioChunk(chunk) {
-        if (geminiLive !== live) return
+        if (sharedLive !== live) return
         audio.claimOutput({
-          id: 'gemini-live-audio',
+          id: 'shared-live-audio',
           stop: (reason) => send('liveAudioStop', { reason }),
         })
         send('liveAudioChunk', chunk)
       },
       onStopAudio(reason) {
-        if (audio.outputOwner?.id === 'gemini-live-audio') audio.stopOutput(reason)
+        if (audio.outputOwner?.id === 'shared-live-audio') audio.stopOutput(reason)
         else send('liveAudioStop', { reason })
       },
       onTranscript(entry) {
-        if (geminiLive === live) send('liveTranscript', { provider: 'gemini', ...entry })
+        if (sharedLive === live) send('liveTranscript', { provider, ...entry })
       },
       onText(entry) {
-        if (geminiLive === live) send('liveTranscript', { provider: 'gemini', role: 'model', ...entry })
+        if (sharedLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
       },
       onProposeActions(entry) {
-        if (geminiLive !== live || !live.isCallCurrent(entry)) {
+        if (sharedLive !== live || !live.isCallCurrent(entry)) {
           return { status: 'cancelled', reason: 'stale_turn', executed: false }
         }
         return submitLiveProposal(session, entry)
       },
       onError(reason) {
-        if (geminiLive === live) send('error', reason)
+        if (sharedLive === live) send('error', reason)
       },
       onClose() {
-        if (geminiLive !== live) return
-        geminiLive = null
+        if (sharedLive !== live) return
+        sharedLive = null
         stopLiveFrameLoop()
         const hadMic = liveMic
         liveMic = false
-        audio.releaseInput('gemini-live')
+        audio.releaseInput('shared-live')
         audio.stopOutput('disconnected')
         send('liveAudioStop', { reason: 'disconnected' })
         if (hadMic) send('endMic')
@@ -1898,12 +1932,12 @@ async function startLive(options = {}) {
   ))
   try {
     await live.connect()
-    if (geminiLive !== live) return null
-    liveMic = true
-    live.setMicActive(true)
-    return { sampleRate: LIVE_INPUT_SAMPLE_RATE, provider: 'gemini', ...live.status() }
+    if (sharedLive !== live) return null
+    liveMic = needsMic
+    live.setMicActive(needsMic)
+    return { sampleRate: needsMic ? LIVE_INPUT_SAMPLE_RATE : null, provider, ...live.status() }
   } catch (e) {
-    if (geminiLive === live) stopLive('connect_failed')
+    if (sharedLive === live) stopLive('connect_failed')
     throw e
   }
 }
@@ -1938,7 +1972,10 @@ function stopMic(reason = 'mic-stop') {
   void globalPttController?.cancel(reason, pttId)
   targets.clear()
   stream.stop()
-  if (session.task?.flow && typeof session.task.flow === 'object' && session.controller) session.stop()
+  if (session.task?.flow && typeof session.task.flow === 'object' && session.controller) {
+    if (reason === 'mic-restart' || session.voiceHold) session.takeOver()
+    else session.stop()
+  }
   turns.reset()
   mic = false
   openedMicAt = -Infinity
@@ -1951,7 +1988,10 @@ function stopMic(reason = 'mic-stop') {
 }
 
 // A local decoder can still have queued PCM before the first partial.
-function supersedeSpeech() {
+function supersedeSpeech({ pause = false } = {}) {
+  // stopMic ends running continuous voice tasks. Retire the controller
+  // first when the user is keeping this task for a question or takeover.
+  if (pause && session.task?.flow) session.takeOver()
   stopSpeaking('superseded')
   if (mic || ptt.isActive()) return stopMic('superseded')
   targets.clear()
@@ -2039,6 +2079,7 @@ async function chooseRegion(options) {
   if (selecting) return
   checkDesktopStart()
   stopMic()
+  session.cancelAnswer()
   if (session.task?.walkthrough) {
     session.stop('正在切换共享区域，引导教学已停止', 'region-picker')
   } else {
@@ -2236,7 +2277,7 @@ async function configure(options, notify = true) {
         },
         scroll: () => controlNumbers.notifyScroll(),
         escape: escapeSession,
-        user: ({ onPanel, changedFocus, duringInput, jitter }) => {
+        user: ({ onPanel, changedFocus, duringInput, jitter, keyboardOnly }) => {
           if (
             !shouldTakeOver({
               phase: session.state.phase,
@@ -2251,11 +2292,14 @@ async function configure(options, notify = true) {
             })
           )
             return
+          if (keyboardOnly && ptt.isActive() && ptt.currentId() === globalPttController?.activeId())
+            return ptt.keyboardTakeover()
           if (!onPanel && (changedFocus || turns.acoustic || (turns.current && !turns.current.committed)))
-            supersedeSpeech()
+            supersedeSpeech({ pause: true })
           const live = activeLive()
           const liveActiveAction = Boolean((session.controller && session.task?.live) || live?.pendingCalls.size > 0)
           if (!onPanel && liveActiveAction) live?.interrupt('takeover')
+          else if (!onPanel && live?.protocol?.busy) live.interrupt('takeover')
           session.takeOver()
         },
         fault: (reason) => {
@@ -2291,6 +2335,7 @@ async function configure(options, notify = true) {
 }
 
 async function startMic(options = false) {
+  if (session.config.mode === 'qwen-live') throw Error('请在实时会话中选择麦克风输入')
   const inStudio = typeof options === 'object' && options !== null ? options.inStudio === true : options === true
   const isPtt = typeof options === 'object' && options !== null && options.ptt === true
   const isGlobalPtt = isPtt && options.global === true
@@ -2304,9 +2349,10 @@ async function startMic(options = false) {
   liveRun++
   if (mic || ptt.isActive()) stopMic('mic-restart')
   const run = ++voiceRun
-  if (isPtt) ptt.begin(pttId)
+  if (isPtt) ptt.begin(pttId, tts.echo.snapshot())
   if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
-    if (isPtt && ptt.currentId() === pttId) ptt.cancel('mic-permission-denied')
+    if (run !== voiceRun) return
+    if (isPtt) ptt.cancel('mic-permission-denied')
     throw Error('麦克风权限未开启')
   }
   if (run !== voiceRun) return
@@ -2326,9 +2372,8 @@ async function startMic(options = false) {
   const started = performance.now()
   const streamingPack = Boolean(getSpeechPack(active.pack).streaming)
   bargeInOnset = new VoiceOnset()
-  // Non-streaming Whisper + Silero VAD emits no partials until utterance end + decode.
-  // Skip acoustic streaming-partial onset quarantine so >2.2s utterances are never dropped.
-  if (!isPtt && !inStudio && streamingPack && (session.config.incremental || session.config.fastDecision)) {
+  offlineOnsetId = streamingPack ? undefined : 0
+  if (!isPtt && !inStudio && (!streamingPack || session.config.incremental || session.config.fastDecision)) {
     onset = new VoiceOnset(timing)
   }
   speech.start({
@@ -2343,17 +2388,27 @@ async function startMic(options = false) {
           ? 'continuous'
           : session.config.incremental && !session.config.localOcr,
     onError() {
-      if (run === voiceRun) fault('语音模型启动失败，请检查模型文件')
+      if (run !== voiceRun) return
+      const message = '语音模型启动失败，请检查模型文件'
+      if (!ptt.isActive() && !session.voiceHold && session.state.phase !== 'paused') return fault(message)
+      stopMic('decoder-error')
+      if (session.state.phase === 'paused') send('transcript', { text: message, hint: true, final: true })
+      else send('error', message)
     },
     onReady() {
       if (run !== voiceRun || !mic) return
       timing('speechReady', started)
       send('voiceReady')
     },
-    onText(text, final) {
+    onUnrecognized(onsetId) {
+      if (run !== voiceRun) return
+      if (isPtt) ptt.unrecognized()
+      else if (!inStudio) turns.local('', true, { offline: true, onsetId })
+    },
+    onText(text, final, onsetId) {
       if (run !== voiceRun || (!mic && !ptt.isActive())) return
       if (isPtt) {
-        if (!tts.isEcho(text)) ptt.onTranscript(text, final)
+        ptt.onTranscript(text, final, onsetId)
         return
       }
       if (inStudio) {
@@ -2364,13 +2419,13 @@ async function startMic(options = false) {
       }
       // SpeechTurns must see the final transcript to retire an echo's partial draft.
       onset?.transcript(final)
-      turns.local(text, final)
+      turns.local(text, final, { offline: !streamingPack, onsetId })
     },
   })
   if (run !== voiceRun) return
   mic = true
   openedMicAt = performance.now()
-  if (!isPtt && session.config.prelocate && !inStudio && !session.controller) void targets.warm()
+  if (!isPtt && session.config.prelocate && !inStudio && !session.task) void targets.warm()
   trayController?.refreshMenu()
   return 16000
 }
@@ -2583,32 +2638,52 @@ function register() {
     if (testId !== undefined) return voiceTest.push(testId, chunk)
     if (tts.isGatingMic()) return
     const live = activeLive()
-    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'gemini-live'
+    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'shared-live'
     if (liveMic && live?.ready && audio.inputOwner?.id === liveOwnerId) {
-      live.pushAudio(chunk)
+      try {
+        live.pushAudio(chunk)
+      } catch {
+        stopLive('audio_failed')
+        send('error', '实时音频传输失败')
+      }
       return
     }
     if (!mic || audio.inputOwner?.id !== 'local-mic') return
+    let onsetId
     const bargeOnset = bargeInOnset?.push(chunk)
     if (tts.speaking && bargeOnset) {
       stopSpeaking('voice-onset')
     }
+    // Whisper and non-incremental streams may have no partial watchdog.
+    // Use the independent playback detector to time a paused continuation.
+    if (bargeOnset && !onset && !ptt.isActive() && (turns.followUp || turns.discardSegment)) turns.onset()
     if (onset?.push(chunk)) {
       const { task, controller } = session
-      if (session.config.fastDecision) {
-        if (turns.onset(() => session.task === task && session.controller === controller)) onset.held()
+      const runId = task?.runId
+      // Takeover retires the controller but keeps the original task.
+      const active = (afterTakeover = false) => session.task === task && task?.runId === runId &&
+        (afterTakeover ? session.state.phase === 'paused' && !session.controller : session.controller === controller)
+      if (offlineOnsetId !== undefined) {
+        onsetId = ++offlineOnsetId
+        if (turns.onset(active, { streaming: false, onsetId, echo: tts.echo.snapshot() })) onset.held()
+      } else if (session.config.fastDecision) {
+        if (turns.onset(active)) onset.held()
       } else if (controller && !(task?.flow?.started && !task.flow.ended)) {
         session.takeOver('正在听你的新指令')
         onset.held()
+      } else if (!controller && (turns.followUp || turns.discardSegment)) {
+        // A paused repair still needs the onset when fast routing is off.
+        turns.onset()
       }
     }
-    speech.push(chunk)
+    if (bargeOnset && ptt.isActive()) onsetId = ptt.onset()
+    speech.push(chunk, onsetId)
   })
   ipcMain.handle('control', async (e, op, data) => {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'controlNumbers', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveScreenShare', 'resume', 'workflowRun', 'workflowDisambiguate'].includes(op) ||
+        ['configure', 'submit', 'controlNumbers', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveSubmit', 'liveScreenShare', 'resume', 'workflowRun', 'workflowDisambiguate'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -2869,11 +2944,19 @@ function register() {
         case 'localAxClear':
           localAx.clear()
           return true
+        case 'liveSubmit':
         case 'submit':
+          if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
+            const live = sharedLive
+            if (!live?.ready || !live.protocol) throw Error('请先在设置中连接千问实时会话')
+            if (typeof data !== 'string' || !data.trim() || data.length > 2500) throw Error('请输入 1 到 2500 个字符')
+            if (/^(停止|取消|stop|cancel)$/i.test(data.trim())) return live.interrupt('user_interrupt')
+            return await live.protocol.submit(data.trim())
+          }
           if (typeof data === 'string') {
-            supersedeSpeech()
+            supersedeSpeech({ pause: session.isFollowUp(data) })
             activeLive()?.interrupt('superseded')
-            if (workflowRunner && parseWorkflowTrigger(data)) {
+            if (shouldRunWorkflow(data)) {
               workflowRunner.handleCommand(data, { voice: false })
             } else {
               session.submit(data)
@@ -3069,7 +3152,7 @@ function register() {
           session.review(data.id, data.accept === true)
           break
         case 'pause':
-          supersedeSpeech()
+          supersedeSpeech({ pause: true })
           activeLive()?.interrupt('paused')
           session.takeOver()
           break

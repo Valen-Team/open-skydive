@@ -28,10 +28,11 @@ import {
 } from './safety-floor.mjs'
 import { containsSecretOrSensitive, isSameFocusOwner } from './workflows.mjs'
 import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
+import { changeIntent, explain, localReply, progressOf, questionKind } from './paused-questions.mjs'
 import { Activity } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
-import { planLocal, withdrawn } from './local.mjs'
+import { planLocal, withdrawnCommand as withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
 export const REVISION_WAIT_MS = 10_000
@@ -225,6 +226,29 @@ function goalCorrection(text) {
     )
   )
     return text
+}
+
+function canReviseTask(task) {
+  return task && !task.local && !task.external && !task.workflow && !task.backgroundBrowser && !task.live
+}
+
+const newTask = /^(?:new task|新任务)\s*[:：]\s*(.+)$/i
+
+function followUpKind(text) {
+  // "Actually, what have you done?" is still a question. A bare
+  // correction marker must reach the existing wait-for-revision path.
+  const payload = goalCorrection(text) ?? newTask.exec(text)?.[1] ?? text
+  if (!payload) return
+  const question = questionKind(payload)
+  if (question && question !== 'clarify') return question
+  if (payload !== text && /^no$/i.test(payload)) return 'clarify'
+  const intent = changeIntent(payload)
+  if (!intent) return 'pause'
+  // Leading “do” normally starts a question. A separate imperative
+  // after “do not send” still supplies an edit with the full constraint.
+  if (/^do not send\b/i.test(payload) && !/[?？]/.test(payload) && /^(?:save|keep|leave)\b/i.test(intent))
+    return questionKind(intent)
+  return question
 }
 
 function modelGoal(goal, revisions) {
@@ -754,6 +778,7 @@ export class Session {
     {
       countdownMs = COUNTDOWN_MS,
       revisionWaitMs = REVISION_WAIT_MS,
+      answerTimeoutMs = 5000,
       roundsPerCheckpoint = ROUNDS_PER_CHECKPOINT,
       maxRounds = MAX_ROUNDS,
       stepsPerCheckpoint = STEPS_PER_CHECKPOINT,
@@ -764,6 +789,7 @@ export class Session {
     this.publish = publish
     this.countdownMs = countdownMs
     this.revisionWaitMs = revisionWaitMs
+    this.answerTimeoutMs = answerTimeoutMs
     this.roundsPerCheckpoint = roundsPerCheckpoint
     this.maxRounds = maxRounds
     this.stepsPerCheckpoint = stepsPerCheckpoint
@@ -813,6 +839,8 @@ export class Session {
   }
 
   update(phase, text, extra = {}) {
+    if (phase === 'paused' && this.config.reviseGoal && canReviseTask(this.task) && !this.task.walkthrough)
+      extra.canRevise = true
     this.task?.activity.change(phase, extra.kind)
     if (this.task && ['done', 'error', 'idle'].includes(phase)) extra.report = this.task.activity.report()
     if (this.task?.approvedFocus != null && this.state.approvedApp) extra.approvedApp = this.state.approvedApp
@@ -842,6 +870,7 @@ export class Session {
   }
 
   interrupt(reason = 'cancelled') {
+    this.cancelAnswer()
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
@@ -880,8 +909,12 @@ export class Session {
     this.#clearRevisionTimer()
     this.controller?.abort()
     this.controller = null
+    if (this.voiceHold) {
+      this.voiceHold.wake()
+      this.voiceHold = null
+    }
     if (this.task?.walkthrough) this.host.walkthrough?.cancel?.(reason)
-    this.host.cancel?.()
+    this.host.cancel?.(reason)
   }
 
   stop(message = '已停止', reason = 'cancelled') {
@@ -915,6 +948,7 @@ export class Session {
     if (!this.controller || !this.task) return
     const isWalkthrough = Boolean(this.task.walkthrough)
     const prevWalkthrough = this.state.walkthrough
+    this.task.pausedDuring = this.state.phase
     this.interrupt('takeover')
     if (isWalkthrough) {
       this.update('paused', reason === '已由你接管' ? '引导教学已暂停，准备好后可继续' : reason, {
@@ -938,6 +972,12 @@ export class Session {
     const hold = (this.voiceHold = { task: this.task, owner, signal: release.signal, wake: () => release.abort() })
     // Rebind existing waiters to the new owner before retiring the old hold.
     previous?.wake()
+    // Native input can be awaiting activation, travel or a text chunk. Cancel
+    // that dispatch, not the task: the transcript still has to resolve the hold.
+    const dispatch = this.task.dispatch
+    if (dispatch && (!owner || dispatch.owner !== owner)) {
+      dispatch.controller.abort(Error('指令未确认，已暂停操作'))
+    }
     return () => {
       if (this.voiceHold === hold) this.voiceHold = null
       release.abort()
@@ -955,6 +995,8 @@ export class Session {
 
   resume() {
     if (this.state.phase !== 'paused' || !this.task) return
+    this.cancelAnswer()
+    this.task.pausedDuring = undefined
     if (this.task.awaitingRevision) return this.stop('修改未完成，请重新下令')
     if (this.task.backgroundBrowser) return this.stop('后台检索已中断，请重新发起')
     if (this.task.external) return this.stop('外部操作已中断，请重新下令')
@@ -974,10 +1016,10 @@ export class Session {
       return this.stop('操作已中断，请重新下令')
     }
     if (this.task.checkpoint) {
-      if (this.task.rounds >= this.task.roundLimit) {
+      if (Math.max(this.task.rounds, this.task.spentRounds ?? 0) >= this.task.roundLimit) {
         this.task.roundLimit = Math.min(this.maxRounds, this.task.roundLimit + this.roundsPerCheckpoint)
       }
-      if (this.task.history.length >= this.task.stepLimit) {
+      if (Math.max(this.task.history.length, this.task.spentSteps ?? 0) >= this.task.stepLimit) {
         this.task.stepLimit = Math.min(this.maxSteps, this.task.stepLimit + this.stepsPerCheckpoint)
       }
       this.task.checkpoint = null
@@ -1121,17 +1163,84 @@ export class Session {
     )
   }
 
+  isFollowUp(text) {
+    if (!this.task || typeof text !== 'string') return false
+    text = text.trim()
+    return this.state.phase === 'paused' || Boolean(followUpKind(text))
+  }
+
+  // A completed but discarded utterance may be a question like
+  // "Why did you stop?". It must never re-enter the command dispatcher.
+  answerDiscardedQuestion(text) {
+    if (!this.task || !text || text.length > 2500) return
+    const kind = followUpKind(text.trim())
+    if (['why', 'status', 'screen'].includes(kind)) return this.#answerPaused(kind, text)
+  }
+
+  #answer = null
+
+  cancelAnswer() {
+    this.#answer?.abort()
+    this.#answer = null
+  }
+
+  async #answerPaused(kind, text) {
+    this.takeOver()
+    const task = this.task
+    if (!task || this.state.phase !== 'paused') return
+    this.cancelAnswer()
+    // A question is not the missing half of a correction. Retire its timeout
+    // as well so a slow explanation cannot silently lose the paused task.
+    if (task.awaitingRevision && (kind !== 'clarify' || /[?？]$/.test(text))) {
+      this.#clearRevisionTimer()
+      task.awaitingRevision = false
+    }
+    const zh = /\p{Script=Han}/u.test(text)
+    const progress = progressOf(task, this.config.dryRun)
+    const show = (answer) => {
+      // Leave the pause (including checkpoint and workflow controls) intact.
+      const { awaitingRevision, ...state } = this.state
+      this.state = { ...state, text: answer, followUp: true }
+      if (task.awaitingRevision) this.state.awaitingRevision = true
+      this.publish(this.state)
+    }
+    if (kind !== 'why') return show(localReply(kind, progress, zh, this.state.canRevise))
+    const controller = (this.#answer = new AbortController())
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.answerTimeoutMs)])
+    const config = this.config
+    const { displayId, region } = config
+    let answer
+    try {
+      const provider = canReviseTask(task) && !task.walkthrough && !config.dryRun ? this.host.answerQuestion : undefined
+      answer = await untilAbort(explain(provider, progress, signal, zh), signal)
+      signal.throwIfAborted()
+    } catch {
+      answer = zh ? '暂时无法解释，任务仍已暂停。' : 'Explanation unavailable. The task is still paused.'
+    }
+    if (this.#answer !== controller) return
+    this.#answer = null
+    if (this.task !== task || this.state.phase !== 'paused' || this.config !== config) return
+    if (config.displayId === displayId && config.region === region) show(answer)
+  }
+
   submit(text, { voice = false, voiceActivity, flow, route, live } = {}) {
     text = text.trim()
-    if (!text || text.length > 2500) return this.stop('请输入 1 到 2500 个字符')
+    const paused = !live && this.task && this.state.phase === 'paused'
+    if (!text || text.length > 2500)
+      return paused ? this.#answerPaused('clarify', text) : this.stop('请输入 1 到 2500 个字符')
+    if (!live && /^(停止|停下|取消|stop|cancel)[。.!！]?$/i.test(text)) return this.stop()
+    if (paused && /^(继续|resume)[。.!！]?$/i.test(text)) return this.resume()
+    if (!live && this.task) {
+      const kind = followUpKind(text)
+      if (kind === 'pause') return this.takeOver()
+      if (kind) return this.#answerPaused(kind, text)
+    }
     if (
-      !live &&
-      (/^(停止|停下|取消|stop|cancel)[。.!！]?$/i.test(text) ||
-        (this.config.desktop && withdrawnAddress(text)) ||
+      !live && !paused &&
+      ((this.config.desktop && withdrawnAddress(text)) ||
         ((this.config.mode === 'local' || (voice && this.config.incremental)) && withdrawn(text)))
     )
       return this.stop()
-    if (!live && /^(继续|resume)[。.!！]?$/i.test(text) && this.state.phase === 'paused') return this.resume()
     const prev = this.task
     if (!live && prev?.walkthrough && this.host.walkthrough?.isPause?.(text)) {
       return this.takeOver('引导教学已暂停，准备好后可继续')
@@ -1140,12 +1249,31 @@ export class Session {
     const guideRevision = guide && prev?.walkthrough
       ? (guide.parseRevision?.(text) ?? (route === 'revise' ? text : null))
       : null
-    const awaitingRevision = Boolean(!live && prev?.awaitingRevision)
+    const replacement = paused && newTask.exec(text)
+    const awaitingRevision = Boolean(!live && prev?.awaitingRevision && !replacement)
+    // A bare selection can complete a choice, but is ambiguous without one.
+    // Never restrict the vocabulary of an explicit revision or a new task.
+    if (awaitingRevision && !guideRevision && /^(?:[a-z]+|\p{Script=Han}{1,3})[.!。！]?$/iu.test(text) &&
+        !/(?:\b(?:choose|select|pick)\b|选择|选中)/i.test(prev.goal) && goalCorrection(text) === undefined)
+      return this.#answerPaused('clarify', text)
+    const draft = paused && /^(?:(?:leave|keep) (?:it|this) as a draft|(?:只|先)?(?:存为|保留为|保存为|留作)草稿)[。.!！]?$/i.test(text)
     const correction = guideRevision ?? (
       !live && this.config.reviseGoal
-        ? (goalCorrection(text) ?? (route === 'revise' || awaitingRevision ? text : undefined))
+        ? (goalCorrection(text) ?? (draft || (!paused && route === 'revise') || awaitingRevision ? text : undefined))
         : undefined
     )
+    if (paused && correction === undefined) {
+      // Only an explicit replacement may abandon a paused goal. In
+      // particular quoted controls and conversational fragments are inert.
+      if (replacement) text = replacement[1]
+      else return this.#answerPaused('clarify', text)
+    }
+    if (paused || (!live && prev && this.state.phase === 'review')) {
+      // Preserve constraints such as "日期范围别动" on an explicit
+      // revision, but never convert a withdrawn URL or draft into an action.
+      const request = correction ?? text
+      if (withdrawnAddress(request) || withdrawn(changeIntent(request))) return this.#answerPaused('clarify', text)
+    }
     // A background lookup replaces a running foreground task, even on a spoken revision.
     const bgGoal = correction || text
     const bgRequest = !live && parseBackgroundSearchRequest(bgGoal, {
@@ -1154,8 +1282,7 @@ export class Session {
     let goal = text
     let revisions
     if (correction !== undefined && !bgRequest) {
-      const canRevise =
-        Boolean(prev) && !prev.local && !prev.external && !prev.workflow && !prev.backgroundBrowser
+      const canRevise = canReviseTask(prev)
       if (!correction) {
         if (!canRevise) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
         this.interrupt('revise-wait')
@@ -1372,6 +1499,9 @@ export class Session {
   async advance(previous) {
     const cfg = { ...this.config }
     const task = this.task
+    // A resumed task can return to paused with the same identity and a
+    // null controller. Speech captured in the previous run is then stale.
+    task.runId = (task.runId ?? 0) + 1
     const controller = (this.controller = new AbortController())
     let stale = 0, progress = task.history.length
     for (;;) {
@@ -1526,6 +1656,7 @@ export class Session {
         return
       }
       this.update('running', '正在打开网址', { kind: 'navigate' })
+      while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
       parent.throwIfAborted()
       await untilAbort(this.host.openAddress(task.navigation, parent), parent)
       parent.throwIfAborted()
@@ -1595,6 +1726,8 @@ export class Session {
           },
         })
       }
+      while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
+      parent.throwIfAborted()
       const result = await untilAbort(this.host.backgroundSearch(bg, parent, onProgress), parent)
       parent.throwIfAborted()
       const finalPhase = result?.status === 'blocked' || result?.status === 'timeout' ? 'error' : 'done'
@@ -2219,11 +2352,12 @@ export class Session {
           task.turn.stopWatching()
         }
       }
-      const guardVoice = (cfg.fastDecision || task.voice || !!task.flow) && isInput(a)
+      // A spoken interruption also guards a task started from the keyboard.
+      const guardVoice = !visibleOnly.has(a.name)
       const needsRevalidate = cfg.fastDecision && !task.local && !task.workflow && isInput(a)
       let announced = false
       for (;;) {
-        if (guardVoice) await this.waitForVoiceInput(task, signal)
+        if (guardVoice && this.voiceHold?.task === task) await this.waitForVoiceInput(task, signal)
         if (task.flow?.hold) await task.flow.wait(signal, true)
         signal.throwIfAborted()
         const epoch = task.voiceEpoch
@@ -2300,7 +2434,9 @@ export class Session {
       // Only resume a still-identical issued clause after final ASR and a
       // new screen check. New speech, a revision or a second hold still vetoes.
       const issued = guardVoice && a.name === 'click' && task.flow?.issued
+      const dispatch = guardVoice ? { controller: new AbortController(), owner: issued && task.flow } : null
       const beforePress = issued ? async () => {
+        dispatch.owner = null
         const hold = this.voiceHold
         if (hold?.task !== task || hold.owner !== task.flow || task.flow.ended ||
             task.voiceEpoch !== (dispatchEpoch ?? 0) + 1) return
@@ -2375,11 +2511,12 @@ export class Session {
           task.axContext = null
         }
       } else {
+        task.dispatch = dispatch
         try {
           await this.host.perform(
             a,
             cfg,
-            signal,
+            dispatch ? AbortSignal.any([signal, dispatch.controller.signal]) : signal,
             (position) => {
               // A new utterance can start during pointer travel or focus restore.
               // Never send a key or mouse-down on the preceding approval then.
@@ -2393,7 +2530,10 @@ export class Session {
             verifyAx,
             reportInputProgress,
           )
+        } catch (error) {
+          if (!dispatch?.controller.signal.aborted || this.voiceHold?.task !== task) throw error
         } finally {
+          if (task.dispatch === dispatch) task.dispatch = null
           progressOpen = false
           if (axClick) {
             task.axContext?.consume(a[axTarget].id)
@@ -2405,6 +2545,13 @@ export class Session {
             task.localNearProtected = false
             task.localControlAction = false
           }
+        }
+        if (dispatch?.controller.signal.aborted) {
+          // Let the transcript pause or stop the task. A transient may unblock
+          // a queued action, but never replay a partially delivered one.
+          while (this.voiceHold?.task === task) await this.waitForVoiceInput(task, parent)
+          parent.throwIfAborted()
+          return this.takeOver('输入已中断，请确认后重新下令')
         }
       }
       signal.throwIfAborted()

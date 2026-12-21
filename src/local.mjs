@@ -87,6 +87,56 @@ function unquoted(text) {
   return text.replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, '""')
 }
 
+// A restriction can have an object ("do not click Send"). Keep it
+// together as one clause. Only a separate request can supply an edit.
+function clauses(text) {
+  const words = unquoted(text).replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, '')
+    .replace(/\s+/g, ' ').trim()
+  const parts = words.split(/[,，。;；!！…—]+|\.(?=\s|$)/).map(part => part.trim()).filter(Boolean)
+  return { words, parts }
+}
+
+function veto(part) {
+  const clause = stripPolite(part, true)
+  return /^(?:请你?|請)?(?:先|暂时|现在)?(?:别|勿|不要|不用|不许|不可以|禁止|不准|不必|不能|不点|不发|不按|不做|不执行|等下|等一等|等等|稍等|暂停|先停)|^(?:先|暂时)不|别动$/.test(clause) ||
+    /^(?:pause|wait|hold (?:on|off|up)|no|nope|not|never|do not|don['’]?t)\b/i.test(clause)
+}
+
+export function declined(text) {
+  const { words, parts } = clauses(text)
+  // A declined repair vetoes its original action, including when the
+  // target wasn't eligible for automatic speech correction.
+  const repair = words.split(/\b(?:actually|correction)\b|不对/i)
+  if (repair.length > 1) {
+    const tail = clauses(repair.at(-1).replace(/^[\s,，。.!！:：…—]+/, ''))
+    if (tail.parts.length && veto(tail.parts[0])) return true
+  }
+  // ASR can drop a comma or mishear the lead-in to "not yet".
+  if (/\b(?:no(?:pe)?(?:[, ]+thanks)?|not (?:yet|now))(?:,? please)?[.!！。]*$/i.test(words)) return true
+  const last = parts.at(-1)
+  if (parts.length > 1 && /^(?:no(?:pe)?\b|not (?:now|yet)\b|(?:please )?(?:wait|hold off|hold on)\b|稍等|等一下|算了|不用了|请?(?:暂时|先)?别动)/i.test(last))
+    return true
+  return parts.every(part => veto(part) || /^(?:等|谢谢|多谢|please|thanks|thank you|let me think)$/i.test(stripPolite(part, true)))
+}
+
+// Only an unfinished label or reported text can bind the next control
+// word. A complete question like "What did you click" can stand alone.
+export function expectsLabel(text) {
+  const phrase = text.trim().replace(/[。.!！]+$/, '')
+  if (/^(?:(?:what|why|how|did|where|when)\b|为什么|怎么)/i.test(phrase)) return false
+  // Even an action outside the automatic repair grammar can be interrupted.
+  if (phrase.search(/(?:\bactually|\bcorrection|不对)[,，…]?$/i) > 0) return true
+  return /\b(?:click|select|press|tap)(?: on)?(?: the)?(?: button)?$|(?:点击|单击|点一下|选择|选中|按下)(?:按钮)?$/i.test(phrase) ||
+    /\b(?:button|screen) (?:called|named|says|reads)$|(?:写着|显示|名叫)$/i.test(phrase)
+}
+
+// Keep speculation strict. A completed selection may qualify a field
+// to leave unchanged. The planner must still receive the entire request.
+export function withdrawnCommand(text) {
+  const scope = /((?:^|[:：,，]\s*)请?(?:选择|选中)[\p{L}\d ]+[,，;；]\s*\p{L}{0,12}(?:字段|范围|日期|标题|颜色|时间))别动[。！!]?$/u
+  return withdrawn(text.replace(scope, '$1'))
+}
+
 export function withdrawn(text) {
   return /(?:算了|等等|先别|不要|别点|别动|别滚|取消|停一下|先停|থামুন|থামো|বাতিল(?: করুন)?|অপেক্ষা করুন|रुकें|रुको|रुकिए|रद्द करें|कैंसल करें|मत कर(?:ें|ो)|\b(?:never ?mind|do not|don['’]t|cancel|hold on|stop|actually no)\b|(?:^|[^\p{L}])(?:mejor no|cancela|cancel[aá]|espera|esper[aá]|pará|detente|no lo hagas|en realidad no|dej[aá]lo)(?=$|[^\p{L}])|(?:^|[，,;.。!！?？]\s*)para\s*[。.!！?？…]*$)/iu.test(
     unquoted(text.normalize('NFC')),

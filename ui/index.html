@@ -434,6 +434,7 @@
           <option value="local">本地指令</option>
           <option value="deepseek" disabled hidden>DeepSeek 视觉</option>
           <option value="gemini" disabled hidden>Google Gemini</option>
+          <option value="qwen-live" disabled hidden>Qwen Live</option>
           <option value="valen" disabled hidden>Valen-Decision</option>
           <option value="vision">视觉模型</option>
           <option value="anthropic" disabled hidden>Anthropic Claude</option>
@@ -572,6 +573,7 @@
           <select id="liveProvider">
             <option value="gemini">Gemini Live</option>
             <option value="openai">OpenAI Realtime</option>
+            <option value="qwen" disabled hidden>Qwen Live</option>
           </select>
         </div>
         <div class="setting" id="liveVoiceRow" hidden>
@@ -593,6 +595,9 @@
           <span id="liveKeyLabel">密钥状态</span>
           <span id="liveKeyStatus" role="status"></span>
         </div>
+        <label class="setting" id="liveInputRow" hidden><span id="liveInputLabel">指令来源</span>
+          <select id="liveInput"></select>
+        </label>
         <div id="liveDisclosure" class="disclosure"></div>
         <div class="setting">
           <span id="liveStatus" role="status">未连接</span>
@@ -812,6 +817,8 @@
       </div>
       <div class="row feedbackActions">
         <button id="saveWorkflowBtn" type="button" class="outline" hidden><i data-icon="save"></i>存为工作流</button>
+        <strong id="pausedLabel" hidden>已暂停</strong>
+        <button id="revise" type="button" class="outline" hidden>修改任务</button>
         <button id="resume" class="solid" hidden><span id="resumeLabel">继续执行</span><i data-icon="play"></i></button>
       </div>
     </div>
@@ -842,7 +849,7 @@
         </button>
         <button id="submit" type="submit" class="icon" title="执行指令"><i data-icon="up"></i></button>
         <button id="pause" type="button" class="icon" title="暂停执行" hidden><i data-icon="pause"></i></button>
-        <button id="stop" type="button" class="icon" title="停止当前动作" hidden><i data-icon="stop"></i></button>
+        <button id="stop" type="button" class="icon" title="停止当前动作" hidden><i data-icon="stop"></i><span id="stopLabel" hidden>停止</span></button>
       </form>
     </div>
     <div id="ideas" class="studio">
