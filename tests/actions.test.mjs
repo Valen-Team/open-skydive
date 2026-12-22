@@ -654,3 +654,27 @@ test('Turbo never grants auto-send to workflow replays (flow:true or flow:true+v
     }
   }
 })
+
+test('Dual-brain Turbo enforces crossCheck on clicks, fastDecision low-risk votes, and all safety-floor boundaries', () => {
+  const dualFastTurbo = {
+    desktop: true,
+    mode: 'vision',
+    brain: 'dual',
+    fastDecision: true,
+    askPolicy: 'turbo',
+    turbo: true,
+    turboAutoSend: true,
+  }
+  const sendClick = action({ name: 'click', x: 900, y: 900, messageReview: { recipient: 'Alex', text: 'Hi' } })
+  // Allowed when crossCheck is active and risk === 'low'.
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low' }).autoAllowed, true)
+  // Blocked if crossCheck is missing!
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: false, risk: 'low' }).autoAllowed, false)
+  // Blocked if risk is unknown or needs_review!
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'unknown' }).autoAllowed, false)
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'needs_review' }).autoAllowed, false)
+  // Voice sends and destructive actions still blocked even with crossCheck + risk:'low'!
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true }).autoAllowed, false)
+  const delClick = action({ name: 'click', x: 500, y: 500 })
+  assert.equal(evaluateApproval(delClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', controlLabel: 'Delete' }).autoAllowed, false)
+})

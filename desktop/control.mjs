@@ -328,6 +328,18 @@ export class Control {
     this.driver.move(pos, dragging)
   }
 
+  focusState() {
+    if (this.os === 'win32' && this.driver.focusState && this.panel.getNativeWindowHandle)
+      return this.driver.focusState(this.panel.getNativeWindowHandle())
+    const panel = this.panel.isFocused()
+    return { panel, external: panel || !this.capabilities.focusTracking ? null : this.driver.foreground() }
+  }
+
+  focusToken() {
+    const { panel, external } = this.focusState()
+    return panel ? this.target : external
+  }
+
   observe() {
     if (this.closed) return
     const current = this.driver.sample()
@@ -348,8 +360,8 @@ export class Control {
       Number.isFinite(prior?.x) &&
       Number.isFinite(prior?.y)
     const onPanel = hasPointer ? contains(this.panel.getBounds(), current) : false
-    if (this.capabilities.focusTracking && !this.panel.isFocused()) {
-      const id = this.driver.foreground()
+    const { panel, external: id } = this.focusState()
+    if (this.capabilities.focusTracking && !panel) {
       if (id) this.target = id
       this.events.focus?.(id)
     }
@@ -371,7 +383,7 @@ export class Control {
     // physical HID state, so physical left/right presses must never be masked.
     const heldMask = this.os === 'darwin' ? 0 : this.held ? (this.held.button === 'right' ? 6 : 1) : 0
     const down = this.capabilities.pointerButtons && Boolean(newButtons & ~heldMask)
-    const typing = this.capabilities.keyState && current.typing && !this.panel.isFocused()
+    const typing = this.capabilities.keyState && current.typing && !panel
     if (unexpected || (down && !onPanel) || typing) {
       this.userInputSeq++
       this.events.user({
@@ -409,8 +421,8 @@ export class Control {
     if (!this.isDisplayValid()) throw Error('显示器已变化，请重新打开电脑控制')
     if (!this.capabilities.focusTracking || !this.capabilities.pointerSample || !this.driver.trialWindowAt)
       throw Error('当前会话无法核对目标窗口，请继续预演模式')
-    const focused = this.panel.isFocused()
-    let id = focused ? this.target : this.driver.foreground()
+    const { panel: focused, external } = this.focusState()
+    let id = focused ? this.target : external
     let bounds = this.targetWindowBounds(id)
     if (!bounds && focused) {
       const top = this.driver.topWindowInArea?.(this.area)
@@ -541,7 +553,7 @@ export class Control {
     if (!this.isDisplayValid()) throw Error('显示器已变化，请重新打开电脑控制')
     if (!this.capabilities.focusTracking || !this.driver.windowBounds) return null
     // The poller can be one frame behind. Only the panel borrows the last external focus.
-    const id = this.panel.isFocused() ? this.target : this.driver.foreground()
+    const id = this.focusToken()
     const bounds = this.targetWindowBounds(id)
     if (bounds && !rectsOverlap(bounds, this.area)) {
       // When sharing a second display, the first foreground app can be on the
@@ -570,21 +582,22 @@ export class Control {
     if (!this.capabilities.focusTracking || !this.capabilities.windowActivation) {
       throw Error('Wayland 会话无法确认目标窗口焦点归属，已禁用键盘输入与快捷键注入')
     }
-    if (!this.panel.isFocused()) return
+    if (!this.focusState().panel) return
     const target = this.target
     if (!target) throw Error('请先切换到需要操作的窗口')
     if (this.os === 'win32') {
-      // Activate while the panel still holds Win32 foreground rights; calling
-      // blur() first triggers the foreground lock and rejects SetForegroundWindow.
+      // Win32 activation is asynchronous. Let it finish without a second
+      // deactivation that can send the panel behind the target.
       this.driver.activate(target)
-      if (this.panel.isFocused()) this.panel.blur()
     } else {
       this.panel.blur()
       this.driver.activate(target)
     }
     for (let i = 0; i < 20; i++) {
       await delay(25, signal)
-      if (!this.panel.isFocused() && this.driver.foreground() === target) return
+      const { panel, external } = this.focusState()
+      if (!panel && external === target) return
+      if (this.os === 'win32' && external && external !== target) break
     }
     throw Error('无法确认目标窗口，已取消输入')
   }
@@ -670,7 +683,7 @@ export class Control {
       const checkInput = () => {
         signal.throwIfAborted()
         this.assertDisplay(null, true)
-        if (this.panel.isFocused() || !this.driver.foreground()) throw Error('无法确认输入焦点')
+        if (!this.focusState().external) throw Error('无法确认输入焦点')
         assertFocus?.()
       }
       checkInput()

@@ -131,7 +131,9 @@ export function saveAskPolicy(policy, storage = localStorage) {
 export function askPolicyNote(policy, { dual = false, migrated = false } = {}) {
   const base =
     policy === 'turbo'
-      ? 'Turbo 仅本次会话生效。单脑模式下，文字指令可自动执行点击、输入、拖动、Enter 和 Shift+Enter，也可自动发送普通单行消息。语音指令发送消息、多行消息、密码字段、终端、删除、支付、发布和授权仍需确认。切换共享范围、结束控制或重启即清除。'
+      ? dual
+        ? 'Turbo 仅本次会话生效（双脑）。在独立定位与低风险复核通过后，文字指令可自动执行点击、双击、右击、输入、拖动、Enter 和 Shift+Enter，也可自动发送普通单行消息；复核失败绝不降级，语音指令发送消息、多行消息、密码字段、终端、删除、支付、发布和授权仍需确认。切换共享范围、结束控制或重启即清除。'
+        : 'Turbo 仅本次会话生效。单脑模式下，文字指令可自动执行点击、输入、拖动、Enter 和 Shift+Enter，也可自动发送普通单行消息。语音指令发送消息、多行消息、密码字段、终端、删除、支付、发布和授权仍需确认。切换共享范围、结束控制或重启即清除。'
       : policy === 'smart'
         ? dual
           ? '智能审批（双脑）：仅在独立定位同意、当前动作获低风险票且画面与焦点仍有效时自动执行；复核失败绝不降级，发送与高风险操作始终确认。'
@@ -1532,9 +1534,10 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const axEnabled = canAx && $('launchAx').checked
     const canPolicy = !guideEnabled && !switching && (keyMode || customMode || ready)
     $('launchAskPolicyRow').hidden = !canPolicy
+    const canLaunchTurbo = brain !== 'dual' || (slot !== 'valen' && !!caps?.fastDecider)
     const turboOpt = $('launchAskPolicy').querySelector('[value=turbo]')
-    if (turboOpt) turboOpt.disabled = brain === 'dual'
-    if (brain === 'dual' && $('launchAskPolicy').value === 'turbo') $('launchAskPolicy').value = 'smart'
+    if (turboOpt) turboOpt.disabled = !canLaunchTurbo
+    if (!canLaunchTurbo && $('launchAskPolicy').value === 'turbo') $('launchAskPolicy').value = 'smart'
     const askPolicy = canPolicy ? $('launchAskPolicy').value : 'always'
     const pref = askPolicyPreference()
     $('launchPolicyHint').textContent = canPolicy
@@ -1751,8 +1754,6 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const axTree = !$('launchAxRow').hidden && !$('launchAx').disabled && $('launchAx').checked
     const selectedPolicy =
       !guide && !$('launchAskPolicyRow').hidden ? $('launchAskPolicy').value : 'always'
-    const askPolicy = brain === 'dual' && selectedPolicy === 'turbo' ? 'smart' : selectedPolicy
-    const savePolicy = !guide && !$('launchAskPolicyRow').hidden && (askPolicy === 'always' || askPolicy === 'smart')
     const command = compact && !unlock && $('quickCommand').value.trim()
     $('launchError').hidden = true
     update()
@@ -1789,6 +1790,9 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       }
       const modelSlot = caps.defaultVisionSlot
       if (!modelSlot || selectedDisplayId === '') return
+      const canLaunchTurbo = brain !== 'dual' || (modelSlot !== 'valen' && !!caps?.fastDecider)
+      const askPolicy = !canLaunchTurbo && selectedPolicy === 'turbo' ? 'smart' : selectedPolicy
+      const savePolicy = !guide && !$('launchAskPolicyRow').hidden && (askPolicy === 'always' || askPolicy === 'smart')
       await call('configure', {
         desktop: true,
         mode: 'vision',
