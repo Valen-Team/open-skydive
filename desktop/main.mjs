@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
-import { actionRisk, delay, isAxClick, lowRiskClick, observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
-import { assessSafetyFloor } from '../src/safety-floor.mjs'
-import { checkReplan, checkRisk, confirmListSelection, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, matchObservedLabel, riskReview, routeSpeech } from './dual-brain.mjs'
+import { delay, isAxClick, visibleOnly } from '../src/actions.mjs'
+import { checkReplan, confirmListSelection, createActionAssessor, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
 import { AudioCoordinator, speechEvidence, SpeechTurns } from './duplex.mjs'
@@ -975,7 +974,7 @@ const host = {
     throw new StalePlan('target')
   },
   observeLabel: createLabelObserver(observedFrames, (frame, signal) => ocr.scan(frame, signal, config.ocrLang)),
-  async assessAction(a, task, signal, groupKeyboard) {
+  assessAction: createActionAssessor(async (task, signal) => {
     let scene = decisionScenes.get(task.activity)
     if (!scene) throw Error('没有当前界面，已取消操作')
     if (control && task.inputAt != null && scene.capturedAfter !== task.inputAt) {
@@ -986,41 +985,9 @@ const host = {
       scene.capturedAfter = task.inputAt
       decisionScenes.set(task.activity, scene)
     }
-    if (a.name === 'click' && !a[ocrTarget] && scene.labels?.length) {
-      const matched = matchObservedLabel(a, scene.labels)
-      if (matched) a[observedLabel] = matched
-    }
-    const appName = scene.state?.focusedApp ?? (task.focus != null ? host.focusName(task.focus) : null) ?? null
-    const controlLabel =
-      a[ocrTarget] ??
-      a[observedLabel] ??
-      scene.state?.focusedTarget ??
-      (task.verifiedTarget?.focus != null && task.verifiedTarget.focus === task.focus ? task.verifiedTarget.label : null) ??
-      null
-    const localFloor = assessSafetyFloor(a, {
-      focusName: appName,
-      observedLabel: a[observedLabel],
-      ocrTarget: a[ocrTarget],
-      controlLabel,
-    })
-    const risk = localFloor.blocked
-      ? 'needs_review'
-      : await (task.reviewer?.preparedRisk?.(a, scene) ??
-          checkRisk(fastDecider, {
-            action: a,
-            scene,
-            signal,
-            activity: task.activity,
-            focusName: appName,
-            control: controlLabel,
-          }))
-    signal.throwIfAborted()
-    Object.defineProperty(a, actionRisk, { value: risk, enumerable: false, configurable: true })
-    const reason = riskReview(a, risk, fastProvider.name, groupKeyboard)
-    if (reason) a.review = reason
-    if (a.name === 'click' && risk === 'low' && !localFloor.blocked) a[lowRiskClick] = true
-    return a
-  },
+    const focusName = scene.state?.focusedApp ?? (task.focus != null ? host.focusName(task.focus) : null)
+    return { scene, focusName, decide: fastDecider, provider: fastProvider.name }
+  }),
   async revalidatePlan(a, task, signal) {
     const planned = decisionScenes.get(task.activity)
     if (!planned?.evidence) return false

@@ -862,8 +862,9 @@ function configure(settings) {
   const activePolicy = cfg.askPolicy || (cfg.turbo ? 'turbo' : cfg.autoOrdinary ? 'smart' : 'always')
   $('panelPolicy').hidden = !canPanelPolicy
   if (canPanelPolicy) {
-    $('panelPolicy').querySelector('[value=turbo]').disabled = cfg.brain === 'dual'
-    $('panelPolicy').value = cfg.brain === 'dual' && activePolicy === 'turbo' ? 'smart' : activePolicy
+    const canPanelTurbo = cfg.brain !== 'dual' || !!cfg.fastDecision
+    $('panelPolicy').querySelector('[value=turbo]').disabled = !canPanelTurbo
+    $('panelPolicy').value = !canPanelTurbo && activePolicy === 'turbo' ? 'smart' : activePolicy
     $('panelPolicy').dataset.policy = $('panelPolicy').value
     $('panelPolicy').title = askPolicyNote($('panelPolicy').value, { dual: cfg.brain === 'dual' })
   }
@@ -968,9 +969,10 @@ function notice() {
     ? axDisclosure(caps, { modelName: model?.model, endpoint: axEndpoint, area, dual })
     : ''
   $('askPolicyBox').hidden = !desktop || !model || $('guide').checked
+  const canDualTurbo = !dual || (mode !== 'valen' && !!caps.fastDecider)
   const turboOption = $('askPolicy').querySelector('[value=turbo]')
-  if (turboOption) turboOption.disabled = dual
-  if (dual && $('askPolicy').value === 'turbo') $('askPolicy').value = 'smart'
+  if (turboOption) turboOption.disabled = !canDualTurbo
+  if (!canDualTurbo && $('askPolicy').value === 'turbo') $('askPolicy').value = 'smart'
   const askPolicy = !$('askPolicyBox').hidden ? $('askPolicy').value : 'always'
   const pref = askPolicyPreference()
   $('askPolicyNote').textContent = !$('askPolicyBox').hidden
@@ -1192,6 +1194,7 @@ function showSettings(desktop = cfg.desktop) {
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
   $('backgroundBrowser').checked = cfg.backgroundBrowser === true
   notice()
+  $('closeSettings').focus({ preventScroll: true })
   if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
 }
@@ -3924,7 +3927,8 @@ $('apply').onclick = async () => {
     const continuous = !verifyGoal && canRunSteps() && $('continuous').checked
     const brain = $('brainBox').hidden ? 'single' : $('brain').value
     const rawPolicy = !$('askPolicyBox').hidden ? $('askPolicy').value : 'always'
-    const askPolicy = brain === 'dual' && rawPolicy === 'turbo' ? 'smart' : rawPolicy
+    const canDualTurbo = brain !== 'dual' || (choice !== 'valen' && !!caps.fastDecider)
+    const askPolicy = !canDualTurbo && rawPolicy === 'turbo' ? 'smart' : rawPolicy
     await call('configure', {
       displayId: selectedDisplayId,
       region,
@@ -4011,9 +4015,6 @@ $('display').onchange = () => {
 $('moveTakeover').onchange = notice
 $('brain').onchange = () => {
   $('axTree').checked = false
-  if ($('brain').value === 'dual' && $('askPolicy').value === 'turbo') {
-    $('askPolicy').value = preferredAskPolicy()
-  }
   notice()
 }
 for (const id of ['askPolicy', 'verifyGoal', 'quick', 'backgroundBrowser']) $(id).onchange = notice
@@ -4200,7 +4201,8 @@ $('panelBrain').onclick = () => {
 $('panelPolicy').onchange = () => {
   if (!cfg.desktop || cfg.guide) return
   const raw = $('panelPolicy').value
-  const nextPolicy = cfg.brain === 'dual' && raw === 'turbo' ? 'smart' : raw
+  const canPanelTurbo = cfg.brain !== 'dual' || !!cfg.fastDecision
+  const nextPolicy = !canPanelTurbo && raw === 'turbo' ? 'smart' : raw
   if (nextPolicy === 'always' || nextPolicy === 'smart') saveAskPolicy(nextPolicy)
   call('configure', {
     ...cfg,

@@ -431,6 +431,30 @@ export function isVerifiedSearchContext(ctx = {}) {
   return ctx.focus != null && isSearchControl(ctx.axFocusedControl)
 }
 
+export function canUseTurboSend(config, ctx = {}, { ignoreRisk = false } = {}) {
+  const explicitPolicy = isValidAskPolicy(config?.askPolicy) ? config.askPolicy : null
+  const isFlow = Boolean(ctx.flow || ctx.workflow)
+  const dualOk = config?.brain !== 'dual' || (Boolean(config?.fastDecision) && (ignoreRisk || ctx.risk === 'low'))
+  const singleOk = config?.brain !== 'single' || !ctx.crossCheck
+  return Boolean(
+    explicitPolicy === 'turbo' &&
+      config?.turboAutoSend !== false &&
+      config?.mode === 'vision' &&
+      (config?.brain === 'single' || config?.brain === 'dual') &&
+      !config?.guide &&
+      !config?.dryRun &&
+      dualOk &&
+      singleOk &&
+      ctx.focus != null &&
+      (ignoreRisk || ctx.risk !== 'unknown') &&
+      !ctx.local &&
+      !ctx.external &&
+      !ctx.voice &&
+      !ctx.live &&
+      !isFlow,
+  )
+}
+
 export function evaluateApproval(a, config, ctx = {}) {
   const visible = ['mark', 'arrow', 'draw', 'clear', 'wait', 'movePanel', 'done'].includes(a.name)
   const explicitPolicy = isValidAskPolicy(config.askPolicy) ? config.askPolicy : null
@@ -456,25 +480,11 @@ export function evaluateApproval(a, config, ctx = {}) {
   }
 
   const isFlow = Boolean(ctx.flow || ctx.workflow)
-  const allowTurboSend =
-    explicitPolicy === 'turbo' &&
-    config.turboAutoSend !== false &&
-    config.mode === 'vision' &&
-    config.brain === 'single' &&
-    !config.guide &&
-    !config.fastDecision &&
-    ctx.focus != null &&
-    ctx.risk !== 'unknown' &&
-    !ctx.crossCheck &&
-    !ctx.local &&
-    !ctx.external &&
-    !ctx.voice &&
-    !ctx.live &&
-    !isFlow
+  const allowTurboSend = canUseTurboSend(config, { ...ctx, flow: isFlow })
 
   // Stage ②: Unwaivable safety floor across all three policies.
-  // Session-only single-brain Turbo permits ordinary message sends while still
-  // enforcing password/secret, terminal, protected, destructive, payment, publish and auth gates.
+  // Session-only Turbo permits ordinary message sends while still enforcing
+  // password/secret, terminal, protected, destructive, payment, publish and auth gates.
   // Workflow replays (flow: true) and voice-triggered flows NEVER receive Turbo auto-send.
   const floor = assessSafetyFloor(a, { ...ctx, flow: isFlow, allowTurboSend })
   if (floor.blocked) {
@@ -623,14 +633,28 @@ export function evaluateApproval(a, config, ctx = {}) {
     }
   }
 
-  // Turbo policy (session-only, single-brain desktop vision):
+  // Turbo policy (session-only, Single or Dual desktop vision):
   // Runs ordinary interactions, message sends, and Enter/Shift+Enter automatically.
+  // In Dual mode, clicks still require independent reviewer cross-check, and when
+  // fastDecision is enabled every action still requires a verified low-risk verdict.
   // Hard safety floor still blocks flagged reviews, protectedRects, sensitive/secret
   // fields, terminals, destructive/payment/publish/auth actions, multiline type, and dangerous shortcuts.
   if (policy === 'turbo') {
-    const canTurboBrain = config.brain === 'single' && !ctx.crossCheck
     let ok = false
-    if (canTurboBrain) {
+    if (config.brain === 'dual') {
+      // Never downgrade to single-brain Turbo when fastDecision is absent or risk is not verified low.
+      if (config.fastDecision && ctx.risk === 'low') {
+        if (a.name === 'click' || a.name === 'doubleClick' || a.name === 'rightClick') {
+          ok = Boolean(ctx.crossCheck && !ctx.ocrTarget && !ctx.axClick)
+        } else if (a.name === 'type') {
+          ok = ctx.focus != null
+        } else if (a.name === 'key') {
+          ok = safeKey || allowTurboSend
+        } else if (a.name === 'drag') {
+          ok = ctx.focus != null
+        }
+      }
+    } else if (config.brain === 'single' && !ctx.crossCheck) {
       if (a.name === 'click' || a.name === 'doubleClick' || a.name === 'rightClick') {
         ok = !ctx.ocrTarget && (!ctx.axClick || hasLocalClickEvidence(a, ctx))
       } else if (a.name === 'type') {
