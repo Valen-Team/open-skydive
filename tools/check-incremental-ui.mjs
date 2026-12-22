@@ -1698,7 +1698,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await dockHeight(), reserved)
   assert.equal(clampY(await dockHeight()), startY)
   await $('allow').click()
-  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 41, accept: true })
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 41, accept: true, verifyInput: false })
   await emit('state', { phase: 'thinking', text: '正在核对目标…', checkingTarget: true })
   assert.equal(await dockHeight(), reserved)
   await emit('state', { phase: 'running', text: '点击 (340, 225)' })
@@ -1716,6 +1716,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.keyboard.press('Enter')
   assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 42, accept: true })
   assert.equal(await dockHeight(), reserved)
+
+  // Windows text verification is explicit and belongs to one approval only.
+  await emit('state', { phase: 'review', id: 43, text: '输入文字', verifyInputAvailable: true })
+  assert(await $('verifyInputOption').isVisible())
+  assert.equal(await $('verifyInput').isChecked(), false)
+  await $('verifyInput').check()
+  await $('allow').click()
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 43, accept: true, verifyInput: true })
+  await emit('state', { phase: 'review', id: 44, text: '输入文字', verifyInputAvailable: true })
+  assert.equal(await $('verifyInput').isChecked(), false)
 
   // Settings scope/model/region changes revoke AX opt-in so consent is never inherited; streaming AX keeps incremental/continuous while disabling prelocate.
   await page.evaluate(() => { window.macPermissions = { accessibility: false, screen: true } })

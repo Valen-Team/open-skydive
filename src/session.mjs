@@ -296,7 +296,8 @@ function claimedAction(goal, answer) {
 function checkModelStep(task, a, config) {
   if (a.name === 'done') {
     const acted = task.history.some(isInput)
-    if (acted && (task.before == null || task.frame == null || task.before === task.frame))
+    if (acted && !task.recoveredVerified &&
+        (task.before == null || task.frame == null || task.before === task.frame))
       throw Error('未观察到界面变化，无法确认操作结果，请检查屏幕')
     if (
       config.desktop &&
@@ -875,6 +876,24 @@ export class Session {
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
+      if (reason !== 'takeover') {
+        const token = this.task.interruptedInput?.token ?? this.task.inputRecoveryToken
+        if (token != null) this.host.releaseInputRecovery?.(token)
+        this.task.interruptedInput = null
+        this.task.inputRecoveryToken = null
+        this.task.inputRecoveryAuth = null
+      }
+      if (reason === 'takeover' && this.task.inputInFlight &&
+          this.task.dispatchedAction && !this.task.interruptedInput) {
+        this.task.interruptedInput = {
+          action: this.task.dispatchedAction,
+          progress: this.task.inputProgress ? { ...this.task.inputProgress } : null,
+          focus: this.task.dispatchedFocus,
+          token: this.task.inputRecoveryToken,
+          authorization: this.task.inputRecoveryAuth,
+          settled: false,
+        }
+      }
       if (this.task.localControlAction) this.host.invalidateControlNumbers?.(reason)
       if (this.task.live) {
         const acted = !this.config.dryRun && this.task.history.some(isInput)
@@ -1012,9 +1031,8 @@ export class Session {
     // model's stale coordinates. Offline commands retain their pending steps.
     // We cannot know whether an interrupted input landed or changed focus.
     // Never replay it or continue typing into an uncertain target.
-    if (this.task.inputInFlight) {
-      if (clicks.has(this.task.inputInFlight)) return this.stop('点击已中断，请重新下令')
-      return this.stop('操作已中断，请重新下令')
+    if (this.task.interruptedInput || this.task.inputInFlight) {
+      return this.recoverInterruptedInput()
     }
     if (this.task.checkpoint) {
       if (Math.max(this.task.rounds, this.task.spentRounds ?? 0) >= this.task.roundLimit) {
@@ -1036,6 +1054,106 @@ export class Session {
     return this.advance()
   }
 
+  async recoverInterruptedInput() {
+    const task = this.task
+    if (!task || this.state.phase !== 'paused' || task.recovering) return
+    const interrupted = task.interruptedInput
+    if (!interrupted?.settled || !interrupted.action) {
+      this.update('paused', '原操作结果尚未确认，请检查后继续', { recovery: { status: 'uncertain' } })
+      return
+    }
+    if (typeof this.host.checkInputRecovery !== 'function') {
+      this.update('paused', '当前环境无法核验原操作，请检查或接管', { recovery: { status: 'uncertain' } })
+      return
+    }
+    task.recovering = true
+    const controller = (this.controller = new AbortController())
+    try {
+      const evidence = await untilAbort(
+        this.host.checkInputRecovery(interrupted, controller.signal),
+        controller.signal,
+      )
+      controller.signal.throwIfAborted()
+      if (this.task !== task || this.state.phase !== 'paused') return
+      if (evidence?.status === 'prefix' && interrupted.action.name === 'type' &&
+          interrupted.token != null && Number.isInteger(evidence.prefixLength)) {
+        const chars = Array.from(interrupted.action.text)
+        const prefixLength = evidence.prefixLength
+        if (prefixLength <= 0 || prefixLength >= chars.length) {
+          this.update('paused', '输入前缀无法确认，请检查或接管', { recovery: { status: 'uncertain' } })
+          return
+        }
+        const suffix = chars.slice(prefixLength).join('')
+        await untilAbort(this.ask(
+          { name: 'type', text: suffix, review: '只补输经核验缺少的文字' },
+          controller.signal,
+          { required: true, countdownAllowed: false, recoveryApproval: true },
+        ), controller.signal)
+        controller.signal.throwIfAborted()
+        if (this.task !== task) return
+        const fresh = await untilAbort(this.host.checkInputRecovery(interrupted, controller.signal), controller.signal)
+        controller.signal.throwIfAborted()
+        if (fresh?.status !== 'prefix' || fresh.prefixLength !== prefixLength ||
+            (interrupted.focus != null && this.host.focusToken?.() !== interrupted.focus)) {
+          this.update('paused', '输入位置已变化，请检查或接管', { recovery: { status: 'uncertain' } })
+          return
+        }
+        interrupted.settled = false
+        try {
+          await this.host.perform(
+            { name: 'type', text: suffix },
+            { ...this.config },
+            controller.signal,
+            () => {
+              controller.signal.throwIfAborted()
+              if (this.task !== task || this.host.focusToken?.() !== interrupted.focus)
+                throw Error('输入目标已变化')
+            },
+          )
+        } finally {
+          interrupted.settled = true
+        }
+        controller.signal.throwIfAborted()
+        const after = await untilAbort(this.host.checkInputRecovery(interrupted, controller.signal), controller.signal)
+        controller.signal.throwIfAborted()
+        if (after?.status !== 'complete') {
+          this.update('paused', '补输结果尚未核实，请检查或接管', { recovery: { status: 'uncertain' } })
+          return
+        }
+      } else if (evidence?.status !== 'complete') {
+        this.update('paused', '原操作仍需人工核对', { recovery: { status: 'uncertain' } })
+        return
+      }
+      // The effect is visible. Retire the old action without dispatching it again.
+      task.history.push(interrupted.action)
+      task.spentSteps = (task.spentSteps ?? 0) + 1
+      task.recoveredVerified = true
+      task.inputInFlight = null
+      task.inputProgress = null
+      if (interrupted.token != null) this.host.releaseInputRecovery?.(interrupted.token)
+      task.inputRecoveryToken = null
+      task.inputRecoveryAuth = null
+      task.interruptedInput = null
+      task.dispatchedAction = null
+      task.dispatchedFocus = null
+      task.pending = []
+      task.turn?.abort()
+      task.turn = null
+      task.priorEvidence = null
+      task.evidence = null
+      task.frame = null
+      task.unchangedConsecutive = 0
+      this.controller = null
+      return this.advance()
+    } catch (error) {
+      if (!controller.signal.aborted && this.task === task)
+        this.update('paused', '核验失败，请检查或接管', { recovery: { status: 'uncertain' } })
+    } finally {
+      if (this.controller === controller) this.controller = null
+      task.recovering = false
+    }
+  }
+
   resolveWorkflowDisambiguation(candidateId) {
     const wf = this.task?.workflow
     if (this.state.phase !== 'paused' || !wf?.disambiguation) return
@@ -1046,7 +1164,7 @@ export class Session {
     return this.resume()
   }
 
-  review(id, accept) {
+  review(id, accept, { verifyInput = false } = {}) {
     if (!this.approval || this.approval.id !== id) return
     if (!accept) {
       settleLiveTask(this.task, {
@@ -1057,15 +1175,18 @@ export class Session {
       })
       return this.stop('已取消操作', 'user_rejected')
     }
-    const { resolve } = this.approval
+    const { resolve, verifyInputAvailable } = this.approval
     this.approval = null
-    resolve()
+    resolve({ verifyInput: verifyInputAvailable && verifyInput === true, approvalId: id })
   }
 
-  ask(a, signal, { grouped, required, messageReview, backgroundApproval, countdownAllowed = true, reviewReason = '' } = {}) {
+  ask(a, signal, { grouped, required, messageReview, backgroundApproval, recoveryApproval, countdownAllowed = true, reviewReason = '' } = {}) {
     return new Promise((resolve, reject) => {
       const id = ++this.seq
-      const countdownMs = !required && !backgroundApproval && countdownAllowed && canCountdown(a, this.config) ? this.countdownMs : 0
+      const verifyInputAvailable = a.name === 'type' && this.config.desktop &&
+        !this.config.dryRun && !this.config.guide &&
+        !grouped && !recoveryApproval && typeof this.host.captureInputRecovery === 'function'
+      const countdownMs = !verifyInputAvailable && !required && !backgroundApproval && countdownAllowed && canCountdown(a, this.config) ? this.countdownMs : 0
       let timer = null
       const clear = () => {
         if (timer) {
@@ -1081,11 +1202,12 @@ export class Session {
       signal.addEventListener('abort', cancel, { once: true })
       this.approval = {
         id,
+        verifyInputAvailable,
         clear,
-        resolve() {
+        resolve(value) {
           clear()
           signal.removeEventListener('abort', cancel)
-          resolve()
+          resolve(value)
         },
       }
       if (countdownMs > 0) {
@@ -1102,6 +1224,7 @@ export class Session {
         id,
         review: a.review || reviewReason || '',
         countdownMs,
+        ...(verifyInputAvailable && { verifyInputAvailable: true }),
         ...(grouped && { taskReview: true, kind: a.name }),
         ...(messageReview && { messageReview }),
         ...(backgroundApproval && { backgroundApproval }),
@@ -2293,6 +2416,7 @@ export class Session {
         // Do not mistake our own annotation for an obscured click target.
         if (visibleOnly.has(a.name)) task.turn.target = undefined
       }
+      let inputReview
       if (review) {
         if (task.flow?.hold) await task.flow.wait(signal, true)
         assertFocus()
@@ -2314,7 +2438,8 @@ export class Session {
           countdownAllowed: decision.allowCountdown,
           reviewReason: decision.reviewReason,
           messageReview: a.messageReview,
-        }).then(() => {
+        }).then((answer) => {
+          inputReview = answer
           signal.throwIfAborted()
           this.host.timing?.('approval', start)
           if (crossCheck) this.update('thinking', '正在核对点击位置…', { checkingTarget: true })
@@ -2405,6 +2530,21 @@ export class Session {
         if (!guardVoice || (epoch === task.voiceEpoch && this.voiceHold?.task !== task)) break
       }
       assertFocus()
+      if (inputReview?.verifyInput && a.name === 'type') {
+        task.inputRecoveryAuth = {
+          granted: true,
+          taskId: String(task.recoveryTaskId ??= ++this.seq),
+          approvalId: inputReview.approvalId,
+        }
+        const capture = await untilAbort(
+          this.host.captureInputRecovery({ action: a, focus, authorization: task.inputRecoveryAuth, signal }),
+          signal,
+        )
+        signal.throwIfAborted()
+        assertFocus()
+        if (capture?.status === 'captured') task.inputRecoveryToken = capture.token
+        else task.inputRecoveryAuth = null
+      }
       if (axClick && !resolveAxBinding(a, task.axContext)) throw new StalePlan('ax')
       if (startApproval && review) {
         this.#setApprovedFocus(focus)
@@ -2416,7 +2556,12 @@ export class Session {
         task.previousBatch = signature
       }
       // Dequeue before dispatch so a partially delivered key or drag isn't replayed.
+      task.recoveredVerified = false
       task.inputInFlight = !cfg.dryRun && isInput(a) ? a.name : null
+      if (task.inputInFlight) {
+        task.dispatchedAction = a
+        task.dispatchedFocus = focus
+      }
       const inputProgress = task.inputInFlight === 'type'
         ? { dispatched: 0, total: Array.from(a.text).length, uncertain: false, complete: false }
         : null
@@ -2541,6 +2686,10 @@ export class Session {
         } catch (error) {
           if (!dispatch?.controller.signal.aborted || this.voiceHold?.task !== task) throw error
         } finally {
+          if (task.interruptedInput?.action === a) {
+            task.interruptedInput.settled = true
+            task.interruptedInput.progress = inputProgress ? { ...inputProgress } : null
+          }
           if (task.dispatch === dispatch) task.dispatch = null
           progressOpen = false
           if (axClick) {
@@ -2628,6 +2777,11 @@ export class Session {
       // An interrupted verification must never make Resume repeat a dispatched input.
       task.inputInFlight = null
       task.inputProgress = null
+      if (task.inputRecoveryToken != null) this.host.releaseInputRecovery?.(task.inputRecoveryToken)
+      task.inputRecoveryToken = null
+      task.inputRecoveryAuth = null
+      task.dispatchedAction = null
+      task.dispatchedFocus = null
       // Keep only risk flags across clicks, scrolling and cursor movement. A failed
       // or rejected action must never clear the pending draft or count as a send.
       if (explicitPolicy === 'turbo') {

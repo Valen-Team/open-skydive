@@ -39,6 +39,7 @@ const sources = {
     'ax-linux.mjs',
     'ax-macos.mjs',
     'ax-windows.mjs',
+    'windows-input-verifier.mjs',
     'ax-worker.mjs',
     'ax.mjs',
     'background-browser.mjs',

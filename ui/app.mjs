@@ -664,6 +664,11 @@ function render(state) {
   }
   $('resume').hidden = phase !== 'paused' || Boolean(disambigCandidates)
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase)
+  $('verifyInputOption').hidden = !review || !state.verifyInputAvailable
+  if (!review || reviewId !== state.id) $('verifyInput').checked = false
+  $('verifyInputOption').lastChild.textContent = en
+    ? ' Allow local verification of this input if interrupted'
+    : ' 允许在本机核验本次输入，以便中断后继续'
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
     const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
@@ -4253,7 +4258,11 @@ $('forget').onclick = () => {
 $('dismiss').onclick = () => {
   $('feedback').hidden = true
 }
-$('allow').onclick = () => call('review', { id: reviewId, accept: true })
+$('allow').onclick = () => call('review', {
+  id: reviewId,
+  accept: true,
+  verifyInput: !$('verifyInputOption').hidden && $('verifyInput').checked,
+})
 $('deny').onclick = () => call('review', { id: reviewId, accept: false })
 $('pause').onclick = () => call('pause')
 $('panelBrain').onclick = () => {
