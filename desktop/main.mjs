@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
 import { actionRisk, delay, isAxClick, lowRiskClick, observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
 import { assessSafetyFloor } from '../src/safety-floor.mjs'
 import { checkReplan, checkRisk, confirmListSelection, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, matchObservedLabel, riskReview, routeSpeech } from './dual-brain.mjs'
@@ -455,7 +456,7 @@ async function observeFrame(task, signal, compact) {
   return frame
 }
 
-const focusToken = () => control && (win.isFocused() ? control.target : control.driver.foreground())
+const focusToken = () => control && control.focusToken()
 const targets = new ControlIndex({
   focus: focusToken,
   capture: (signal) => image(signal, true),
@@ -1367,7 +1368,40 @@ function escapeSession() {
 }
 
 const guideEscape = createGuideEscape(globalShortcut, escapeSession)
+let panelRefresh
+function checkPanelOrder(repair) {
+  if ((!control && !standby) || selecting || trayController?.isHidden()) return
+  try {
+    repair(win)
+  } catch (error) {
+    console.warn('Panel z-order refresh failed', error.message)
+  }
+}
+
+function refreshPanelOrder() {
+  if (process.platform !== 'win32' || (!control && !standby) || panelRefresh) return
+  // Defer until the native focus/overlay transition has completed.
+  panelRefresh = setTimeout(() => {
+    panelRefresh = null
+    checkPanelOrder(raiseWindowsPanel)
+  }, 35)
+}
+
+let focusedReview
 const session = new Session(host, (state) => {
+  if (['review', 'paused', 'done', 'error'].includes(state.phase)) refreshPanelOrder()
+  if (
+    process.platform === 'win32' &&
+    control &&
+    state.phase === 'review' &&
+    !state.countdownMs &&
+    state.id !== focusedReview &&
+    !selecting &&
+    !trayController?.isHidden()
+  ) {
+    focusedReview = state.id
+    control.focusForReview(session.task?.focus)
+  }
   const needsEscape = control && !control.capabilities.keyState && state.walkthrough?.active && !state.walkthrough.paused
   const registered = guideEscape(needsEscape)
   if (needsEscape && !registered) state = { ...state, walkthrough: { ...state.walkthrough, escapeUnavailable: true } }
@@ -1398,6 +1432,7 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
     overlay.webContents.send('mark', { name: 'overlayVisibility', hidden: false })
     overlay.setOpacity?.(1)
     overlay.showInactive?.()
+    refreshPanelOrder()
   },
 })
 
@@ -2200,6 +2235,7 @@ function makePanel() {
     if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
       currentOverlay.setBounds(control.area)
       currentOverlay.showInactive()
+      refreshPanelOrder()
       overlayReady = true
       const queued = pendingOverlayMarks
       pendingOverlayMarks = []
@@ -2924,12 +2960,14 @@ function register() {
             const area = (control?.display ?? screen.getPrimaryDisplay()).workArea
             const bounds = win.getBounds()
             const height = Math.min(area.height, Math.max(82, Math.ceil(data)))
-            if (height !== bounds.height)
+            if (height !== bounds.height) {
               win.setBounds({
                 ...bounds,
                 height,
                 y: Math.min(bounds.y, area.y + area.height - height),
               })
+              refreshPanelOrder()
+            }
           }
           break
         case 'anchors':
@@ -3154,6 +3192,10 @@ function register() {
           break
         case 'review':
           stopSpeaking('review')
+          // Account for the confirmation click while the panel still owns
+          // focus, before resolving the approval and restoring the target.
+          if (data.accept === true && data.id === session.approval?.id &&
+              process.platform === 'win32' && control?.focusState().panel) control.observe()
           session.review(data.id, data.accept === true)
           break
         case 'pause':
@@ -3288,6 +3330,24 @@ else app.whenReady().then(async () => {
     webPreferences: prefs('preload.cjs'),
   })
   restrict(win)
+  if (process.platform === 'win32') {
+    // A later native reorder can drop WS_EX_TOPMOST without another blur.
+    // Inspect the actual HWND, leaving other topmost windows alone.
+    let watch
+    const stopWatching = () => {
+      clearInterval(watch)
+      watch = null
+    }
+    win.on('blur', () => {
+      if (watch || (!control && !standby)) return
+      watch = setInterval(() => {
+        if (!control && !standby) return stopWatching()
+        checkPanelOrder(maintainWindowsPanel)
+      }, 400)
+      watch.unref()
+    })
+    for (const event of ['focus', 'hide', 'minimize', 'closed']) win.on(event, stopWatching)
+  }
   const { source, unreadable } = setup.status()
   // Size the window before first paint. Only explicit consent constructs Control or an overlay.
   standby = process.platform !== 'darwin' && !unreadable && (source === 'locked' || !!defaultVisionSlot(config))
@@ -3452,6 +3512,7 @@ else app.whenReady().then(async () => {
     dispose()
   })
   win.on('blur', () => {
+    refreshPanelOrder()
     if (recordingShortcuts) setShortcutRecording(false)
   })
   win.on('hide', () => {
@@ -3466,9 +3527,11 @@ else app.whenReady().then(async () => {
     if (!mic) speech.close()
   })
   win.on('show', () => {
+    refreshPanelOrder()
     if (standby || control || practiceReady) warmSpeech()
   })
   win.on('restore', () => {
+    refreshPanelOrder()
     if (standby || control || practiceReady) warmSpeech()
   })
   app.on('activate', () => trayController.reveal())
