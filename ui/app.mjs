@@ -1192,6 +1192,7 @@ function showSettings(desktop = cfg.desktop) {
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
   $('backgroundBrowser').checked = cfg.backgroundBrowser === true
   notice()
+  $('closeSettings').focus({ preventScroll: true })
   if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
 }

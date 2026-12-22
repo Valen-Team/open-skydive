@@ -18,6 +18,8 @@ Make the poster butter yellow, move the date to August 24, and put the sticker o
 
 Check the yellow background, **08.24** and the sticker. **Export** saves an editable `.excalidraw` file. Click **×** to return. This exercise uses local rules. [Watch the first-run recording](media/first-run-en.mp4?raw=true)
 
+To navigate **Settings** with the keyboard, press **Enter** on the settings button, then **Tab** to move from **Close settings** to the first setting. **Esc** closes the panel and returns focus to the button that opened it.
+
 ## 2. Control a browser page without an API key
 
 Use macOS, Windows or Linux X11 for this keyboard exercise. [Wayland](#linux) does not support keyboard input.
