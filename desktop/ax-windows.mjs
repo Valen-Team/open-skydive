@@ -126,15 +126,12 @@ const PASSTHROUGH_ROLES = new Set([
   WIN_CONTROL_TYPE.GROUP,
   WIN_CONTROL_TYPE.CUSTOM,
 ])
-// Guaranteed non-actionable leaf control types that do not host actionable descendants.
+// Text may contain links (including in tooltips), and scroll bars can host buttons.
 const LEAF_CONTROL_TYPES = new Set([
-  WIN_CONTROL_TYPE.TEXT,
   WIN_CONTROL_TYPE.IMAGE,
   WIN_CONTROL_TYPE.SEPARATOR,
   WIN_CONTROL_TYPE.THUMB,
-  WIN_CONTROL_TYPE.SCROLL_BAR,
   WIN_CONTROL_TYPE.PROGRESS_BAR,
-  WIN_CONTROL_TYPE.TOOL_TIP,
 ])
 
 // {FF48DBA4-60EF-4201-AA87-54103EEF594E}
@@ -364,29 +361,26 @@ function resolveForegroundWindow(api, pid, onScreen, options) {
   }
 }
 
-function readChildren(api, ref, budget) {
-  if (typeof api.getChildren === 'function') {
-    if (budget.expired()) return { refs: null, timedOut: true }
-    const refs = api.getChildren(ref, MAX_CHILDREN_PER_NODE)
-    if (budget.expired()) {
-      releaseAll(api, refs)
-      return { refs: null, timedOut: true }
-    }
-    return { refs: Array.isArray(refs) && refs.length ? refs : null, timedOut: false }
-  }
+function walkChildren(api, ref, maxChildren, budget) {
   const refs = []
-  let cursor = api.getFirstChild(ref)
-  while (cursor && refs.length < MAX_CHILDREN_PER_NODE) {
-    if (budget.expired()) {
-      api.release(cursor)
-      for (const r of refs) api.release(r)
-      return { refs: null, timedOut: true }
-    }
-    refs.push(cursor)
-    cursor = api.getNextSibling(cursor)
+  while (refs.length < maxChildren && !budget?.expired()) {
+    const child = refs.length ? api.getNextSibling(refs.at(-1)) : api.getFirstChild(ref)
+    if (!child) break
+    refs.push(child)
   }
-  if (cursor) api.release(cursor)
-  return { refs: refs.length ? refs : null, timedOut: false }
+  return refs
+}
+
+function readChildren(api, ref, budget) {
+  if (budget.expired()) return { refs: null, timedOut: true }
+  const refs = api.getChildren
+    ? api.getChildren(ref, MAX_CHILDREN_PER_NODE, budget)
+    : walkChildren(api, ref, MAX_CHILDREN_PER_NODE, budget)
+  if (budget.expired()) {
+    releaseAll(api, refs)
+    return { refs: null, timedOut: true }
+  }
+  return { refs: refs?.length ? refs : null, timedOut: false }
 }
 
 function releaseAll(api, refs) {
@@ -1406,18 +1400,9 @@ export function winAxApi(koffiRef = null) {
         return { ref: null }
       }
     },
-    getChildren(elem, maxChildren = MAX_CHILDREN_PER_NODE) {
+    getChildren(elem, maxChildren = MAX_CHILDREN_PER_NODE, budget) {
       if (!ensureInit() || closed || !elem) return []
-      if (!cacheReq) {
-        const refs = []
-        let cursor = this.getFirstChild(elem)
-        while (cursor && refs.length < maxChildren) {
-          refs.push(cursor)
-          cursor = this.getNextSibling(cursor)
-        }
-        if (cursor) this.release(cursor)
-        return refs
-      }
+      if (!cacheReq) return walkChildren(this, elem, maxChildren, budget)
       let target = elem
       let ownedTarget = false
       let arr = null
@@ -1429,14 +1414,16 @@ export function winAxApi(koffiRef = null) {
           if (hrUpd < 0 || !outUpd[0]) return []
           target = outUpd[0]
           ownedTarget = true
+          if (budget?.expired()) return []
         }
         const outArr = [null]
         const hrArr = vtableFn(target, 19, protos.getPtrProp)(target, outArr)
         if (hrArr < 0 || !outArr[0]) return []
         arr = outArr[0]
+        if (budget?.expired()) return []
         const lenRes = getIntSlot(arr, 3)
         const len = lenRes.hr >= 0 ? Math.min(lenRes.value, maxChildren) : 0
-        for (let i = 0; i < len; i++) {
+        for (let i = 0; i < len && !budget?.expired(); i++) {
           const outEl = [null]
           const hrEl = vtableFn(arr, 4, protos.getArrayElem)(arr, i, outEl)
           if (hrEl >= 0 && outEl[0]) {

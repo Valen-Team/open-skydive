@@ -994,7 +994,7 @@ test('hitTest accepts hosted child PIDs (UWP ApplicationFrameHost / Chromium sub
   assert.equal(api.doubleReleases, 0)
 })
 
-test('snapshot avoids duplicate root getElementInfo, uses batched getChildren, and skips leaf control children', () => {
+test('batched snapshots keep links in text and scroll bar buttons while skipping leaf images', () => {
   const nodes = new Map([
     [
       'win1',
@@ -1003,7 +1003,7 @@ test('snapshot avoids duplicate root getElementInfo, uses batched getChildren, a
         hwnd: '1001',
         pid: 5000,
         rect: AREA,
-        children: ['lbl', 'img', 'btn'],
+        children: ['lbl', 'img', 'btn', 'bar'],
       },
     ],
     [
@@ -1012,9 +1012,22 @@ test('snapshot avoids duplicate root getElementInfo, uses batched getChildren, a
         parent: 'win1',
         controlType: WIN_CONTROL_TYPE.TEXT,
         name: 'Heading',
+        children: ['link'],
         rect: { x: 20, y: 20, width: 120, height: 24 },
       },
     ],
+    ['link', {
+      parent: 'lbl', controlType: WIN_CONTROL_TYPE.HYPERLINK, name: 'Read more',
+      rect: { x: 24, y: 20, width: 80, height: 24 },
+    }],
+    ['bar', {
+      parent: 'win1', controlType: WIN_CONTROL_TYPE.SCROLL_BAR, children: ['down'],
+      rect: { x: 200, y: 20, width: 20, height: 200 },
+    }],
+    ['down', {
+      parent: 'bar', controlType: WIN_CONTROL_TYPE.BUTTON, name: 'Scroll down',
+      rect: { x: 200, y: 200, width: 20, height: 20 },
+    }],
     [
       'img',
       {
@@ -1046,15 +1059,14 @@ test('snapshot avoids duplicate root getElementInfo, uses batched getChildren, a
 
   const snap = createWindowsAxReader(api).snapshot({ pid: 5000, area: AREA })
   assert.equal(snap.ok, true)
-  assert.equal(snap.observation.candidates.length, 1)
-  assert.equal(snap.observation.candidates[0].name, 'Save')
+  assert.deepEqual(snap.observation.candidates.map((c) => c.name).sort(), ['Read more', 'Save', 'Scroll down'])
 
   // Root getElementInfo must be called only once (reused at depth 0).
   const rootInfoCalls = api.calls.filter(([fn, id]) => fn === 'getElementInfo' && id === 'win1')
   assert.equal(rootInfoCalls.length, 1)
-  // Batched getChildren used instead of getFirstChild/getNextSibling, and skipped for leaf TEXT/IMAGE nodes.
+  // An image is a leaf, but text and scroll bars can contain actionable children.
   assert.equal(api.calls.some(([fn]) => fn === 'getFirstChild' || fn === 'getNextSibling'), false)
-  assert.deepEqual(batchedCalls, ['win1', 'btn'])
+  assert.deepEqual(batchedCalls, ['win1', 'lbl', 'btn', 'bar', 'link', 'down'])
   assert.equal(api.activeRefs, 0)
   assert.equal(api.doubleReleases, 0)
 })
@@ -1147,6 +1159,7 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
   {
     const slotsCalled = []
     const walkerOps = []
+    const released = []
     const child1 = { id: 'c1' }
     const child2 = { id: 'c2' }
     const fakeKoffi = {
@@ -1157,7 +1170,7 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
         if (count) return Array.from({ length: count }, (_, slot) => slot)
         if (type === 'void *') return ptr
         return (self, a1, a2) => {
-          if (ptr === 2) return 0
+          if (ptr === 2) { released.push(self); return 0 }
           if (self === 'uia') {
             if (ptr === 14) { a1[0] = 'walker'; return 0 }
             if (ptr === 18) return -2147467259 // E_FAIL -> cacheReq stays null
@@ -1191,13 +1204,27 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
     const kids = api.getChildren(root.ref)
     assert.deepEqual(kids, [child1, child2])
     assert.deepEqual(walkerOps, [4, 6, 6])
+    for (const child of kids) api.release(child)
     api.release(root.ref)
-    api.close()
+
+    // The first sibling lookup consumes the remaining budget. Do not ask for
+    // another sibling, and release both children even though neither was visited.
+    walkerOps.length = 0
+    released.length = 0
+    api.getForegroundWindow = () => '1001'
+    api.onScreenWindows = () => [{ hwnd: '1001', pid: 5000, rect: AREA }]
+    const reader = createWindowsAxReader(api, () => walkerOps.length * 50)
+    const result = reader.snapshot({ pid: 5000, area: AREA, budgetMs: 100 })
+    assert.equal(result.reason, 'timeout')
+    assert.deepEqual(walkerOps, [4, 6])
+    assert.deepEqual(released.map((ref) => ref.id).sort(), ['c1', 'c2', 'uncachedRoot'])
+    reader.close()
   }
 
-  // Part B: Mid-loop exception in getChildren() releases already-collected child COM refs, array, and updatedElement.
+  // Part B: Stop enumerating cached children on timeout or a COM exception.
   {
     const released = []
+    const indices = []
     const child0 = { id: 'child0' }
     const child1 = { id: 'child1' }
     const fakeKoffi = {
@@ -1223,6 +1250,7 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
           if (self === 'elemArr') {
             if (ptr === 3) { a1[0] = 3; return 0 } // get_Length = 3
             if (ptr === 4) {
+              indices.push(a1)
               if (a1 === 0) { a2[0] = child0; return 0 }
               if (a1 === 1) { a2[0] = child1; return 0 }
               throw new Error('simulated COM throw on index 2')
@@ -1234,6 +1262,12 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
     }
     const api = winAxApi(fakeKoffi)
     assert.equal(api.isAvailable(), true)
+    const partial = api.getChildren('parentNode', 3, { expired: () => indices.length > 0 })
+    assert.deepEqual(indices, [0])
+    assert.deepEqual(partial, [child0])
+    assert.deepEqual(released, ['elemArr', 'updatedNode'])
+    api.release(partial[0])
+    released.length = 0
     const kids = api.getChildren('parentNode')
     assert.deepEqual(kids, [])
     assert.ok(released.includes(child0))
