@@ -10,7 +10,9 @@ export class LiveFollowUpGuard {
   #state = 'idle'
 
   interrupt() {
-    this.#state = 'waiting'
+    // A late final transcript may still belong to the interrupted request.
+    // Wait for Gemini turnComplete or OpenAI input_audio_buffer.committed.
+    this.#state = 'interrupted'
   }
 
   nextTurn() {
@@ -18,7 +20,7 @@ export class LiveFollowUpGuard {
   }
 
   transcript(text, finished) {
-    if (this.#state === 'idle' || this.#state === 'question') return
+    if (this.#state !== 'waiting' && this.#state !== 'command') return
     // Gemini transcripts may arrive out of order. Keep checking for a
     // question until the turn ends, even after a completed command.
     if (questionKind(text) || !changeIntent(text)) this.#state = 'question'
@@ -26,7 +28,7 @@ export class LiveFollowUpGuard {
   }
 
   get readOnly() {
-    return this.#state === 'waiting' || this.#state === 'question'
+    return this.#state !== 'idle' && this.#state !== 'command'
   }
 }
 

@@ -752,6 +752,12 @@ test('out-of-order turnId, duplicate tool calls, late returns, and toolCallCance
   }
 })
 
+async function finishTurn(live, conn) {
+  const turn = live.turnId
+  conn.sendJson({ serverContent: { turnComplete: true } })
+  await waitUntil(() => live.turnId !== turn)
+}
+
 test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
   const proposals = []
   const pending = Promise.withResolvers()
@@ -792,6 +798,12 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   click('early')
   const early = await result('early')
   speak('Choose Completed.') // The interrupted request can finish transcribing late.
+  click('gap')
+  const gap = await result('gap')
+  assert.deepEqual(proposals, ['original'])
+  assert.equal(gap.status, 'rejected')
+  assert.equal(gap.reason, 'read_only_follow_up')
+  assert.equal(gap.executed, false)
   speak('Wait. What did you just click?')
   speak('Completed.') // A trailing fragment cannot turn a question into a command.
   click('follow-up')
@@ -804,14 +816,20 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   assert.equal(blocked.executed, false)
   assert.equal(live.pendingCalls.size, 0)
 
-  const turn = live.turnId
-  conn.sendJson({ serverContent: { turnComplete: true } })
-  await waitUntil(() => live.turnId !== turn)
+  await finishTurn(live, conn)
+  click('before-transcript')
+  assert.equal((await result('before-transcript')).reason, 'read_only_follow_up')
+  speak('What did you just click?')
+  speak('Completed.')
+  click('another-question')
+  assert.equal((await result('another-question')).reason, 'read_only_follow_up')
+  await finishTurn(live, conn)
   conn.sendJson({ serverContent: { inputTranscription: { text: 'Click', finished: false } } })
   click('partial')
   assert.equal((await result('partial')).reason, 'read_only_follow_up')
   speak('Click Save.')
   click('original')
+  click('gap')
   click('follow-up')
   click('new')
   assert.equal((await result('new')).reason, 'mock_review')
@@ -927,6 +945,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
     assert.equal(created[0].sources[0].stopped, true)
     assert.notEqual(live.turnId, prevTurn, 'Barge-in must advance turnId')
 
+    await finishTurn(live, conn)
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // TIMING 2: Interrupt via Esc while awaiting user approval!
     conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Apply.', finished: true } } })
@@ -951,6 +970,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
     assert.equal(performCount, 0)
     assert.equal(session.state.phase, 'idle')
 
+    await finishTurn(live, conn)
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // TIMING 3: Interrupt right before pressing (inside revalidatePlan before perform)!
     conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Buy.', finished: true } } })
@@ -978,6 +998,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
     assert.equal(respPrePress.toolResponse.functionResponses[0].response.reason, 'barge_in')
     assert.equal(performCount, 0, 'Pre-press interruption must produce zero desktop dispatches')
 
+    await finishTurn(live, conn)
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // BONUS: Mid-flight interruption after perform started -> honest status: "unknown" (uncertain: true)!
     conn.sendJson({ serverContent: { inputTranscription: { text: 'Type draft.', finished: true } } })
