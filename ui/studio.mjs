@@ -314,7 +314,8 @@ export function installStudio({ onChange = () => {} } = {}) {
       const row = Math.floor(i / 16),
         col = i % 16
       const on = levels[row] && score.pads[row][step - (step % 16) + col]
-      cell.className = (on ? 'lit' : '') + (data.music.playing && col === step % 16 ? ' now' : '')
+      const className = (on ? 'lit' : '') + (data.music.playing && col === step % 16 ? ' now' : '')
+      if (cell.className !== className) cell.className = className
     })
   }
   function silence() {
