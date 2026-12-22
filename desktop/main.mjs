@@ -1219,16 +1219,16 @@ const host = {
       if (settle) {
         const settleMs =
           a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))
-            ? 260
+            ? 120
             : a.name === 'scroll'
-              ? 240
+              ? 100
               : a.name === 'click' || a.name === 'move' || a.name === 'rightClick'
-                ? 220
+                ? 100
                 : 0
         // Give desktop UI transitions, smooth scrolling, search popovers and dropdown results a brief window to paint.
         if (settleMs) await delay(settleMs, signal)
         // Switching/opening another app (e.g. via Dock or background window click) takes longer to finish painting.
-        if (focusBefore != null && focusToken() !== focusBefore) await delay(280, signal)
+        if (focusBefore != null && focusToken() !== focusBefore) await delay(140, signal)
       }
       if (stream.active) stream.invalidate()
       timing(a.name === 'scroll' ? `scroll(dy=${a.dy ?? 0},dx=${a.dx ?? 0})` : a.name, started)
