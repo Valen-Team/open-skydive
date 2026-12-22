@@ -1,13 +1,25 @@
-import { newTask } from '../../src/session.mjs'
+import { goalCorrection, newTask } from '../../src/session.mjs'
 import { questionKind } from '../../src/paused-questions.mjs'
 import { isSensitiveLabel } from '../../src/safety-floor.mjs'
 import { containsSecretOrSensitive } from '../../src/workflows.mjs'
 import { isLiveInput } from './tools.mjs'
 
+export const CONTINUATION_POLICY =
+  ' After interruption wait for explicit continuation. Use a new frame and call ID. ' +
+  'For the goal repeat the user’s request or latest corrected target. Never repeat a completed or uncertain input.'
+
 function summary(text) {
   if (isSensitiveLabel(text) || containsSecretOrSensitive(text)) return '[redacted]'
   if (/\b(?:type|write|enter)\s|输入|写入/i.test(text)) return '[redacted]'
   return text.replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+// Match the requested label, not a substring ("Active" vs "Inactive").
+// Coordinates and the actual control still need review on the new frame.
+function target(text) {
+  return text.trim().toLowerCase().replace(/[.!。！]+$/, '')
+    .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成)/, '')
+    .replace(/\s+instead$/, '').replace(/^["“]|["”]$/g, '').trim()
 }
 
 // Keep a description of the request, never the live entry, frame or approval.
@@ -24,25 +36,74 @@ export class LiveGoal {
     this.pendingSpeech = null
     this.inputId = null
     this.turnEnded = false
+    this.revision = ''
+    this.scope = null
+    this.readyToContinue = false
+    this.completed = false
+    this.awaitingSpeech = false
+    this.confirmedTarget = null
   }
 
-  hear(text) {
+  hear(text, handlers) {
+    text = text.trim()
     if (this.paused) {
-      const replacement = newTask.exec(text.trim())
-      if (!replacement || questionKind(replacement[1])) return
-      this.clear()
-      this.goal = summary(replacement[1])
+      this.readyToContinue = false
+      const replacement = newTask.exec(text)
+      if (replacement && !questionKind(replacement[1])) {
+        this.clear()
+        this.goal = summary(replacement[1])
+        return true
+      }
+      if (!/^(?:continue|resume|继续)[.!。！]?$/i.test(text)) {
+        const edit = goalCorrection(text)
+        if (edit && !questionKind(edit)) {
+          this.revision = summary(edit)
+        }
+        return false
+      }
+      if (this.effects.some((effect) => effect.status === 'uncertain')) {
+        handlers.onError?.('上次输入结果不确定，请先核对，再下达新指令')
+        return false
+      }
+      if ((this.revision || this.goal) === '[redacted]') {
+        handlers.onError?.('已隐藏上次输入内容，请重新说明目标')
+        return false
+      }
+      if (this.confirmedTarget === target(this.revision || this.goal)) return false
+      this.readyToContinue = true
       return true
     }
+    if (this.completed) this.clear()
     // Transcription can finish after the tool, even during playback. It
     // must not restore a masked payload or erase that turn's dispatches.
     if (this.goal !== '[redacted]') this.goal = summary(text)
   }
 
+  // A single continuation can authorize at most one new proposal. Never
+  // carry the original actions or consent across this boundary.
+  accept(entry) {
+    if (this.completed) return false
+    if (!this.paused) return true
+    const frame = entry.frameContext
+    if (!this.readyToContinue || !frame.reliable) return false
+    if (this.scope && (frame.displayId !== this.scope.displayId ||
+        frame.regionKey !== this.scope.regionKey || frame.focusToken !== this.scope.focusToken)) return false
+    const expected = this.revision || this.goal
+    const label = target(expected)
+    if (!label || label === '[redacted]' || target(entry.goal) !== label) return false
+    if (this.revision && entry.actions.some((a) => a.name === 'type' && a.text.trim().toLowerCase() !== label))
+      return false
+    this.readyToContinue = false
+    entry.continuation = true
+    return true
+  }
+
   propose(entry) {
     this.goal ||= summary(entry.goal)
     // The transcript or step description can repeat the entire payload.
-    if (entry.actions.some((a) => a.name === 'type' || a.messageReview)) this.goal = '[redacted]'
+    if (entry.actions.some((a) => a.name === 'type')) this.goal = '[redacted]'
+    if (entry.actions.some((a) => a.messageReview) && !/^(?:send(?: (?:reply|message))?|发送|发送回复)[.!。！]?$/i.test(this.goal))
+      this.goal = '[redacted]'
   }
 
   record(entry, outcome) {
@@ -59,15 +120,37 @@ export class LiveGoal {
       this.effects.push({ name: action.name, status })
     }
     this.effects = this.effects.slice(-8)
+    // A verified interaction (e.g. opening a menu) may only be an intermediate step.
+    if (inputs.length && confirmedCount === inputs.length) {
+      this.confirmedTarget = this.goal === '[redacted]' ? null : target(summary(entry.goal))
+      if (!entry.continuation) return
+      if (this.revision) this.goal = this.revision
+      this.revision = ''
+      this.paused = false
+      this.completed = true
+    }
   }
 
-  pause() {
+  pause(frame) {
     this.pendingSpeech = null
     this.inputId = null
-    if (this.goal) this.paused = true
+    this.readyToContinue = false
+    if (!this.goal) return
+    this.awaitingSpeech = true
+    if (!this.paused && frame) {
+      const { displayId, regionKey, focusToken } = frame
+      this.scope = { displayId, regionKey, focusToken }
+    }
+    this.paused = true
+    this.completed = false
   }
 
   snapshot() {
-    if (this.paused) return { goal: this.goal, effects: this.effects.map((effect) => ({ ...effect })) }
+    if (!this.paused) return
+    return {
+      goal: this.goal,
+      ...(this.revision && { revision: this.revision }),
+      effects: this.effects.map((effect) => ({ ...effect })),
+    }
   }
 }

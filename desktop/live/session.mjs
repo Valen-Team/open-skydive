@@ -1,5 +1,6 @@
-import { LiveGoal } from './interruption.mjs'
+import { CONTINUATION_POLICY, LiveGoal } from './interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
+import { questionKind } from '../../src/paused-questions.mjs'
 import { visibleOnly } from '../../src/actions.mjs'
 import { DEFAULT_GEMINI_LIVE_MODEL, GEMINI_LIVE_ENDPOINT, normalizeGeminiLiveModel } from './providers/gemini.mjs'
 import {
@@ -226,7 +227,7 @@ export class LiveSession {
           },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          systemInstruction: { parts: [{ text: LIVE_SYSTEM_POLICY }] },
+          systemInstruction: { parts: [{ text: LIVE_SYSTEM_POLICY + (this.protocol ? '' : CONTINUATION_POLICY) }] },
           tools: liveToolDeclarations(),
         },
       })
@@ -332,21 +333,32 @@ export class LiveSession {
     // Qwen can be waiting for a fresh frame between calls with no request in flight.
     // Keep listening for interruptions, but never interrupt the user's own recording.
     const awaitingResponse = this.protocol?.busy && !this.protocol.recording
-    if (this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || awaitingResponse)) {
+    const canInterrupt = this.autoBargeIn && (this.speaking || this.pendingCalls.size > 0 || awaitingResponse)
+    if (canInterrupt || this.liveGoal?.paused) {
       let sum = 0
       for (let i = 0; i < samples.length; i++) {
         const s = Number(samples[i]) || 0
         sum += s * s
       }
       const rms = Math.sqrt(sum / samples.length)
-      if (rms >= BARGE_IN_RMS) {
+      const speech = this.liveGoal?.paused && this.liveGoal.pendingSpeech
+      if (rms < BARGE_IN_RMS) {
+        this.bargeInSamples = 0
+        // Keep the prefix for delayed transcripts until the next speech onset.
+        if (speech) speech.ended = true
+      } else if (canInterrupt || !speech || speech.ended) {
         this.bargeInSamples += samples.length
         if (this.bargeInSamples >= BARGE_IN_MIN_SAMPLES) {
           this.bargeInSamples = 0
-          this.interrupt('barge_in')
+          if (canInterrupt) this.interrupt('barge_in')
+          // Gemini has no committed item ID. Require new local speech
+          // before a transcript can change the paused request.
+          if (this.liveGoal?.paused) {
+            const pending = this.liveGoal.pendingSpeech
+            this.liveGoal.pendingSpeech = pending?.finished === false ? { ...pending, ended: false } : { text: '' }
+            this.liveGoal.readyToContinue = false
+          }
         }
-      } else {
-        this.bargeInSamples = 0
       }
     } else {
       this.bargeInSamples = 0
@@ -451,9 +463,9 @@ export class LiveSession {
   interrupt(reason = 'barge_in') {
     this.protocol?.interrupt()
     this.stopAudio(reason)
+    this.liveGoal?.pause(this.pendingCalls.values().next().value?.frameContext ?? this.frameContext)
     this.#advanceTurn()
     this.cancelPendingCalls(reason)
-    this.liveGoal?.pause()
     this.handlers.onInterrupt?.({ reason, sessionId: this.sessionId, turnId: this.turnId })
     this.#emitState()
   }
@@ -543,23 +555,39 @@ export class LiveSession {
   #hearInput({ text = '', finished }) {
     const goal = this.liveGoal
     if (!goal || !this.screenSharing || typeof text !== 'string') return
+    if (goal.paused && (!this.micActive || goal.pendingSpeech == null)) return
     if (goal.turnEnded && !this.speaking && !goal.paused) goal.clear()
     // Gemini can omit finished even on a single transcript. Apply it now,
     // but keep a bounded prefix in case the next event completes the phrase.
-    text = (goal.pendingSpeech?.text ?? '') + text
+    const pending = goal.pendingSpeech
+    text = (pending?.text ?? '') + text
     goal.pendingSpeech = null
+    if (goal.paused && text.length > 200) return
     if (finished === false) {
-      goal.pendingSpeech = { text: text.slice(0, 200), finished }
+      goal.pendingSpeech = { text: text.slice(0, 200), finished, ended: pending?.ended }
       return
     }
-    if (text.trim()) goal.hear(text)
-    if (finished === undefined && !goal.paused && goal.goal !== '[redacted]') {
-      goal.pendingSpeech = { text: text.slice(0, 200) }
+    if (!text.trim()) return
+    goal.awaitingSpeech = false
+    const revision = goal.revision
+    if (goal.hear(text, this.handlers)) {
+      this.#advanceTurn()
+      this.handlers.onFreshFrame?.()
+    } else if (finished === undefined && (goal.paused ? goal.revision : goal.goal) !== '[redacted]') {
+      // A handled edit or question can be followed by a separate command
+      // even when Gemini omits the final marker and no quiet PCM was sent.
+      const handled = goal.paused && (goal.revision !== revision || questionKind(text))
+      goal.pendingSpeech = { text: text.slice(0, 200), ended: pending?.ended || Boolean(handled) }
     }
+    this.#emitState()
   }
 
   #handleServerContent(content, sessionId) {
     if (content.interrupted === true) {
+      // Local barge-in already stopped playback and cancelled the calls.
+      // Keep the utterance that caused it when Gemini reports the same interruption.
+      if (this.liveGoal?.paused && this.liveGoal.pendingSpeech != null && !this.speaking && !this.pendingCalls.size)
+        return
       this.interrupt('server_interrupted')
       return
     }
@@ -584,7 +612,7 @@ export class LiveSession {
     }
 
     const parts = content.modelTurn?.parts
-    if (Array.isArray(parts)) {
+    if (Array.isArray(parts) && !this.liveGoal?.awaitingSpeech) {
       const activeTurn = this.turnId
       for (const part of parts) {
         if (this.closed || this.sessionId !== sessionId || this.turnId !== activeTurn) break
@@ -784,6 +812,13 @@ export class LiveSession {
         executedActions: [],
       }
 
+      if (this.liveGoal && !this.liveGoal.accept(entry)) {
+        immediateResponses.push({
+          id: callId, name,
+          response: formatToolOutcome({ status: 'rejected', reason: 'new_user_input_required' }),
+        })
+        continue
+      }
       this.liveGoal?.propose(entry)
       this.pendingCalls.set(callId, entry)
 
@@ -822,6 +857,7 @@ export class LiveSession {
       return
     }
     this.liveGoal?.record(entry, outcome)
+    if (entry.continuation) this.#emitState()
     this.#sendJson({
       toolResponse: {
         functionResponses: [

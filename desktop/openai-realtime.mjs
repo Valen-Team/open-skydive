@@ -1,4 +1,4 @@
-import { LiveGoal } from './live/interruption.mjs'
+import { CONTINUATION_POLICY, LiveGoal } from './live/interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
@@ -492,7 +492,7 @@ export class OpenAiRealtimeSession {
         type: 'session.update',
         session: {
           type: 'realtime',
-          instructions: REALTIME_SYSTEM_POLICY,
+          instructions: REALTIME_SYSTEM_POLICY + CONTINUATION_POLICY,
           output_modalities: ['audio'],
           audio: {
             input: {
@@ -753,9 +753,9 @@ export class OpenAiRealtimeSession {
 
     const stopped = this.stopAudio(reason, playback)
     if (hadResponse && reason !== 'server_vad_barge_in') this.#sendJson({ type: 'response.cancel' })
+    this.liveGoal.pause(this.pendingCalls.values().next().value?.frameContext ?? this.frameContext)
     this.#advanceTurn()
     this.cancelPendingCalls(reason)
-    this.liveGoal.pause()
     this.#emitState()
 
     // Never delay cancellation or a pending approval while waiting for WebAudio.
@@ -859,13 +859,18 @@ export class OpenAiRealtimeSession {
     if (type === 'input_audio_buffer.committed') {
       this.awaitingUserInput = false
       if (this.screenSharing) {
+        // A response already in progress belongs to the preceding utterance.
+        if (this.liveGoal.paused && this.responseActive) this.responseBlocked = true
         if (!this.liveGoal.paused && !this.pendingCalls.size) this.liveGoal.clear()
+        this.liveGoal.readyToContinue = false
         this.liveGoal.inputId = event.item_id
       }
       return
     }
 
     if (type === 'input_audio_buffer.speech_started') {
+      this.liveGoal.inputId = null
+      this.liveGoal.readyToContinue = false
       if (this.speaking || this.responseActive || this.pendingCalls.size > 0) {
         this.interrupt('server_vad_barge_in')
       }
@@ -877,7 +882,13 @@ export class OpenAiRealtimeSession {
       if (text) {
         if (this.screenSharing && event.item_id && event.item_id === this.liveGoal.inputId) {
           this.liveGoal.inputId = null
-          this.liveGoal.hear(text)
+          if (!this.liveGoal.paused || this.micActive) {
+            if (this.liveGoal.hear(text, this.handlers)) {
+              this.#advanceTurn()
+              this.handlers.onFreshFrame?.()
+            }
+            this.#emitState()
+          }
         }
         this.handlers.onTranscript?.({
           role: 'user',
@@ -1199,6 +1210,10 @@ export class OpenAiRealtimeSession {
       executedActions: [],
     }
 
+    if (!this.liveGoal.accept(entry)) {
+      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'new_user_input_required' })
+      return
+    }
     this.liveGoal.propose(entry)
     this.pendingCalls.set(callId, entry)
 
@@ -1232,6 +1247,7 @@ export class OpenAiRealtimeSession {
       return
     }
     this.liveGoal.record(entry, outcome)
+    if (entry.continuation) this.#emitState()
     this.#sendFunctionOutput(entry.callId, outcome)
     this.#requestFollowUpResponse()
   }

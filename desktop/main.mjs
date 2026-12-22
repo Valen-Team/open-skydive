@@ -1844,6 +1844,7 @@ async function startLive(options = {}) {
         onText(entry) {
           if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', role: 'model', ...entry })
         },
+        onFreshFrame: () => captureLiveFrame(true),
         onProposeActions(entry) {
           if (openaiRealtime !== live || !live.isCallCurrent(entry)) {
             return { status: 'cancelled', reason: 'stale_turn', executed: false }
@@ -1914,6 +1915,7 @@ async function startLive(options = {}) {
       onText(entry) {
         if (sharedLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
       },
+      onFreshFrame: () => captureLiveFrame(true),
       onProposeActions(entry) {
         if (sharedLive !== live || !live.isCallCurrent(entry)) {
           return { status: 'cancelled', reason: 'stale_turn', executed: false }

@@ -200,7 +200,7 @@ function repeatedClickFeedback(task, a, config) {
   return hint + ' Otherwise choose a different control or use keyboard navigation.'
 }
 
-function goalCorrection(text) {
+export function goalCorrection(text) {
   const marked =
     /^(?:改口\s*[:：,，。…]*\s*|revise\s*[:：]\s*|revise the current task\b\s*[:：,]?\s*)([\s\S]*)$/i.exec(text)
   if (marked) return marked[1].trim()
@@ -2262,7 +2262,10 @@ export class Session {
         crossCheck,
       }
       const decision = evaluateApproval(a, cfg, approvalContext)
-      const review = decision.requiresReview
+      // A matching goal cannot prove that the new coordinates point at
+      // the corrected control. Review the actual input even in Turbo.
+      const continuing = task.live?.continuation && isInput(a)
+      const review = continuing || decision.requiresReview
       const strictWatch = Boolean(decision.safetyFloor || resolvedRisk === 'unknown')
       if (task.turn) task.turn.strictWatch = strictWatch
       const startApproval = decision.allowGrouped
@@ -2294,6 +2297,7 @@ export class Session {
         const approval = this.ask(a, signal, {
           grouped: startApproval,
           required:
+            continuing ||
             Boolean(decision.safetyFloor) ||
             !decision.allowCountdown ||
             groupReview ||
