@@ -1,5 +1,6 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
+import { LiveFollowUpGuard } from './live/tools.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
 import {
   LIVE_TOOL_NAME,
@@ -349,6 +350,9 @@ export class OpenAiRealtimeSession {
   }
 
   #apiKey
+  #followUp = new LiveFollowUpGuard()
+  #inputItemId = null
+  #readOnlyResponse = false
 
   status() {
     return {
@@ -459,6 +463,9 @@ export class OpenAiRealtimeSession {
     this.carrySample = null
     this.phase = 0
     this.needsToolResponseCreate = false
+    this.#followUp = new LiveFollowUpGuard()
+    this.#inputItemId = null
+    this.#readOnlyResponse = false
     this.awaitingUserInput = false
     this.responseBlocked = false
     this.transcriptBuffers.clear()
@@ -730,6 +737,8 @@ export class OpenAiRealtimeSession {
   }
 
   interrupt(reason = 'barge_in', options = {}) {
+    this.#followUp.interrupt()
+    this.#inputItemId = null
     const hadResponse = this.responseActive || Boolean(this.activeResponseId)
     const activeResponseId = this.activeResponseId
     const audioItemId = this.activeAudioItemId
@@ -851,6 +860,10 @@ export class OpenAiRealtimeSession {
     }
 
     if (type === 'input_audio_buffer.committed') {
+      // A later utterance cannot release a response to the previous one.
+      if (this.responseActive && this.#followUp.readOnly) this.#readOnlyResponse = true
+      this.#inputItemId = event.item_id
+      this.#followUp.nextTurn()
       this.awaitingUserInput = false
       return
     }
@@ -865,6 +878,10 @@ export class OpenAiRealtimeSession {
     if (type === 'conversation.item.input_audio_transcription.completed') {
       const text = typeof event.transcript === 'string' ? event.transcript.trim() : ''
       if (text) {
+        if (event.item_id && event.item_id === this.#inputItemId) {
+          this.#inputItemId = null
+          this.#followUp.transcript(text, true)
+        }
         this.handlers.onTranscript?.({
           role: 'user',
           text,
@@ -877,8 +894,11 @@ export class OpenAiRealtimeSession {
 
     if (type === 'response.created') {
       const responseId = event.response?.id || null
-      if (responseId && this.cancelledResponseIds.has(responseId)) return
+      if (responseId && (responseId === this.activeResponseId || this.cancelledResponseIds.has(responseId))) return
       this.activeResponseId = responseId
+      // Transcription may finish after response.created. Only the matching
+      // committed input can clear the guard before the tool call arrives.
+      this.#readOnlyResponse = this.#followUp.readOnly && !this.#inputItemId
       this.responseBlocked = this.awaitingUserInput
       this.responseActive = true
       return
@@ -1046,6 +1066,10 @@ export class OpenAiRealtimeSession {
     const name = typeof event?.name === 'string' ? event.name.trim() : ''
     if (!callId || this.seenCallIds.has(callId)) return
     this.seenCallIds.add(callId)
+    if (this.#readOnlyResponse || this.#followUp.readOnly) {
+      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'read_only_follow_up' })
+      return
+    }
     if (this.responseBlocked || this.awaitingUserInput || this.pendingCalls.size) {
       this.#sendFunctionOutput(callId, {
         status: 'rejected',

@@ -752,6 +752,73 @@ test('out-of-order turnId, duplicate tool calls, late returns, and toolCallCance
   }
 })
 
+test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+  const proposals = []
+  const pending = Promise.withResolvers()
+  const handlers = {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  }
+  const mock = await createMockWsServer()
+  t.after(() => mock.close())
+  const live = new GeminiLiveSession({ apiKey: 'mock', tagFrame, endpoint: mock.endpoint }, handlers)
+  t.after(() => live.close())
+  const connection = mock.nextConnection(0)
+  const ready = live.connect()
+  const conn = await connection
+  await conn.waitForMessage((m) => m.setup)
+  conn.sendJson({ setupComplete: {} })
+  await ready
+  const speak = (text) => conn.sendJson({ serverContent: { inputTranscription: { text, finished: true } } })
+  const send = (id, args) => conn.sendJson({ toolCall: { functionCalls: [{ id, name: LIVE_TOOL_NAME, args }] } })
+  const result = async (id) => {
+    const reply = await conn.waitForMessage((m) => m.toolResponse?.functionResponses[0].id === id)
+    return reply.toolResponse.functionResponses[0].response
+  }
+  live.setScreenSharing(true)
+  const click = (id) => {
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const goal = id === 'new' ? 'Click Save' : 'Choose Completed'
+    send(id, { frameId, goal, actions: [{ name: 'click', x: id === 'new' ? 700 : 200, y: 500 }] })
+  }
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  live.interrupt('barge_in')
+  assert.equal((await result('original')).status, 'cancelled')
+  pending.resolve({ status: 'executed', executed: true, verified: true })
+
+  click('early')
+  const early = await result('early')
+  speak('Choose Completed.') // The interrupted request can finish transcribing late.
+  speak('Wait. What did you just click?')
+  speak('Completed.') // A trailing fragment cannot turn a question into a command.
+  click('follow-up')
+  const blocked = await result('follow-up')
+  assert.deepEqual(proposals, ['original'])
+  assert.equal(early.reason, 'read_only_follow_up')
+  assert.equal(early.executed, false)
+  assert.equal(blocked.status, 'rejected')
+  assert.equal(blocked.reason, 'read_only_follow_up')
+  assert.equal(blocked.executed, false)
+  assert.equal(live.pendingCalls.size, 0)
+
+  const turn = live.turnId
+  conn.sendJson({ serverContent: { turnComplete: true } })
+  await waitUntil(() => live.turnId !== turn)
+  conn.sendJson({ serverContent: { inputTranscription: { text: 'Click', finished: false } } })
+  click('partial')
+  assert.equal((await result('partial')).reason, 'read_only_follow_up')
+  speak('Click Save.')
+  click('original')
+  click('follow-up')
+  click('new')
+  assert.equal((await result('new')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'new'])
+  assert.equal(conn.received.filter((m) => m.toolResponse?.functionResponses[0].id === 'original').length, 1)
+})
+
 test('interrupts immediately at all 3 timings (playback, review, pre-press) and reports unknown if mid-flight', async () => {
   const mock = await createMockWsServer()
   const { FakeAudioContext, created } = createFakeAudioContext()
@@ -862,6 +929,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
 
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // TIMING 2: Interrupt via Esc while awaiting user approval!
+    conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Apply.', finished: true } } })
     conn.sendJson({
       toolCall: {
         functionCalls: [
@@ -885,6 +953,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
 
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // TIMING 3: Interrupt right before pressing (inside revalidatePlan before perform)!
+    conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Buy.', finished: true } } })
     prePressGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendJson({
       toolCall: {
@@ -911,6 +980,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
 
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // BONUS: Mid-flight interruption after perform started -> honest status: "unknown" (uncertain: true)!
+    conn.sendJson({ serverContent: { inputTranscription: { text: 'Type draft.', finished: true } } })
     inFlightGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendJson({
       toolCall: {
@@ -1515,6 +1585,7 @@ test('Live binds a command to the exact stamped image, turn and sharing interval
   live.setScreenSharing(true)
   const fresh = send()
   assert.equal(await call('prior-share', third), 'frame_binding_unavailable')
+  conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Save.', finished: true } } })
   assert.equal(await call('current', fresh), 'mock')
   assert.equal(proposed.length, 1)
   assert.equal(proposed[0].actions[0].y, 513)

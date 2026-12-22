@@ -1,6 +1,34 @@
 import { action, visibleOnly } from '../../src/actions.mjs'
+import { changeIntent, questionKind } from '../../src/paused-questions.mjs'
 
 export const LIVE_TOOL_NAME = 'propose_desktop_actions'
+
+// A fresh frame or tool ID says nothing about the user's intent. After an
+// interruption, fail closed while transcription is pending. Once a question
+// is heard, later fragments of the same turn cannot turn it into a command.
+export class LiveFollowUpGuard {
+  #state = 'idle'
+
+  interrupt() {
+    this.#state = 'waiting'
+  }
+
+  nextTurn() {
+    this.#state = this.readOnly ? 'waiting' : 'idle'
+  }
+
+  transcript(text, finished) {
+    if (this.#state === 'idle' || this.#state === 'question') return
+    // Gemini transcripts may arrive out of order. Keep checking for a
+    // question until the turn ends, even after a completed command.
+    if (questionKind(text) || !changeIntent(text)) this.#state = 'question'
+    else this.#state = finished === true ? 'command' : 'waiting'
+  }
+
+  get readOnly() {
+    return this.#state === 'waiting' || this.#state === 'question'
+  }
+}
 
 export const isLiveInput = (a) => !visibleOnly.has(a.name) && a.name !== 'move'
 

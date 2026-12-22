@@ -2,6 +2,7 @@ import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { visibleOnly } from '../../src/actions.mjs'
 import { DEFAULT_GEMINI_LIVE_MODEL, GEMINI_LIVE_ENDPOINT, normalizeGeminiLiveModel } from './providers/gemini.mjs'
 import {
+  LiveFollowUpGuard,
   LIVE_SYSTEM_POLICY,
   LIVE_TOOL_NAME,
   formatToolOutcome,
@@ -138,6 +139,7 @@ export class LiveSession {
   }
 
   #apiKey
+  #followUp
 
   status() {
     return {
@@ -181,6 +183,8 @@ export class LiveSession {
     this.ready = false
     this.state = 'connecting'
     this.sessionId = 'live-' + randomUUID().slice(0, 12)
+    // Qwen manages its own recording and request boundaries.
+    this.#followUp = this.protocol ? null : new LiveFollowUpGuard()
     this.#advanceTurn()
     // Screen sharing is ALWAYS opt-in separately after voice connects.
     this.screenSharing = false
@@ -442,6 +446,7 @@ export class LiveSession {
   }
 
   interrupt(reason = 'barge_in') {
+    this.#followUp?.interrupt()
     this.protocol?.interrupt()
     this.stopAudio(reason)
     this.#advanceTurn()
@@ -537,6 +542,7 @@ export class LiveSession {
     }
 
     if (typeof content.inputTranscription?.text === 'string' && content.inputTranscription.text.trim()) {
+      this.#followUp?.transcript(content.inputTranscription.text.trim(), content.inputTranscription.finished)
       this.handlers.onTranscript?.({
         role: 'user',
         text: content.inputTranscription.text.trim(),
@@ -591,6 +597,7 @@ export class LiveSession {
     }
 
     if (content.turnComplete === true) {
+      this.#followUp?.nextTurn()
       this.turnGenerationComplete = true
       const remainingMs = Math.max(0, this.playbackEndAt - Date.now())
       if (this.speaking && remainingMs === 0) {
@@ -732,6 +739,15 @@ export class LiveSession {
             reason: 'frame_binding_unavailable',
             executed: false,
           }),
+        })
+        continue
+      }
+
+      if (this.#followUp?.readOnly) {
+        immediateResponses.push({
+          id: callId,
+          name,
+          response: formatToolOutcome({ status: 'rejected', reason: 'read_only_follow_up' }),
         })
         continue
       }

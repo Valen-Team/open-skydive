@@ -82,9 +82,10 @@ async function createMockRealtimeWsServer() {
         if (this.closed) return
         socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8')))
       },
-      sendTool(item) {
+      sendTool(item, beforeDone) {
         const id = 'resp_' + item.call_id
         this.sendJson({ type: 'response.created', response: { id, status: 'in_progress' } })
+        beforeDone?.()
         this.sendJson({
           type: 'response.done',
           response: { id, status: 'completed', output: [{ type: 'function_call', status: 'completed', ...item }] },
@@ -851,6 +852,77 @@ test('out-of-order turns, duplicate call_id interception, and disconnect/reconne
   }
 })
 
+function transcribe(conn, item_id, transcript) {
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id })
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
+}
+
+test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+  const proposals = []
+  const pending = Promise.withResolvers()
+  const transcripts = []
+  const handlers = {
+    onTranscript: ({ text }) => transcripts.push(text),
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  }
+  const { live, conn } = await connectedRealtime(t, handlers)
+  const result = (id) => waitForToolOutput(conn, id)
+  live.setScreenSharing(true)
+  const click = (id, beforeDone) => {
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const goal = id === 'new' ? 'Click Save' : 'Choose Completed'
+    const args = { frameId, goal, actions: [{ name: 'click', x: id === 'new' ? 700 : 200, y: 500 }] }
+    conn.sendTool({ call_id: id, name: LIVE_TOOL_NAME, arguments: JSON.stringify(args) }, beforeDone)
+  }
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  live.interrupt('barge_in')
+  assert.equal((await result('original')).status, 'cancelled')
+  pending.resolve({ status: 'executed', executed: true, verified: true })
+
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'question' })
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'old', transcript: 'Click.' })
+  click('early')
+  const early = await result('early')
+  conn.sendJson({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'question', transcript: 'Wait. What did you just click?',
+  })
+  click('follow-up')
+  const blocked = await result('follow-up')
+  assert.deepEqual(proposals, ['original'])
+  assert.equal(early.reason, 'read_only_follow_up')
+  assert.equal(early.executed, false)
+  assert.equal(blocked.status, 'rejected')
+  assert.equal(blocked.reason, 'read_only_follow_up')
+  assert.equal(blocked.executed, false)
+  assert.equal(live.pendingCalls.size, 0)
+
+  // A different user input cannot release an answer already in progress.
+  click('late', () => {
+    transcribe(conn, 'other', 'Click Save.')
+    // A duplicate start must not reclassify the old answer using the new input.
+    conn.sendJson({ type: 'response.created', response: { id: 'resp_late' } })
+  })
+  assert.equal((await result('late')).reason, 'read_only_follow_up')
+  click('original')
+  click('follow-up')
+  // Use the next transcript as a barrier. Each response invalidates its frame.
+  transcribe(conn, 'barrier', 'What happened?')
+  await waitUntil(() => transcripts.includes('What happened?'))
+  live.interrupt('barge_in')
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'again' })
+  click('new', () => conn.sendJson({
+    type: 'conversation.item.input_audio_transcription.completed', item_id: 'again', transcript: 'Click Save.',
+  }))
+  assert.equal((await result('new')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'new'])
+  assert.equal(conn.received.filter((m) => m.item?.call_id === 'original').length, 1)
+})
+
 test('interrupts at all 3 timings (playback truncate, review cancel, pre-press cancel) and reports unknown (executed: true) mid-flight without retry', async () => {
   const mock = await createMockRealtimeWsServer()
   const { FakeAudioContext, created } = createFakeAudioContext()
@@ -990,6 +1062,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(player.playing, false)
 
     // TIMING 2: Interrupt (Esc) while awaiting user confirmation dialog!
+    transcribe(conn, 'apply', 'Click Apply.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     conn.sendTool({
       call_id: 'call-review-esc',
@@ -1010,6 +1083,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(session.state.phase, 'idle')
 
     // TIMING 3: Interrupt right before dispatch (inside revalidatePlan before perform)!
+    transcribe(conn, 'confirm', 'Click Confirm.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     prePressGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1032,6 +1106,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(performCount, 0)
 
     // TIMING 4A: Mid-flight interruption after perform started -> MUST report status: 'unknown', executed: true, NO retry!
+    transcribe(conn, 'type', 'Type draft.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     inFlightGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1054,7 +1129,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(outInFlight.uncertain, true)
 
     // TIMING 4B: Post-action round 2 verification failure -> MUST report status: 'unknown', executed: true, NO auto-retry!
-    conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new_user_input' })
+    transcribe(conn, 'new_user_input', 'Click Save.')
     round2Fail = true
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     conn.sendTool({
