@@ -1,46 +1,6 @@
 import { action, visibleOnly } from '../../src/actions.mjs'
-import { changeIntent, questionKind } from '../../src/paused-questions.mjs'
 
 export const LIVE_TOOL_NAME = 'propose_desktop_actions'
-
-// A fresh frame or tool ID says nothing about the user's intent. After an
-// interruption, fail closed while transcription is pending. Once a question
-// is heard, later fragments of the same turn cannot turn it into a command.
-export class LiveFollowUpGuard {
-  #state = 'idle'
-
-  interrupt() {
-    // A provider acknowledgement cannot identify late old transcripts.
-    if (this.#state !== 'question') this.#state = 'interrupted'
-  }
-
-  nextTurn() {
-    if (this.readOnly) this.#state = 'waiting'
-  }
-
-  waitForInput() {
-    if (!this.readOnly) this.#state = 'waiting'
-  }
-
-  transcript(text) {
-    if (this.#state === 'question') return
-    const intent = changeIntent(text)
-    if (questionKind(text) || !intent) {
-      this.#state = 'question'
-      return
-    }
-    if (this.#state === 'interrupted') return
-    this.#state = 'idle'
-  }
-
-  get readOnly() {
-    return this.#state !== 'idle'
-  }
-
-  get interrupted() {
-    return this.#state === 'interrupted'
-  }
-}
 
 export const isLiveInput = (a) => !visibleOnly.has(a.name) && a.name !== 'move'
 

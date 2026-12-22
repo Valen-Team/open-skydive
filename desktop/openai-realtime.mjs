@@ -1,7 +1,7 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
-import { LiveFollowUpGuard } from './live/tools.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
+import { LiveFollowUpGuard } from './live/follow-up.mjs'
 import {
   LIVE_TOOL_NAME,
   formatToolOutcome,
@@ -351,8 +351,11 @@ export class OpenAiRealtimeSession {
 
   #apiKey
   #followUp = new LiveFollowUpGuard()
+  #seenInputIds = new Set()
+  #speechItemId = null
   #pendingInput = null
   #heldCall = null
+  #followUpRequestId = null
   #readOnlyResponse = false
 
   status() {
@@ -465,7 +468,10 @@ export class OpenAiRealtimeSession {
     this.phase = 0
     this.needsToolResponseCreate = false
     this.#followUp = new LiveFollowUpGuard()
+    this.#seenInputIds.clear()
+    this.#speechItemId = null
     this.#pendingInput = null
+    this.#followUpRequestId = null
     this.#readOnlyResponse = false
     this.awaitingUserInput = false
     this.responseBlocked = false
@@ -740,6 +746,7 @@ export class OpenAiRealtimeSession {
   interrupt(reason = 'barge_in', options = {}) {
     this.#followUp.interrupt()
     this.#pendingInput = null
+    this.#followUpRequestId = null
     const hadResponse = this.responseActive || Boolean(this.activeResponseId)
     const activeResponseId = this.activeResponseId
     const audioItemId = this.activeAudioItemId
@@ -861,25 +868,42 @@ export class OpenAiRealtimeSession {
       return
     }
 
-    if (type === 'input_audio_buffer.committed') {
-      // A later utterance cannot release a response to the previous one.
-      if (this.responseActive && this.#followUp.readOnly) this.#readOnlyResponse = true
-      this.#finishHeldCall(false)
-      this.#pendingInput = event.item_id ? {
-        id: event.item_id,
-        canWait: !this.#followUp.interrupted && !this.responseActive && !this.awaitingUserInput,
-      } : null
-      this.#followUp.nextTurn()
-      // A committed recording may itself be a question, even without barge-in.
-      this.#followUp.waitForInput()
-      this.awaitingUserInput = false
+    if (type === 'input_audio_buffer.speech_started') {
+      // Speech can start between response.create and response.created.
+      // Retire the old transcript even if there is nothing to cancel yet.
+      if (this.#seenInputIds.has(event.item_id)) return
+      this.#speechItemId = event.item_id || null
+      if (this.#speechItemId) this.#seenInputIds.add(this.#speechItemId)
+      if (this.speaking || this.responseActive || this.pendingCalls.size > 0) {
+        this.interrupt('server_vad_barge_in')
+      } else {
+        if (this.#followUpRequestId || this.#pendingInput) this.#followUp.waitForInput()
+        else this.#followUp.waitForTranscript()
+        this.#followUpRequestId = null
+        this.#pendingInput = null
+      }
       return
     }
 
-    if (type === 'input_audio_buffer.speech_started') {
-      if (this.speaking || this.responseActive || this.pendingCalls.size > 0) {
-        this.interrupt('server_vad_barge_in')
-      }
+    if (type === 'input_audio_buffer.committed') {
+      // A recording can be committed once, with or without a VAD start.
+      // A superseded recording cannot take ownership of the next response.
+      const id = event.item_id
+      if (!this.#speechItemId && this.#seenInputIds.has(id)) return
+      if (id) this.#seenInputIds.add(id)
+      if (this.#speechItemId && id !== this.#speechItemId) return
+      this.#speechItemId = null
+      // A later utterance cannot release a response to the previous one.
+      if (this.responseActive) this.#readOnlyResponse = true
+      if (this.#followUpRequestId || this.responseActive || this.#pendingInput) this.#followUp.waitForInput()
+      this.#followUpRequestId = null
+      this.#finishHeldCall(false)
+      this.#pendingInput = id ? {
+        id,
+        canWait: !this.#followUp.interrupted && !this.responseActive && !this.awaitingUserInput,
+      } : null
+      this.#followUp.beginInput()
+      this.awaitingUserInput = false
       return
     }
 
@@ -908,7 +932,7 @@ export class OpenAiRealtimeSession {
       this.activeResponseId = responseId
       // Transcription may finish after response.created. Only the matching
       // committed input can release a proposal for this response.
-      this.#readOnlyResponse = this.#followUp.readOnly && !this.#pendingInput
+      this.#readOnlyResponse = this.#staleFollowUp(event.response) || (this.#followUp.readOnly && !this.#pendingInput)
       this.responseBlocked = this.awaitingUserInput
       this.responseActive = true
       return
@@ -1025,6 +1049,9 @@ export class OpenAiRealtimeSession {
   #handleResponseDone(event, sessionId) {
     const response = event.response
     if (!response?.id || response.id !== this.activeResponseId || this.cancelledResponseIds.has(response.id)) return
+    this.#readOnlyResponse ||= this.#staleFollowUp(response)
+    // A late reply to a superseded request must not consume its successor.
+    if (response.metadata?.skydive_follow_up === this.#followUpRequestId) this.#followUpRequestId = null
 
     // arguments.done also fires for cancelled or incomplete generations.
     // Only the matching final response can authorize an action.
@@ -1052,7 +1079,7 @@ export class OpenAiRealtimeSession {
     // If a synchronous tool rejection queued a follow-up response, trigger it now.
     if (this.needsToolResponseCreate) {
       this.needsToolResponseCreate = false
-      this.#sendJson({ type: 'response.create' })
+      this.#requestFollowUpResponse()
       this.#emitState()
       return
     }
@@ -1066,6 +1093,13 @@ export class OpenAiRealtimeSession {
     this.#emitState()
   }
 
+  // A client-requested tool follow-up can arrive after the next recording
+  // commits. The server's automatic VAD response has no such request ID.
+  #staleFollowUp(response) {
+    const id = response?.metadata?.skydive_follow_up
+    return id != null && id !== this.#followUpRequestId
+  }
+
   #requestFollowUpResponse() {
     // Do not start an automatic tool retry loop while answering a question.
     if (this.#readOnlyResponse || this.#followUp.readOnly) return
@@ -1074,7 +1108,10 @@ export class OpenAiRealtimeSession {
       this.needsToolResponseCreate = true
       return
     }
-    this.#sendJson({ type: 'response.create' })
+    const id = randomUUID()
+    if (this.#sendJson({ type: 'response.create', response: { metadata: { skydive_follow_up: id } } })) {
+      this.#followUpRequestId = id
+    }
   }
 
   #handleFunctionCallEvent(event, sessionId) {
