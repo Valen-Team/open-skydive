@@ -10,9 +10,8 @@ export class LiveFollowUpGuard {
   #state = 'idle'
 
   interrupt() {
-    // A late final transcript may still belong to the interrupted request.
-    // Only a provider boundary can end this local interruption.
-    this.#state = 'interrupted'
+    // A provider acknowledgement cannot identify late old transcripts.
+    if (this.#state !== 'question') this.#state = 'interrupted'
   }
 
   nextTurn() {
@@ -24,12 +23,22 @@ export class LiveFollowUpGuard {
   }
 
   transcript(text) {
-    if (this.#state === 'interrupted' || this.#state === 'question') return
-    this.#state = questionKind(text) || !changeIntent(text) ? 'question' : 'idle'
+    if (this.#state === 'question') return
+    const intent = changeIntent(text)
+    if (questionKind(text) || !intent) {
+      this.#state = 'question'
+      return
+    }
+    if (this.#state === 'interrupted') return
+    this.#state = 'idle'
   }
 
   get readOnly() {
     return this.#state !== 'idle'
+  }
+
+  get interrupted() {
+    return this.#state === 'interrupted'
   }
 }
 

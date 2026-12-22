@@ -840,6 +840,32 @@ test('an idle Gemini interruption waits for speech without requiring a server ac
   assert.deepEqual(proposals, ['new'])
 })
 
+test('Gemini accepts ordinary command phrasing after the guarded turn ends', async (t) => {
+  const proposals = []
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  speak('What did you just click?')
+  click('question')
+  assert.equal((await result('question')).reason, 'read_only_follow_up')
+  await finishTurn(live, conn)
+  for (const [index, command] of [
+    '帮我把文件保存一下。',
+    'Right click Save.',
+    'Now click Save.',
+    'Haz clic en Guardar.',
+  ].entries()) {
+    speak(command)
+    const id = `command-${index}`
+    click(id)
+    assert.equal((await result(id)).reason, 'mock_review')
+  }
+  assert.deepEqual(proposals, ['command-0', 'command-1', 'command-2', 'command-3'])
+})
+
 test('interrupting buffered Gemini audio does not wait for a second turnComplete', async (t) => {
   const { live, conn, speak, click, result } = await followUpSession(t, {
     onProposeActions: () => ({ status: 'rejected', reason: 'mock_review' }),
@@ -856,7 +882,7 @@ test('interrupting buffered Gemini audio does not wait for a second turnComplete
   assert.equal((await result('new')).reason, 'mock_review')
 })
 
-test('Gemini accepts new speech after a server interruption without waiting for turnComplete', async (t) => {
+test('Gemini keeps a server interruption read-only until turnComplete', async (t) => {
   const proposals = []
   const pending = Promise.withResolvers()
   const { live, conn, speak, click, result } = await followUpSession(t, {
@@ -882,12 +908,16 @@ test('Gemini accepts new speech after a server interruption without waiting for 
   assert.equal((await result('question')).reason, 'read_only_follow_up')
   await interrupt()
   speak('Use Active instead.', null)
+  click('before-boundary')
+  assert.equal((await result('before-boundary')).reason, 'read_only_follow_up')
+  await finishTurn(live, conn)
+  speak('Use Active instead.', null)
   click('correction')
   assert.equal((await result('correction')).reason, 'mock_review')
   assert.deepEqual(proposals, ['original', 'correction'])
 })
 
-test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+async function pendingFollowUp(t) {
   const proposals = []
   const pending = Promise.withResolvers()
   const handlers = {
@@ -896,9 +926,49 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
       return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
     },
   }
-  const { live, conn, speak, click, result } = await followUpSession(t, handlers)
-  click('original')
+  const wire = await followUpSession(t, handlers)
+  wire.click('original')
   await waitUntil(() => proposals.length === 1)
+  return { ...wire, proposals, pending }
+}
+
+for (const order of ['question before interrupted', 'old command after interrupted', 'question before turnComplete']) {
+  test(`Gemini keeps a fresh click read-only with ${order}`, async (t) => {
+    const { live, conn, speak, click, result, proposals, pending } = await pendingFollowUp(t)
+    live.interrupt('barge_in')
+    assert.equal((await result('original')).status, 'cancelled')
+    pending.resolve({ status: 'cancelled' })
+    const question = 'Wait. What did you just click?'
+    if (order === 'question before interrupted') speak(question)
+    const turn = live.turnId
+    conn.sendJson({ serverContent: { interrupted: true } })
+    await waitUntil(() => live.turnId !== turn)
+    if (order === 'question before turnComplete') {
+      speak(question)
+      click('before-boundary')
+      assert.equal((await result('before-boundary')).reason, 'read_only_follow_up')
+      await finishTurn(live, conn)
+    }
+    if (order === 'question before turnComplete') speak(question)
+    else speak(order === 'old command after interrupted' ? 'Choose Completed.' : 'Completed.')
+    if (order === 'question before interrupted') speak('Use Active instead.')
+    click('gap')
+    const blocked = await result('gap')
+    if (order === 'old command after interrupted') speak(question)
+    assert.deepEqual(proposals, ['original'])
+    assert.equal(blocked.reason, 'read_only_follow_up')
+    assert.equal(blocked.executed, false)
+
+    await finishTurn(live, conn)
+    speak('Click Save.')
+    click('new')
+    assert.equal((await result('new')).reason, 'mock_review')
+    assert.deepEqual(proposals, ['original', 'new'])
+  })
+}
+
+test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+  const { live, conn, speak, click, result, proposals, pending } = await pendingFollowUp(t)
   live.interrupt('barge_in')
   assert.equal((await result('original')).status, 'cancelled')
   pending.resolve({ status: 'executed', executed: true, verified: true })
@@ -1720,7 +1790,7 @@ test('Live binds a command to the exact stamped image, turn and sharing interval
   assert.equal(proposed[0].actions[0].y, 513)
 })
 
-test('a matching Gemini cancellation acknowledges a local interruption without turnComplete', async (t) => {
+test('a matching Gemini cancellation does not release a local interruption before turnComplete', async (t) => {
   const pending = Promise.withResolvers()
   const proposals = []
   const { live, conn, speak, click, result } = await followUpSession(t, {
@@ -1741,9 +1811,24 @@ test('a matching Gemini cancellation acknowledges a local interruption without t
   assert.equal((await result('gap')).reason, 'read_only_follow_up')
   conn.sendJson({ toolCallCancellation: { ids: ['original'] } })
   speak('Use Active instead.')
+  click('before-boundary')
+  assert.equal((await result('before-boundary')).reason, 'read_only_follow_up')
+  await finishTurn(live, conn)
+  speak('Use Active instead.')
   click('correction')
   assert.equal((await result('correction')).reason, 'mock_review')
   assert.deepEqual(proposals, ['original', 'correction'])
+})
+
+test('Gemini cancellation alone cannot release a question already heard during review', async (t) => {
+  const { conn, speak, click, result, proposals, pending } = await pendingFollowUp(t)
+  speak('你刚才点了什么？')
+  conn.sendJson({ toolCallCancellation: { ids: ['original'] } })
+  speak('换成保存。')
+  click('gap')
+  assert.equal((await result('gap')).reason, 'read_only_follow_up')
+  assert.deepEqual(proposals, ['original'])
+  pending.resolve({ status: 'cancelled' })
 })
 
 test('Gemini cancellation of the last pending call blocks proposals before and during a question', async (t) => {

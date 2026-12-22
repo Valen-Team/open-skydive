@@ -351,7 +351,8 @@ export class OpenAiRealtimeSession {
 
   #apiKey
   #followUp = new LiveFollowUpGuard()
-  #inputItemId = null
+  #pendingInput = null
+  #heldCall = null
   #readOnlyResponse = false
 
   status() {
@@ -464,7 +465,7 @@ export class OpenAiRealtimeSession {
     this.phase = 0
     this.needsToolResponseCreate = false
     this.#followUp = new LiveFollowUpGuard()
-    this.#inputItemId = null
+    this.#pendingInput = null
     this.#readOnlyResponse = false
     this.awaitingUserInput = false
     this.responseBlocked = false
@@ -738,7 +739,7 @@ export class OpenAiRealtimeSession {
 
   interrupt(reason = 'barge_in', options = {}) {
     this.#followUp.interrupt()
-    this.#inputItemId = null
+    this.#pendingInput = null
     const hadResponse = this.responseActive || Boolean(this.activeResponseId)
     const activeResponseId = this.activeResponseId
     const audioItemId = this.activeAudioItemId
@@ -807,6 +808,7 @@ export class OpenAiRealtimeSession {
   }
 
   cancelPendingCalls(reason = 'cancelled') {
+    this.#clearHeldCall()
     const shouldReport = reason !== 'disconnected' && reason !== 'reconnecting'
     for (const [id, entry] of [...this.pendingCalls.entries()]) {
       this.pendingCalls.delete(id)
@@ -862,7 +864,11 @@ export class OpenAiRealtimeSession {
     if (type === 'input_audio_buffer.committed') {
       // A later utterance cannot release a response to the previous one.
       if (this.responseActive && this.#followUp.readOnly) this.#readOnlyResponse = true
-      this.#inputItemId = event.item_id
+      this.#finishHeldCall(false)
+      this.#pendingInput = event.item_id ? {
+        id: event.item_id,
+        canWait: !this.#followUp.interrupted && !this.responseActive && !this.awaitingUserInput,
+      } : null
       this.#followUp.nextTurn()
       // A committed recording may itself be a question, even without barge-in.
       this.#followUp.waitForInput()
@@ -877,13 +883,15 @@ export class OpenAiRealtimeSession {
       return
     }
 
-    if (type === 'conversation.item.input_audio_transcription.completed') {
-      const text = typeof event.transcript === 'string' ? event.transcript.trim() : ''
+    if (type === 'conversation.item.input_audio_transcription.completed' ||
+        type === 'conversation.item.input_audio_transcription.failed') {
+      const text = type.endsWith('.completed') && typeof event.transcript === 'string' ? event.transcript.trim() : ''
+      if (event.item_id && event.item_id === this.#pendingInput?.id) {
+        this.#pendingInput = null
+        if (text) this.#followUp.transcript(text)
+        this.#finishHeldCall(!this.#followUp.readOnly)
+      }
       if (text) {
-        if (event.item_id && event.item_id === this.#inputItemId) {
-          this.#inputItemId = null
-          this.#followUp.transcript(text)
-        }
         this.handlers.onTranscript?.({
           role: 'user',
           text,
@@ -899,8 +907,8 @@ export class OpenAiRealtimeSession {
       if (responseId && (responseId === this.activeResponseId || this.cancelledResponseIds.has(responseId))) return
       this.activeResponseId = responseId
       // Transcription may finish after response.created. Only the matching
-      // committed input can clear the guard before the tool call arrives.
-      this.#readOnlyResponse = this.#followUp.readOnly && !this.#inputItemId
+      // committed input can release a proposal for this response.
+      this.#readOnlyResponse = this.#followUp.readOnly && !this.#pendingInput
       this.responseBlocked = this.awaitingUserInput
       this.responseActive = true
       return
@@ -1049,6 +1057,10 @@ export class OpenAiRealtimeSession {
       return
     }
 
+    this.#completeTurn(sessionId)
+  }
+
+  #completeTurn(sessionId) {
     this.handlers.onTurnComplete?.({ sessionId, turnId: this.turnId })
     this.#advanceTurn()
     this.#emitState()
@@ -1187,7 +1199,10 @@ export class OpenAiRealtimeSession {
       return
     }
 
-    if (this.#readOnlyResponse || this.#followUp.readOnly) {
+    // Only ordinary speech can wait for a late transcript. Barge-in and
+    // uncertain outcomes still reject immediately, with no automatic retry.
+    const wait = this.#pendingInput?.canWait
+    if (this.#readOnlyResponse || (this.#followUp.readOnly && !wait)) {
       this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'read_only_follow_up', executed: false })
       return
     }
@@ -1215,9 +1230,43 @@ export class OpenAiRealtimeSession {
     }
 
     this.pendingCalls.set(callId, entry)
+    if (wait) {
+      const remaining = this.maxFrameAgeMs - (now - frame.capturedAt)
+      const timer = setTimeout(() => this.#finishHeldCall(false), remaining)
+      timer.unref?.()
+      this.#heldCall = { entry, timer }
+      return
+    }
+    this.#propose(entry)
+  }
 
+  #clearHeldCall() {
+    if (!this.#heldCall) return
+    clearTimeout(this.#heldCall.timer)
+    this.#heldCall = null
+  }
+
+  #finishHeldCall(allowed) {
+    if (!this.#heldCall) return
+    const { entry } = this.#heldCall
+    this.#clearHeldCall()
+    if (!allowed) {
+      this.#settleCall(entry, { status: 'rejected', reason: 'read_only_follow_up', executed: false })
+      if (!this.responseActive && entry.turnId === this.turnId) this.#completeTurn(entry.sessionId)
+      return
+    }
+    const frame = entry.frameContext
+    if (!this.screenSharing || this.frameContext?.frameId !== frame.frameId ||
+        this.now() - frame.capturedAt > this.maxFrameAgeMs) {
+      this.#settleCall(entry, { status: 'rejected', reason: 'frame_binding_unavailable', executed: false })
+      return
+    }
+    this.#propose(entry)
+  }
+
+  #propose(entry) {
     Promise.resolve()
-      .then(() => this.handlers.onProposeActions?.(entry))
+      .then(() => this.isCallCurrent(entry) && this.handlers.onProposeActions?.(entry))
       .then(
         (outcome) => this.#settleCall(entry, outcome),
         (err) =>

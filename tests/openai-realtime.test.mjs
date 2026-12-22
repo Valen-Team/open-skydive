@@ -860,6 +860,78 @@ function transcribe(conn, item_id, transcript) {
   conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
 }
 
+for (const scenario of ['command', 'question', 'interruption', 'new input', 'new frame', 'failed transcription', 'timeout']) {
+  test(`OpenAI waits for ordinary input transcription after response.done — ${scenario}`, async (t) => {
+    const proposals = []
+    const { live, conn } = await connectedRealtime(t, {
+      onProposeActions(entry) {
+        proposals.push(entry.callId)
+        return { status: 'rejected', reason: 'mock_review' }
+      },
+    }, scenario === 'timeout' ? { maxFrameAgeMs: 250 } : {})
+    live.setScreenSharing(true)
+    conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'save' })
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const args = { frameId, goal: 'Click Save', actions: [{ name: 'click', x: 700, y: 500 }] }
+    const turn = live.turnId
+    const tool = { call_id: 'first', name: LIVE_TOOL_NAME, arguments: JSON.stringify(args) }
+    conn.sendTool(tool)
+    const complete = (item_id, transcript) => conn.sendJson({
+      type: 'conversation.item.input_audio_transcription.completed', item_id, transcript,
+    })
+    complete('unrelated', 'Click Save.')
+    await waitUntil(() => live.pendingCalls.has('first') || conn.received.some((m) => m.item?.call_id === 'first'))
+    assert.equal(live.pendingCalls.has('first'), true)
+    assert.deepEqual(proposals, [])
+    if (scenario === 'interruption') live.interrupt('barge_in')
+    if (scenario === 'new input') transcribe(conn, 'next', 'Click Apply.')
+    if (scenario === 'new frame') live.sendFrame(SAMPLE_JPEG, { force: true })
+    if (scenario === 'failed transcription') {
+      conn.sendJson({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'save' })
+    }
+    if (scenario !== 'timeout') complete('save', scenario === 'question' ? 'What did you click?' : 'Click Save.')
+    const out = await waitForToolOutput(conn, 'first')
+    if (scenario === 'command') assert.equal(out.reason, 'mock_review')
+    else if (scenario === 'interruption') assert.equal(out.status, 'cancelled')
+    else if (scenario === 'new frame') assert.equal(out.reason, 'frame_binding_unavailable')
+    else {
+      assert.equal(out.reason, 'read_only_follow_up')
+      assert.notEqual(live.turnId, turn)
+      assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
+    }
+    assert.deepEqual(proposals, scenario === 'command' ? ['first'] : [])
+    assert.equal(live.pendingCalls.size, 0)
+  })
+}
+
+test('OpenAI accepts a new command whose transcript arrives after the previous question ends', async (t) => {
+  const proposals = []
+  const { live, conn } = await connectedRealtime(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  live.setScreenSharing(true)
+  transcribe(conn, 'question', 'What did you click?')
+  const answeredTurn = live.turnId
+  conn.sendJson({ type: 'response.created', response: { id: 'answer' } })
+  conn.sendJson({ type: 'response.done', response: { id: 'answer', status: 'completed', output: [] } })
+  await waitUntil(() => live.turnId !== answeredTurn)
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'next' })
+  const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+  conn.sendTool({
+    call_id: 'command',
+    name: LIVE_TOOL_NAME,
+    arguments: JSON.stringify({ frameId, goal: 'Save the file', actions: [{ name: 'click', x: 700, y: 500 }] }),
+  })
+  await waitUntil(() => live.pendingCalls.has('command'))
+  assert.deepEqual(proposals, [])
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'next', transcript: 'Save the file.' })
+  assert.equal((await waitForToolOutput(conn, 'command')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['command'])
+})
+
 test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
   const proposals = []
   const pending = Promise.withResolvers()

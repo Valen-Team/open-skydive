@@ -140,7 +140,6 @@ export class LiveSession {
 
   #apiKey
   #followUp
-  #interruptedCallId
 
   status() {
     return {
@@ -162,8 +161,7 @@ export class LiveSession {
     this.handlers.onState?.(this.status())
   }
 
-  #advanceTurn(interruptedCallId = null) {
-    this.#interruptedCallId = interruptedCallId
+  #advanceTurn() {
     this.frameContext = null
     this.turnSeq += 1
     this.turnId = 't' + this.turnSeq
@@ -456,11 +454,7 @@ export class LiveSession {
     else this.#followUp?.interrupt()
     this.protocol?.interrupt()
     this.stopAudio(reason)
-    this.#advanceTurn(localOnly ? this.#interruptedCallId : null)
-    // A local cancellation removes the entry before Gemini can acknowledge it.
-    if (this.#followUp && reason !== 'server_interrupted' && this.pendingCalls.size === 1) {
-      this.#interruptedCallId = this.pendingCalls.keys().next().value
-    }
+    this.#advanceTurn()
     this.cancelPendingCalls(reason)
     this.handlers.onInterrupt?.({ reason, sessionId: this.sessionId, turnId: this.turnId })
     this.#emitState()
@@ -526,10 +520,6 @@ export class LiveSession {
       const ids = Array.isArray(event.toolCallCancellation.ids) ? event.toolCallCancellation.ids : []
       for (const id of ids) {
         this.seenCallIds.add(id)
-        if (id && id === this.#interruptedCallId) {
-          this.#interruptedCallId = null
-          this.#followUp?.nextTurn()
-        }
         const entry = this.pendingCalls.get(id)
         if (!entry) continue
         this.pendingCalls.delete(id)
@@ -553,10 +543,7 @@ export class LiveSession {
   }
 
   #handleServerContent(content, sessionId) {
-    if (content.interrupted === true) {
-      this.interrupt('server_interrupted')
-      this.#followUp?.nextTurn()
-    }
+    if (content.interrupted === true) this.interrupt('server_interrupted')
 
     // Interim prefixes like "Wait" can become a command. Standard Gemini
     // inputTranscription messages do not require a finished flag.
