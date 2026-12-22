@@ -232,7 +232,7 @@ function canReviseTask(task) {
   return task && !task.local && !task.external && !task.workflow && !task.backgroundBrowser && !task.live
 }
 
-const newTask = /^(?:new task|新任务)\s*[:：]\s*(.+)$/i
+export const newTask = /^(?:new task|新任务)\s*[:：]\s*(.+)$/i
 
 function followUpKind(text) {
   // "Actually, what have you done?" is still a question. A bare
@@ -2414,7 +2414,7 @@ export class Session {
         : null
       task.inputProgress = inputProgress
       let progressOpen = true
-      const reportInputProgress = inputProgress
+      let reportInputProgress = inputProgress
         ? (update) => {
             if (!progressOpen || this.task !== task || task.inputProgress !== inputProgress) return
             if (Number.isInteger(update.dispatched) &&
@@ -2427,7 +2427,17 @@ export class Session {
               inputProgress.complete = true
           }
         : undefined
-      if (task.live && task.inputInFlight) task.live.inputStarted = true
+      // Desktop clicks can be interrupted while aiming. Other hosts may
+      // dispatch immediately, so keep their conservative in-flight status.
+      if (task.live && cfg.desktop && this.host.reportsMouseDown && clicks.has(task.inputInFlight)) {
+        task.inputInFlight = null
+        task.live.inputStarted = false
+        reportInputProgress = ({ mouseDown }) => {
+          if (!mouseDown || !progressOpen || this.task !== task) return
+          task.inputInFlight = a.name
+          task.live.inputStarted = true
+        }
+      } else if (task.live && task.inputInFlight) task.live.inputStarted = true
       task.pending.shift()
       let dispatchEpoch = task.voiceEpoch
       // The endpoint of the SAME utterance can land during pointer travel.
@@ -2635,7 +2645,7 @@ export class Session {
       }
       if (task.live) {
         task.live.inputStarted = false
-        task.live.executedActions = task.history.slice()
+        task.live.executedActions = cfg.dryRun ? [] : task.history.slice()
       }
       // An explicit wait or panel move already settled the screen for the next observation.
       if (

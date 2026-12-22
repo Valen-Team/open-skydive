@@ -1,3 +1,4 @@
+import { LiveGoal } from './interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { visibleOnly } from '../../src/actions.mjs'
 import { DEFAULT_GEMINI_LIVE_MODEL, GEMINI_LIVE_ENDPOINT, normalizeGeminiLiveModel } from './providers/gemini.mjs'
@@ -109,6 +110,7 @@ export class LiveSession {
     this.tagFrame = tagFrame
     this.Socket = Socket
     this.handlers = handlers
+    this.liveGoal = protocol ? null : new LiveGoal()
 
     this.sessionId = ''
     this.turnSeq = 0
@@ -152,6 +154,7 @@ export class LiveSession {
       speaking: this.speaking,
       hasFrame: Boolean(this.frameContext?.reliable),
       pendingCalls: this.pendingCalls.size,
+      ...(this.liveGoal?.paused && { pausedTask: this.liveGoal.snapshot() }),
     }
   }
 
@@ -286,7 +289,10 @@ export class LiveSession {
 
   setMicActive(enabled) {
     this.micActive = Boolean(enabled) && this.ready && !this.closed
-    if (!this.micActive) this.bargeInSamples = 0
+    if (!this.micActive) {
+      this.bargeInSamples = 0
+      if (this.liveGoal) this.liveGoal.pendingSpeech = null
+    }
     this.#emitState()
   }
 
@@ -303,6 +309,7 @@ export class LiveSession {
       this.lastFrameHash = ''
       this.lastFrameSentAt = -Infinity
       this.cancelPendingCalls(reason)
+      this.liveGoal?.clear()
       if (wasSharing) this.#emitState()
       return false
     }
@@ -446,6 +453,7 @@ export class LiveSession {
     this.stopAudio(reason)
     this.#advanceTurn()
     this.cancelPendingCalls(reason)
+    this.liveGoal?.pause()
     this.handlers.onInterrupt?.({ reason, sessionId: this.sessionId, turnId: this.turnId })
     this.#emitState()
   }
@@ -456,6 +464,7 @@ export class LiveSession {
       this.pendingCalls.delete(id)
       if (entry.settled) continue
       entry.settled = true
+      this.liveGoal?.record(entry)
       entry.abortController.abort(Error(reason))
       this.handlers.onCancelProposal?.(entry, reason)
       const acted = entry.executedActions.some(isLiveInput)
@@ -515,6 +524,7 @@ export class LiveSession {
         this.pendingCalls.delete(id)
         if (entry.settled) continue
         entry.settled = true
+        this.liveGoal?.record(entry)
         entry.abortController.abort(Error('tool_cancelled'))
         this.handlers.onCancelProposal?.(entry, 'tool_cancelled')
       }
@@ -530,12 +540,31 @@ export class LiveSession {
     }
   }
 
+  #hearInput({ text = '', finished }) {
+    const goal = this.liveGoal
+    if (!goal || !this.screenSharing || typeof text !== 'string') return
+    if (goal.turnEnded && !this.speaking && !goal.paused) goal.clear()
+    // Gemini can omit finished even on a single transcript. Apply it now,
+    // but keep a bounded prefix in case the next event completes the phrase.
+    text = (goal.pendingSpeech?.text ?? '') + text
+    goal.pendingSpeech = null
+    if (finished === false) {
+      goal.pendingSpeech = { text: text.slice(0, 200), finished }
+      return
+    }
+    if (text.trim()) goal.hear(text)
+    if (finished === undefined && !goal.paused && goal.goal !== '[redacted]') {
+      goal.pendingSpeech = { text: text.slice(0, 200) }
+    }
+  }
+
   #handleServerContent(content, sessionId) {
     if (content.interrupted === true) {
       this.interrupt('server_interrupted')
       return
     }
 
+    if (content.inputTranscription) this.#hearInput(content.inputTranscription)
     if (typeof content.inputTranscription?.text === 'string' && content.inputTranscription.text.trim()) {
       this.handlers.onTranscript?.({
         role: 'user',
@@ -617,6 +646,7 @@ export class LiveSession {
         }, remainingMs + 25)
         this.playbackTimer.unref?.()
       }
+      if (this.liveGoal) this.liveGoal.turnEnded = true
       this.handlers.onTurnComplete?.({ sessionId, turnId: this.turnId })
       this.cancelPendingCalls('turn_complete')
       this.#advanceTurn()
@@ -754,6 +784,7 @@ export class LiveSession {
         executedActions: [],
       }
 
+      this.liveGoal?.propose(entry)
       this.pendingCalls.set(callId, entry)
 
       Promise.resolve()
@@ -790,6 +821,7 @@ export class LiveSession {
     ) {
       return
     }
+    this.liveGoal?.record(entry, outcome)
     this.#sendJson({
       toolResponse: {
         functionResponses: [
@@ -836,6 +868,7 @@ export class LiveSession {
     this.stopAudio('disconnected')
     this.#advanceTurn()
     this.cancelPendingCalls('disconnected')
+    this.liveGoal?.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null
@@ -859,6 +892,7 @@ export class LiveSession {
     this.stopAudio(reason)
     this.#advanceTurn()
     this.cancelPendingCalls(reason === 'reconnecting' ? 'reconnecting' : 'cancelled')
+    this.liveGoal?.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null

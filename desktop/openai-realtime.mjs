@@ -1,3 +1,4 @@
+import { LiveGoal } from './live/interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
@@ -307,6 +308,7 @@ export class OpenAiRealtimeSession {
     this.now = typeof now === 'function' ? now : () => Date.now()
     this.Socket = Socket
     this.handlers = handlers
+    this.liveGoal = new LiveGoal()
 
     this.sessionId = ''
     this.turnSeq = 0
@@ -364,6 +366,7 @@ export class OpenAiRealtimeSession {
       speaking: this.speaking,
       hasFrame: Boolean(this.frameContext?.reliable),
       pendingCalls: this.pendingCalls.size,
+      ...(this.liveGoal.paused && { pausedTask: this.liveGoal.snapshot() }),
     }
   }
 
@@ -585,6 +588,7 @@ export class OpenAiRealtimeSession {
       this.lastFrameHash = ''
       this.lastFrameSentAt = -Infinity
       this.cancelPendingCalls(reason)
+      this.liveGoal.clear()
       if (wasSharing) this.#emitState()
       return false
     }
@@ -751,6 +755,7 @@ export class OpenAiRealtimeSession {
     if (hadResponse && reason !== 'server_vad_barge_in') this.#sendJson({ type: 'response.cancel' })
     this.#advanceTurn()
     this.cancelPendingCalls(reason)
+    this.liveGoal.pause()
     this.#emitState()
 
     // Never delay cancellation or a pending approval while waiting for WebAudio.
@@ -803,6 +808,7 @@ export class OpenAiRealtimeSession {
       this.pendingCalls.delete(id)
       if (entry.settled) continue
       entry.settled = true
+      this.liveGoal.record(entry)
       entry.abortController.abort(Error(reason))
       this.handlers.onCancelProposal?.(entry, reason)
       const acted = entry.executedActions.some(isLiveInput)
@@ -852,6 +858,10 @@ export class OpenAiRealtimeSession {
 
     if (type === 'input_audio_buffer.committed') {
       this.awaitingUserInput = false
+      if (this.screenSharing) {
+        if (!this.liveGoal.paused && !this.pendingCalls.size) this.liveGoal.clear()
+        this.liveGoal.inputId = event.item_id
+      }
       return
     }
 
@@ -865,6 +875,10 @@ export class OpenAiRealtimeSession {
     if (type === 'conversation.item.input_audio_transcription.completed') {
       const text = typeof event.transcript === 'string' ? event.transcript.trim() : ''
       if (text) {
+        if (this.screenSharing && event.item_id && event.item_id === this.liveGoal.inputId) {
+          this.liveGoal.inputId = null
+          this.liveGoal.hear(text)
+        }
         this.handlers.onTranscript?.({
           role: 'user',
           text,
@@ -1185,6 +1199,7 @@ export class OpenAiRealtimeSession {
       executedActions: [],
     }
 
+    this.liveGoal.propose(entry)
     this.pendingCalls.set(callId, entry)
 
     Promise.resolve()
@@ -1216,6 +1231,7 @@ export class OpenAiRealtimeSession {
     ) {
       return
     }
+    this.liveGoal.record(entry, outcome)
     this.#sendFunctionOutput(entry.callId, outcome)
     this.#requestFollowUpResponse()
   }
@@ -1255,6 +1271,7 @@ export class OpenAiRealtimeSession {
     this.stopAudio('disconnected')
     this.#advanceTurn()
     this.cancelPendingCalls('disconnected')
+    this.liveGoal.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null
@@ -1281,6 +1298,7 @@ export class OpenAiRealtimeSession {
     this.stopAudio(reason)
     this.#advanceTurn()
     this.cancelPendingCalls(reason === 'reconnecting' ? 'reconnecting' : 'cancelled')
+    this.liveGoal.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null

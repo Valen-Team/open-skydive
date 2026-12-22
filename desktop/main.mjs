@@ -1239,6 +1239,7 @@ const host = {
     timing('inference', inference)
     return actions
   },
+  reportsMouseDown: true,
   async perform(a, cfg, signal, assertFocus, beforePress, verifyAx, reportInputProgress) {
     const started = performance.now()
     if (cfg.desktop) {
