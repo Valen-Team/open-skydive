@@ -1354,21 +1354,10 @@ function refreshPanelOrder() {
   }, 35)
 }
 
-let focusedReview
 const session = new Session(host, (state) => {
+  // Raise the panel without stealing focus. Enter in the prompt accepts a
+  // review, so a key intended for the target app must stay with that app.
   if (['review', 'paused', 'done', 'error'].includes(state.phase)) refreshPanelOrder()
-  if (
-    process.platform === 'win32' &&
-    control &&
-    state.phase === 'review' &&
-    !state.countdownMs &&
-    state.id !== focusedReview &&
-    !selecting &&
-    !trayController?.isHidden()
-  ) {
-    focusedReview = state.id
-    control.focusForReview(session.task?.focus)
-  }
   const needsEscape = control && !control.capabilities.keyState && state.walkthrough?.active && !state.walkthrough.paused
   const registered = guideEscape(needsEscape)
   if (needsEscape && !registered) state = { ...state, walkthrough: { ...state.walkthrough, escapeUnavailable: true } }

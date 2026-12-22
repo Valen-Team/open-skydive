@@ -340,14 +340,6 @@ export class Control {
     return panel ? this.target : external
   }
 
-  focusForReview(expected) {
-    if (this.os !== 'win32' || this.closed || !expected || expected !== this.target) return
-    if (this.panel.isDestroyed() || this.panel.isMinimized() || !this.panel.isVisible()) return
-    // Only focus a manual approval when the original target is still active.
-    // Never take focus from a different application or change the saved target.
-    if (this.focusState().external === expected) this.panel.focus()
-  }
-
   observe() {
     if (this.closed) return
     const current = this.driver.sample()

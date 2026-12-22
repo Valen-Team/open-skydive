@@ -398,13 +398,7 @@ test('native panel ownership wins over stale Electron focus during review and re
     os: 'win32',
     callbacks: { focus: (id) => seen.push(id) },
     panel: {
-      isVisible: () => true,
-      isDestroyed: () => false,
-      isMinimized: () => false,
       getNativeWindowHandle: () => Buffer.alloc(8),
-      focus() {
-        native = 'panel'
-      },
     },
     driver: {
       focusState: () => ({ panel: native === 'panel', external: native === 'panel' ? null : native }),
@@ -415,8 +409,7 @@ test('native panel ownership wins over stale Electron focus during review and re
       },
     },
   })
-  control.focusForReview(10)
-  assert.equal(native, 'panel')
+  native = 'panel' // The user clicks the approval.
   assert.equal(state.panelFocused, false) // late Electron focus
   state.sample.typing = true
   control.observe()
@@ -426,9 +419,16 @@ test('native panel ownership wins over stale Electron focus during review and re
   state.sample.typing = false
   await control.perform({ name: 'type', text: '示例' }, {}, new AbortController().signal)
   assert.deepEqual(state.events, [['type', '示例']])
+  // A real key in the target must trigger takeover even before Electron
+  // reports the blur and while the next approval is visible.
+  assert.equal(native, 10)
+  assert.equal(state.panelFocused, true)
+  state.sample.typing = true
+  control.observe()
+  assert.equal(state.takes.at(-1).keyboardOnly, true)
+  assert.equal(state.takes.at(-1).changedFocus, true)
+  state.sample.typing = false
   native = 11
-  control.focusForReview(10)
-  assert.equal(native, 11)
   assert.equal(control.focusToken(), 11)
   control.observe()
   assert.equal(seen.at(-1), 11)
