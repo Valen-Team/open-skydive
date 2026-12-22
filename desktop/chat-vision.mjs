@@ -483,7 +483,8 @@ export async function planChatVision(provider, task, image, signal, send = fetch
     ],
   }
   const optionalParams = deepseek ? ['thinking', 'reasoning_effort', 'response_format'] : undefined
-  const timeout = AbortSignal.timeout(45000)
+  // patched (5.2.7z29 local timeout 180s): local qwen4 thinking replies take 30-90 s; 45 s cut them off
+  const timeout = AbortSignal.timeout(180000)
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
   let maxTokens = baseBody.max_tokens
   let buffered = false
@@ -549,7 +550,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
         }
         throw Error(e.message)
       }
-      throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
+      throw Error(e.name === 'TimeoutError' ? '模型 180 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
     }
     signal?.throwIfAborted()
     if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')

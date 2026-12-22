@@ -569,6 +569,15 @@ export function describe(a) {
     return a.corner ? '移动控制条到' + corners[a.corner] : '移动控制条'
   }
   if (a.name === 'done') return a.text
+  // patched (5.2.7z34 draw signature): a multi-stroke drawing is legitimately
+  // several draws with different points. describe() is what the repeat guard
+  // compares — without the point signature every stroke looked identical and
+  // the second stroke tripped "检测到重复动作".
+  if (a.name === 'draw' && Array.isArray(a.points) && a.points.length) {
+    const first = a.points[0]
+    const last = a.points[a.points.length - 1]
+    return names.draw + ' ' + a.points.length + '点 (' + first[0] + ',' + first[1] + ')→(' + last[0] + ',' + last[1] + ')'
+  }
   return (
     names[a.name] +
     (a.x == null ? '' : ' (' + a.x + ', ' + a.y + ')') +

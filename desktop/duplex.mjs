@@ -212,6 +212,13 @@ export class SpeechTurns {
 
   expire() {
     const missingFinal = !!this.acoustic || !this.current?.committed
+    // patched (5.2.7z23 quiet onset): an onset with no transcript at all (system sound, click, cough) is not a spoken instruction — release the input hold instead of pausing a running task
+    if (this.acoustic && !this.current) {
+      const guard = this.takeGuard()
+      guard?.release?.()
+      this.discardSegment = true
+      return
+    }
     this.reset()
     // A decoder that catches up after the pause must not submit an old
     // segment as a new task. A fresh onset or endpoint ends this quarantine.
@@ -563,6 +570,15 @@ export class SpeechTurns {
     this.preview.cancel()
     this.transcript('', true)
     this.timing('speechEndpoint', turn.start)
+    // Only final transcripts reach the decision model now, so the clause flow never
+    // starts. Finishing an unstarted flow would trip its focus guard and stop the
+    // task; submit the whole sentence as an ordinary task instead.
+    if (turn.flow && !turn.flow.started) {
+      turn.flow.cancel()
+      turn.flow = undefined
+      this.submit(revised)
+      return
+    }
     turn.flow?.finish(text)
     if (turn.flow?.started || turn.flow?.closed) return
     this.submitFinal(turn.flow?.finalText ?? revised)

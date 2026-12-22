@@ -128,7 +128,14 @@ export function routeSpeech(result, { justOpened, explicitRevision }) {
   if (result.addressed === 'background') return 'background'
   // A user-operated mic control identifies the addressee for its first
   // utterance. An explicit revision prefix scopes changes to an active task.
-  if (!justOpened && !explicitRevision && result.addressed !== 'addressed') return 'unknown'
+  // patched (5.2.7z21 voice addressed tolerant): the decision model scores direct commands 0.55–0.71 on
+  // "addressed" (below the 0.73 verdict bar) without an addressee cue, so a later complete utterance was
+  // always 'unknown' and never sent. With the user-toggled mic, accept anything not classified
+  // 'background' that is complete and carries a route.
+  if (!justOpened && !explicitRevision && result.addressed !== 'addressed') {
+    if (result.complete === 'ready' && result.route && result.route !== 'unknown') return result.route
+    return 'unknown'
+  }
   if (result.complete !== 'ready') return 'unknown'
   return explicitRevision ? 'revise' : result.route
 }
@@ -356,7 +363,9 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
           throw Error('快脑定位与计划不一致，已取消点击')
       }
       if (!result) {
-        await startReview()
+        // patched (5.2.7z21 voice addressed tolerant): full-auto dual mode — the visual re-read is advisory only;
+        // a disagreeing second look ("两次定位不一致，已取消点击") must not cancel the planner's click
+        try { await startReview() } catch { /* advisory review only */ }
         active.throwIfAborted()
       } else if (result.blocked || !near(result.point, click) ||
           (result.exact && (result.point.x !== click.x || result.point.y !== click.y))) {

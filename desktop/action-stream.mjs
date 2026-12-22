@@ -12,10 +12,11 @@ function invalid(options) {
   throw new StreamError('模型流式响应无效', options)
 }
 
-const openPlain = /^\s*\{\s*"actions"\s*:\s*\[\s*$/
-const openFenced = /^\s*```(?:json(?=\s))?\s*\{\s*"actions"\s*:\s*\[\s*$/i
-const closePlain = /^\s*\]\s*\}\s*$/
-const closeFenced = /^\s*\]\s*\}\s*```\s*$/
+// patched (5.2.7z32 envelope tolerant): local models sometimes prefix prose / <tool_call> before the JSON envelope
+const openPlain = /^[^`]*?\{\s*"actions"\s*:\s*\[\s*$/
+const openFenced = /^[\s\S]*?```(?:json(?=\s))?\s*\{\s*"actions"\s*:\s*\[\s*$/i
+const closePlain = /^\s*\]\s*\}\s*(?:<\/tool_call>)?\s*$/
+const closeFenced = /^\s*\]\s*\}\s*```\s*(?:<\/tool_call>)?\s*$/
 
 // Scan the canonical {"actions":[...]} envelope once, allowing an optional
 // matching markdown JSON fence. Only a closed object is a preview candidate.
@@ -78,7 +79,9 @@ function candidates(signal, notify, controls, ax) {
         } catch (e) {
           throw new StreamError(e?.message || '模型流式响应无效')
         }
-        if (!visibleOnly.has(candidate.name)) {
+        // patched (5.2.7z31 repeat key ok): key presses (undo primary+z, arrows, redo) are meant to repeat;
+        // only click/type/drag stay guarded against ambiguous re-emission. Session still guards dangerous/repeated keys.
+        if (!visibleOnly.has(candidate.name) && candidate.name !== 'key') {
           // Without transport sequence numbers a repeated input is ambiguous.
           // Never merge arbitrary equal text deltas (e.g. digits in a label).
           const { review, expectedEffect, messageReview, note, ...input } = candidate

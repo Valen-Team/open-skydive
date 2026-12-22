@@ -1003,9 +1003,13 @@ const host = {
         signal.throwIfAborted()
         return { frame, evidence: visualEvidence(electron.nativeImage, frame), state: { latestScreenAttached: true } }
       },
-      review: (current) => checkReplan(fastDecider, {
-        goal: task.goal, action: a, planned, current, signal, activity: task.activity,
-      }),
+      // patched (5.2.7z24 revalidate keep): the voice-only decision model returns [] for non-speech questions, so needs_replan is always 'unknown' — only an explicit 'replan' may invalidate the plan
+      review: async (current) => {
+        const vote = await checkReplan(fastDecider, {
+          goal: task.goal, action: a, planned, current, signal, activity: task.activity,
+        })
+        return vote === 'replan' ? 'replan' : 'keep'
+      },
     })
   },
   recordAction(action, task) {
@@ -1443,13 +1447,9 @@ const turns = new SpeechTurns({
     const openedAgo = Math.round(started - openedMicAt)
     openedMicAt = -Infinity
     return async (text, final, signal, activity, readPartial) => {
+      // patched (5.2.7z19 voice final only): partial transcripts never reach the decision model or start the voice flow — only the ASR endpoint (end of sentence) is classified
+      if (!final) return 'unknown'
       const captured = Math.round(performance.now() - started)
-      if (!final) {
-        // Debounce unstable ASR, keeping local previews and stopping signals
-        // independent of the remote service.
-        if (unfinished(text) || cancelled(text) || awaitingReplacement(text)) return 'unknown'
-        await delay(120, signal)
-      }
       if (session.state.phase === 'paused') return 'background'
       const input = speechEvidence({
         id, text, final, captured, openedAgo, fullText: readPartial?.(),
