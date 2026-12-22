@@ -94,7 +94,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
       },
     })
     const empty = {
-      platform: 'darwin',
+      platform: new URLSearchParams(location.search).has('windows') ? 'win32' : 'darwin',
       macOnboarding: location.search.includes('mac-start'),
       settings: { mode: 'local', desktop: false, speed: 'normal' },
       connection: { source: 'default', canPersist: true },
@@ -669,6 +669,18 @@ export async function checkIncrementalUI(browser, origin, lang) {
     if (process.env.SKYDIVE_SCREENSHOTS)
       await page.screenshot({ path: process.env.SKYDIVE_SCREENSHOTS + '/' + name + '-' + lang + '.png' })
   }
+  // Returning from the offline canvas should put focus back inside Welcome.
+  await page.goto(url + '&fresh&windows')
+  await page.waitForSelector('body[data-ready=yes]')
+  await $('launchPractice').evaluate((button) => button.click())
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'prompt')
+  await $('home').evaluate((button) => {
+    button.focus()
+    button.click()
+  })
+  assert(await $('welcome').isVisible())
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'launchTitle')
+
   await page.setViewportSize({ width: 506, height: 540 })
   await page.goto(url + '&fresh&mac-start')
   await $('macIntro').waitFor()

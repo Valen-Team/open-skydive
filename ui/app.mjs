@@ -2797,6 +2797,7 @@ if (native) {
     if (native && ttsState.speaking) call('stopTts').catch(() => {})
     if (cfg.mode !== 'local' || cfg.guide || cfg.dryRun) await call('configure', { ...defaults })
     launch.show(true)
+    if (!caps.macOnboarding) $('launchTitle').focus()
   }
   if ($('reopenLaunch')) {
     $('reopenLaunch').onclick = async () => {
