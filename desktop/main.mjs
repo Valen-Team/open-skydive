@@ -1760,6 +1760,41 @@ async function planLiveProposal(task, signal) {
   return [{ name: 'done', text: '已完成实时语音操作' }]
 }
 
+function redactLivePausedText(value, maxLen = 96) {
+  if (typeof value !== 'string') return ''
+  let text = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!text) return ''
+  text = text
+    .replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|nvapi-[a-zA-Z0-9_-]{8,}|gh[pousr]_[a-zA-Z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{8,})\b/gi, '[redacted]')
+    .replace(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|otp|pin|passcode)\s*[:=]\s*\S+/gi, '[redacted]')
+    .replace(/\b\d{6,}\b/g, '[redacted]')
+  if (text.length > maxLen) text = text.slice(0, maxLen - 1).trimEnd() + '…'
+  return text
+}
+
+function sanitizeLivePaused(raw) {
+  if (!raw || typeof raw !== 'object' || raw.active !== true) return null
+  const reasonRaw = typeof raw.reason === 'string' ? raw.reason.trim().slice(0, 48) : ''
+  const reason = /^[a-z0-9_:-]+$/i.test(reasonRaw) ? reasonRaw : redactLivePausedText(reasonRaw, 48)
+  return {
+    active: true,
+    reason,
+    wasSpeaking: raw.wasSpeaking === true,
+    goal: redactLivePausedText(raw.goal, 96),
+    pendingAction: redactLivePausedText(raw.pendingAction, 72),
+    uncertain: raw.uncertain === true,
+    unclearIntent: raw.unclearIntent === true,
+  }
+}
+
+function formatLiveState(provider, status) {
+  const base = { provider, ...(status && typeof status === 'object' ? status : {}) }
+  if (status && typeof status === 'object' && 'paused' in status) {
+    base.paused = sanitizeLivePaused(status.paused)
+  }
+  return base
+}
+
 function stopLive(reason = 'closed') {
   liveRun++
   stopLiveFrameLoop()
@@ -1782,6 +1817,7 @@ function stopLive(reason = 'closed') {
     screenSharing: false,
     speaking: false,
     micActive: false,
+    paused: null,
   })
 }
 
@@ -1819,7 +1855,7 @@ async function startLive(options = {}) {
       },
       {
         onState(status) {
-          if (openaiRealtime === live) send('liveState', { provider: 'openai', ...status })
+          if (openaiRealtime === live) send('liveState', formatLiveState('openai', status))
         },
         onAudioChunk(chunk) {
           if (openaiRealtime !== live) return
@@ -1870,7 +1906,7 @@ async function startLive(options = {}) {
       if (openaiRealtime !== live) return null
       liveMic = true
       live.setMicActive(true)
-      return { sampleRate: LIVE_INPUT_SAMPLE_RATE, provider: 'openai', ...live.status() }
+      return { sampleRate: LIVE_INPUT_SAMPLE_RATE, ...formatLiveState('openai', live.status()) }
     } catch (e) {
       if (openaiRealtime === live) stopLive('connect_failed')
       throw e
@@ -1893,7 +1929,7 @@ async function startLive(options = {}) {
     settings,
     {
       onState(status) {
-        if (sharedLive === live) send('liveState', { provider, ...status })
+        if (sharedLive === live) send('liveState', formatLiveState(provider, status))
       },
       onAudioChunk(chunk) {
         if (sharedLive !== live) return
@@ -1940,7 +1976,7 @@ async function startLive(options = {}) {
     if (sharedLive !== live) return null
     liveMic = needsMic
     live.setMicActive(needsMic)
-    return { sampleRate: needsMic ? LIVE_INPUT_SAMPLE_RATE : null, provider, ...live.status() }
+    return { sampleRate: needsMic ? LIVE_INPUT_SAMPLE_RATE : null, ...formatLiveState(provider, live.status()) }
   } catch (e) {
     if (sharedLive === live) stopLive('connect_failed')
     throw e
@@ -1953,7 +1989,8 @@ function setLiveScreenShare(options = {}) {
   if (!enabled) {
     stopLiveFrameLoop()
     live?.setScreenSharing(false, 'user_stopped')
-    return live?.status() ?? { provider: null, state: 'disconnected', ready: false, screenSharing: false }
+    const st = live?.status()
+    return st ? formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st) : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
   }
   if (options?.consent !== true) throw Error('请先确认共享选区画面说明后再开启')
   if (!live?.ready) throw Error('请先开启实时语音连接')
@@ -1963,7 +2000,8 @@ function setLiveScreenShare(options = {}) {
   }
   live.setScreenSharing(true)
   startLiveFrameLoop()
-  return { provider: live === openaiRealtime ? 'openai' : 'gemini', ...live.status() }
+  const st = live.status()
+  return formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
 }
 
 function stopMic(reason = 'mic-stop') {
@@ -2688,7 +2726,7 @@ function register() {
     if (!valid(e)) return
     try {
       if (trayController?.captureBlocked() && (
-        ['configure', 'submit', 'controlNumbers', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveSubmit', 'liveScreenShare', 'resume', 'workflowRun', 'workflowDisambiguate'].includes(op) ||
+        ['configure', 'submit', 'controlNumbers', 'trialRunScroll', 'selectRegion', 'liveStart', 'liveSubmit', 'liveScreenShare', 'liveContinue', 'resume', 'workflowRun', 'workflowDisambiguate'].includes(op) ||
         (op === 'voiceTest' && !data?.stop) ||
         (op === 'testMic' && data) || (op === 'mic' && data && data.action !== 'cancel')
       )) throw Error('应用已暂停，请先唤出窗口')
@@ -3141,13 +3179,47 @@ function register() {
           return await startLive(data)
         case 'liveStop':
           stopLive('user_stopped')
-          return { provider: null, state: 'disconnected', ready: false, screenSharing: false }
+          return { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
         case 'liveScreenShare':
           return setLiveScreenShare(data)
         case 'liveInterrupt': {
           const live = activeLive()
           live?.interrupt('user_interrupt', data && typeof data === 'object' ? { playedMs: data.playedMs } : undefined)
-          return live?.status() ?? { provider: null, state: 'disconnected', ready: false, screenSharing: false }
+          const st = live?.status()
+          return st
+            ? formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
+            : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
+        }
+        case 'liveContinue': {
+          const live = activeLive()
+          if (!live?.ready) throw Error('请先开启实时语音连接')
+          const payload = data && typeof data === 'object' ? data : undefined
+          if (typeof live.continuePaused === 'function') await live.continuePaused(payload)
+          else if (typeof live.resume === 'function') await live.resume(payload)
+          else if (typeof live.protocol?.continuePaused === 'function') await live.protocol.continuePaused(payload)
+          else if (typeof live.protocol?.resume === 'function') await live.protocol.resume(payload)
+          const st = live.status?.()
+          return st
+            ? formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
+            : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
+        }
+        case 'liveDismissPaused': {
+          const live = activeLive()
+          const payload = data && typeof data === 'object' ? data : undefined
+          if (live) {
+            if (typeof live.dismissPaused === 'function') await live.dismissPaused(payload)
+            else if (typeof live.clearPaused === 'function') await live.clearPaused(payload)
+            else if (typeof live.protocol?.dismissPaused === 'function') await live.protocol.dismissPaused(payload)
+            else if (typeof live.protocol?.clearPaused === 'function') await live.protocol.clearPaused(payload)
+            const st = live.status?.()
+            if (st) {
+              const formatted = formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
+              if (formatted.paused?.active) formatted.paused = null
+              send('liveState', formatted)
+              return formatted
+            }
+          }
+          return { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
         }
         case 'livePlaybackEnded':
           activeLive()?.notifyPlaybackEnded(data)
