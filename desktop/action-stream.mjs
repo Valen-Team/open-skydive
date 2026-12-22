@@ -1,4 +1,4 @@
-import { axTarget, delay, modelAction, visibleOnly } from '../src/actions.mjs'
+import { axTarget, delay, fixDragEndKey, modelAction, visibleOnly } from '../src/actions.mjs'
 
 export class StreamError extends Error {
   constructor(message = '模型流式响应无效', options = {}) {
@@ -67,7 +67,8 @@ function candidates(signal, notify, controls, ax) {
         end = i + 1
         let raw
         try {
-          raw = JSON.parse(text.slice(start, end))
+          // patched (5.2.7z3 drag y2): tolerate a duplicated "y" end key (see fixDragEndKey).
+          raw = JSON.parse(fixDragEndKey(text.slice(start, end)))
         } catch {
           invalid()
         }
@@ -503,6 +504,7 @@ export async function requestPlan(
   let emitted = 0
   let optionalRetries = 0
   let retriedTransient = false
+  let quotaRetries = 0
   const omitted = new Set()
   const notify = (candidate, index) => {
     if (task.config.guide && !visibleOnly.has(candidate.name)) invalid()
@@ -546,6 +548,17 @@ export async function requestPlan(
           }
           return await request(nextStream)
         }
+      }
+      // patched (5.2.7z5 quota retry): Bailian token-plan answers 429 when the
+      // allocated quota is momentarily exhausted and self-recovers in ~1-2 min.
+      // Retry the same request twice with backoff instead of failing the task.
+      if (!emitted && res.status === 429 && quotaRetries < 2) {
+        quotaRetries++
+        void discardErrorBody(res)
+        finish()
+        const backoff = Number(process.env.SKYDIVE_QUOTA_RETRY_MS || 20000) * quotaRetries
+        await delay(backoff, signal)
+        return await request(stream)
       }
       if (
         task.reviewing &&
