@@ -965,6 +965,29 @@ test('hitTest accepts hosted child PIDs (UWP ApplicationFrameHost / Chromium sub
   assert.equal(hitWrongRootPid.ok, false)
   assert.equal(hitWrongRootPid.reason, 'window_mismatch')
 
+  // 7. Negative: root HWND matches but root processId is 0 (unreadable) -> fail closed with window_mismatch.
+  nodes.get('frameWin').pid = 0
+  api.hitFn = () => ({ ref: api.makeRef('btnAdd') })
+  const hitZeroRootPid = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitZeroRootPid.ok, false)
+  assert.equal(hitZeroRootPid.reason, 'window_mismatch')
+
+  // 8. Negative: WINDOW ancestor with missing HWND (null) and pid: 0 -> fail closed with window_mismatch.
+  nodes.get('frameWin').hwnd = null
+  nodes.get('frameWin').pid = 0
+  api.hitFn = () => ({ ref: api.makeRef('btnAdd') })
+  const hitNoHwndZeroPid = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitNoHwndZeroPid.ok, false)
+  assert.equal(hitNoHwndZeroPid.reason, 'window_mismatch')
+
+  // 9. Negative: WINDOW ancestor with missing HWND (null) even when pid === expectedPid -> fail closed.
+  nodes.get('frameWin').hwnd = null
+  nodes.get('frameWin').pid = 8652
+  api.hitFn = () => ({ ref: api.makeRef('btnAdd') })
+  const hitNoHwndSamePid = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitNoHwndSamePid.ok, false)
+  assert.equal(hitNoHwndSamePid.reason, 'window_mismatch')
+
   assert.equal(api.activeRefs, 0)
   assert.equal(api.doubleReleases, 0)
 })
@@ -1106,4 +1129,115 @@ test('winAxApi CacheRequest never caches Name/AutomationId/Value and reads Cache
   api.close()
   assert.ok(released.includes('cacheReq'))
   assert.ok(released.includes('cond'))
+})
+
+test('winAxApi falls back cleanly when CacheRequest init fails and releases partial refs on getChildren exception', () => {
+  const fns = {
+    CoInitializeEx: () => 0,
+    CoCreateInstance: (...args) => { args.at(-1)[0] = 'uia'; return 0 },
+    CoUninitialize() {},
+    SysFreeString() {},
+    SysStringLen: () => 0,
+    VariantClear: () => 0,
+  }
+
+  // Part A: CacheRequest init failure (get_ControlViewCondition returns E_FAIL) -> falls back to walker + Current* slots.
+  {
+    const slotsCalled = []
+    const walkerOps = []
+    const child1 = { id: 'c1' }
+    const child2 = { id: 'c2' }
+    const fakeKoffi = {
+      load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+      struct: () => ({}),
+      proto: () => ({}),
+      decode(ptr, type, count) {
+        if (count) return Array.from({ length: count }, (_, slot) => slot)
+        if (type === 'void *') return ptr
+        return (self, a1, a2) => {
+          if (ptr === 2) return 0
+          if (self === 'uia') {
+            if (ptr === 14) { a1[0] = 'walker'; return 0 }
+            if (ptr === 18) return -2147467259 // E_FAIL -> cacheReq stays null
+            if (ptr === 6) { a2[0] = { id: 'uncachedRoot' }; return 0 } // ElementFromHandle
+          }
+          if (self === 'walker') {
+            walkerOps.push(ptr)
+            if (ptr === 4) { a2[0] = child1; return 0 } // GetFirstChildElement
+            if (ptr === 6) { a2[0] = a1 === child1 ? child2 : null; return 0 } // GetNextSiblingElement
+          }
+          if (self && typeof self === 'object' && self.id === 'uncachedRoot') {
+            slotsCalled.push(ptr)
+            if (ptr === 21) { a1[0] = WIN_CONTROL_TYPE.WINDOW; return 0 } // CurrentControlType
+            if (ptr === 20) { a1[0] = 5000; return 0 } // CurrentProcessId
+            if (ptr === 43) { [0, 0, 100, 100].forEach((v, i) => a1.writeInt32LE(v, i * 4)); return 0 }
+            a1[0] = 0
+            return 0
+          }
+          return 0
+        }
+      },
+    }
+    const api = winAxApi(fakeKoffi)
+    assert.equal(api.isAvailable(), true)
+    const root = api.elementFromHandle('1001')
+    assert.equal(root.ref?.id, 'uncachedRoot')
+    const info = api.getElementInfo(root.ref)
+    assert.equal(info.controlType, WIN_CONTROL_TYPE.WINDOW)
+    assert.ok(slotsCalled.includes(21)) // CurrentControlType
+    assert.equal(slotsCalled.includes(53), false) // Not CachedControlType
+    const kids = api.getChildren(root.ref)
+    assert.deepEqual(kids, [child1, child2])
+    assert.deepEqual(walkerOps, [4, 6, 6])
+    api.release(root.ref)
+    api.close()
+  }
+
+  // Part B: Mid-loop exception in getChildren() releases already-collected child COM refs, array, and updatedElement.
+  {
+    const released = []
+    const child0 = { id: 'child0' }
+    const child1 = { id: 'child1' }
+    const fakeKoffi = {
+      load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+      struct: () => ({}),
+      proto: () => ({}),
+      decode(ptr, type, count) {
+        if (count) return Array.from({ length: count }, (_, slot) => slot)
+        if (type === 'void *') return ptr
+        return (self, a1, a2) => {
+          if (ptr === 2) {
+            released.push(self)
+            return 0
+          }
+          if (self === 'uia') {
+            if (ptr === 14) { a1[0] = 'walker'; return 0 }
+            if (ptr === 18) { a1[0] = 'cond'; return 0 }
+            if (ptr === 20) { a1[0] = 'cacheReq'; return 0 }
+          }
+          if (self === 'cacheReq') return 0
+          if (self === 'parentNode' && ptr === 9) { a2[0] = 'updatedNode'; return 0 } // BuildUpdatedCache
+          if (self === 'updatedNode' && ptr === 19) { a1[0] = 'elemArr'; return 0 } // GetCachedChildren
+          if (self === 'elemArr') {
+            if (ptr === 3) { a1[0] = 3; return 0 } // get_Length = 3
+            if (ptr === 4) {
+              if (a1 === 0) { a2[0] = child0; return 0 }
+              if (a1 === 1) { a2[0] = child1; return 0 }
+              throw new Error('simulated COM throw on index 2')
+            }
+          }
+          return 0
+        }
+      },
+    }
+    const api = winAxApi(fakeKoffi)
+    assert.equal(api.isAvailable(), true)
+    const kids = api.getChildren('parentNode')
+    assert.deepEqual(kids, [])
+    assert.ok(released.includes(child0))
+    assert.ok(released.includes(child1))
+    assert.ok(released.includes('elemArr'))
+    assert.ok(released.includes('updatedNode'))
+    api.close()
+  }
 })

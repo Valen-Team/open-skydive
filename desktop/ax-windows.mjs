@@ -484,6 +484,7 @@ function readStates(api, ref, info, role) {
 }
 
 function validateParents(api, start, expectedHwnd, expectedPid, expectedContext, area, maskRects, mapping, maxHops, budget) {
+  if (!expectedHwnd || !expectedPid) return 'window_mismatch'
   const parents = []
   try {
     let cursor = start
@@ -502,19 +503,13 @@ function validateParents(api, start, expectedHwnd, expectedPid, expectedContext,
       // or Chromium/WebView2 subprocesses) expose intermediate nodes with a
       // different processId; enforce the host HWND + PID boundary at the root.
       if (info.nativeWindowHandle && String(info.nativeWindowHandle) === expectedHwnd) {
-        if (info.processId && info.processId !== expectedPid) return 'window_mismatch'
+        if (!info.processId || info.processId !== expectedPid) return 'window_mismatch'
         reachedWindow = true
         break
       }
       if (info.controlType === WIN_CONTROL_TYPE.WINDOW) {
-        if (
-          (info.nativeWindowHandle && String(info.nativeWindowHandle) !== expectedHwnd) ||
-          (info.processId && info.processId !== expectedPid)
-        ) {
-          return 'window_mismatch'
-        }
-        reachedWindow = true
-        break
+        // Reached a WINDOW ancestor whose HWND did not match expectedHwnd (or was missing): fail closed.
+        return 'window_mismatch'
       }
       if (expectedContext && foundContext === null && CONTEXT_ROLES.has(info.controlType)) {
         const rect = physicalRectToDip(info.rect, mapping)
@@ -1426,6 +1421,7 @@ export function winAxApi(koffiRef = null) {
       let target = elem
       let ownedTarget = false
       let arr = null
+      const refs = []
       try {
         if (!cachedChildren.has(elem)) {
           const outUpd = [null]
@@ -1440,7 +1436,6 @@ export function winAxApi(koffiRef = null) {
         arr = outArr[0]
         const lenRes = getIntSlot(arr, 3)
         const len = lenRes.hr >= 0 ? Math.min(lenRes.value, maxChildren) : 0
-        const refs = []
         for (let i = 0; i < len; i++) {
           const outEl = [null]
           const hrEl = vtableFn(arr, 4, protos.getArrayElem)(arr, i, outEl)
@@ -1451,6 +1446,10 @@ export function winAxApi(koffiRef = null) {
         }
         return refs
       } catch {
+        for (const r of refs) {
+          cachedProps.delete(r)
+          releaseCom(r)
+        }
         return []
       } finally {
         if (arr) releaseCom(arr)
