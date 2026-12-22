@@ -315,7 +315,22 @@ function checkModelStep(task, a, config) {
       last.length === 2 &&
       last.every((old) => describe(old) === describe(a)) &&
       !canRepeatNavigation(task, a, config))
-  const repeatedClickOrType = repeatedInput(task.history, a) && !canRepeatClick(task, a, config)
+  // patched (5.2.7z9 tool retry): Paint/WinUI tool tiles sometimes swallow a
+  // selection click (pending shape consumes it). Allow ONE retry of an identical
+  // click on a tool-like listed control (Button/ListItem/RadioButton); a third
+  // identical click is still blocked. Other repeats keep the original guard.
+  const toolLike =
+    a.name === 'click' &&
+    task.controls &&
+    Object.values(task.controls).some(
+      (c) => c && Math.round(c.x) === a.x && Math.round(c.y) === a.y &&
+        ['Button', 'ListItem', 'RadioButton'].includes(c.role),
+    )
+  const prevSame = task.history.length > 0 && describe(task.history[task.history.length - 1]) === describe(a)
+  const prevPrevSame = task.history.length > 1 && describe(task.history[task.history.length - 2]) === describe(a)
+  const toolRetryAllowed = toolLike && prevSame && !prevPrevSame
+  const repeatedClickOrType =
+    repeatedInput(task.history, a) && !canRepeatClick(task, a, config) && !toolRetryAllowed
   if (repeatedNonClick || repeatedClickOrType) {
     const fallbackError = Error('检测到连续重复的动作，请接管或换个说法')
     if (canRecoverValidation(task, config) && !a[ocrTarget] && !isAxClick(a)) {
@@ -359,7 +374,21 @@ function oneInteraction(batch) {
   const first = batch.findIndex((a) => isInput(a) || a.name === 'wait')
   let end = first
   if (batch[end].messageReview) return batch.slice(0, end + 1)
-  if (batch[end].name === 'click') end++
+  // patched (5.2.6 streaming): one answer may carry a run of plain input
+  // actions that do not depend on intermediate screens — click/drag keypad or
+  // drawing style, repeated scrolls, or repeated non-send key presses — up to 8.
+  // Every action still goes through its own approval and safety checks.
+  const head = batch[end].name
+  if (head === 'click' || head === 'drag' || head === 'scroll' || head === 'key') {
+    end++
+    while (end - first < 8 && batch[end] && !batch[end].messageReview) {
+      const k = batch[end].name
+      const sameFamily = (head === 'click' || head === 'drag') ? (k === 'click' || k === 'drag') : k === head
+      if (!sameFamily) break
+      if (k === 'key' && ['enter', 'return', 'alt+enter', 'primary+enter', 'shift+enter'].includes(String(batch[end].key || '').toLowerCase())) break
+      end++
+    }
+  }
   if (batch[end]?.key === 'primary+a' && batch[end + 1]?.name === 'type') end++
   if (batch[end]?.name === 'type') end++
   if (end === first) end++
@@ -604,7 +633,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
     unchanged: (hash) => before != null && hash === before,
     canVerifyGoal: () => before != null && frame != null && frame !== before,
     assertNextStep: (next) =>
-      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow }, next, config),
+      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow, controls: task.controls }, next, config),
     observe: ({ hash }) => {
       signal.throwIfAborted()
       if (frame != null && frame !== hash) discardObservation()
