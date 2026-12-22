@@ -864,6 +864,8 @@ export class OpenAiRealtimeSession {
       if (this.responseActive && this.#followUp.readOnly) this.#readOnlyResponse = true
       this.#inputItemId = event.item_id
       this.#followUp.nextTurn()
+      // A committed recording may itself be a question, even without barge-in.
+      this.#followUp.waitForInput()
       this.awaitingUserInput = false
       return
     }
@@ -880,7 +882,7 @@ export class OpenAiRealtimeSession {
       if (text) {
         if (event.item_id && event.item_id === this.#inputItemId) {
           this.#inputItemId = null
-          this.#followUp.transcript(text, true)
+          this.#followUp.transcript(text)
         }
         this.handlers.onTranscript?.({
           role: 'user',
@@ -1053,6 +1055,8 @@ export class OpenAiRealtimeSession {
   }
 
   #requestFollowUpResponse() {
+    // Do not start an automatic tool retry loop while answering a question.
+    if (this.#readOnlyResponse || this.#followUp.readOnly) return
     if (this.closed || !this.ready || this.awaitingUserInput || this.pendingCalls.size > 0) return
     if (this.responseActive) {
       this.needsToolResponseCreate = true
@@ -1066,10 +1070,6 @@ export class OpenAiRealtimeSession {
     const name = typeof event?.name === 'string' ? event.name.trim() : ''
     if (!callId || this.seenCallIds.has(callId)) return
     this.seenCallIds.add(callId)
-    if (this.#readOnlyResponse || this.#followUp.readOnly) {
-      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'read_only_follow_up' })
-      return
-    }
     if (this.responseBlocked || this.awaitingUserInput || this.pendingCalls.size) {
       this.#sendFunctionOutput(callId, {
         status: 'rejected',
@@ -1184,6 +1184,11 @@ export class OpenAiRealtimeSession {
         executed: false,
       })
       this.#requestFollowUpResponse()
+      return
+    }
+
+    if (this.#readOnlyResponse || this.#followUp.readOnly) {
+      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'read_only_follow_up', executed: false })
       return
     }
 

@@ -11,24 +11,25 @@ export class LiveFollowUpGuard {
 
   interrupt() {
     // A late final transcript may still belong to the interrupted request.
-    // Wait for Gemini turnComplete or OpenAI input_audio_buffer.committed.
+    // Only a provider boundary can end this local interruption.
     this.#state = 'interrupted'
   }
 
   nextTurn() {
-    this.#state = this.readOnly ? 'waiting' : 'idle'
+    if (this.readOnly) this.#state = 'waiting'
   }
 
-  transcript(text, finished) {
-    if (this.#state !== 'waiting' && this.#state !== 'command') return
-    // Gemini transcripts may arrive out of order. Keep checking for a
-    // question until the turn ends, even after a completed command.
-    if (questionKind(text) || !changeIntent(text)) this.#state = 'question'
-    else this.#state = finished === true ? 'command' : 'waiting'
+  waitForInput() {
+    if (!this.readOnly) this.#state = 'waiting'
+  }
+
+  transcript(text) {
+    if (this.#state === 'interrupted' || this.#state === 'question') return
+    this.#state = questionKind(text) || !changeIntent(text) ? 'question' : 'idle'
   }
 
   get readOnly() {
-    return this.#state !== 'idle' && this.#state !== 'command'
+    return this.#state !== 'idle'
   }
 }
 

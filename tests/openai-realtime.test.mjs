@@ -331,7 +331,7 @@ test('only completed responses may submit actions, even if the arguments arrived
   }
 })
 
-test('unknown outcomes block fresh call IDs and automatic follow-ups until a new voice input is committed', async (t) => {
+test('unknown outcomes block retries until a new voice input is committed and transcribed', async (t) => {
   let scrolls = 0
   const session = new Session({
     focusToken: () => 'win-1',
@@ -362,6 +362,9 @@ test('unknown outcomes block fresh call IDs and automatic follow-ups until a new
   assert.equal(scrolls, 1)
   assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
   conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new' })
+  assert.equal((await scroll('before-transcript')).reason, 'read_only_follow_up')
+  assert.equal(scrolls, 1)
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'new', transcript: 'Scroll down.' })
   assert.equal((await scroll('new-instruction')).status, 'unknown')
   assert.equal(scrolls, 2)
 })
@@ -873,7 +876,7 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   live.setScreenSharing(true)
   const click = (id, beforeDone) => {
     const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
-    const goal = id === 'new' ? 'Click Save' : 'Choose Completed'
+    const goal = id === 'new' ? 'Use Active' : 'Choose Completed'
     const args = { frameId, goal, actions: [{ name: 'click', x: id === 'new' ? 700 : 200, y: 500 }] }
     conn.sendTool({ call_id: id, name: LIVE_TOOL_NAME, arguments: JSON.stringify(args) }, beforeDone)
   }
@@ -913,10 +916,12 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   // Use the next transcript as a barrier. Each response invalidates its frame.
   transcribe(conn, 'barrier', 'What happened?')
   await waitUntil(() => transcripts.includes('What happened?'))
-  live.interrupt('barge_in')
+  click('direct')
+  assert.equal((await result('direct')).reason, 'read_only_follow_up')
+  assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
   conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'again' })
   click('new', () => conn.sendJson({
-    type: 'conversation.item.input_audio_transcription.completed', item_id: 'again', transcript: 'Click Save.',
+    type: 'conversation.item.input_audio_transcription.completed', item_id: 'again', transcript: 'Use Active instead.',
   }))
   assert.equal((await result('new')).reason, 'mock_review')
   assert.deepEqual(proposals, ['original', 'new'])
@@ -1127,6 +1132,9 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(outInFlight.reason, 'interrupted_in_flight')
     assert.equal(outInFlight.executed, true)
     assert.equal(outInFlight.uncertain, true)
+
+    conn.sendTool({ call_id: 'unknown-retry', name: LIVE_TOOL_NAME, arguments: '{}' })
+    assert.equal((await waitForToolOutput(conn, 'unknown-retry')).reason, 'new_user_input_required')
 
     // TIMING 4B: Post-action round 2 verification failure -> MUST report status: 'unknown', executed: true, NO auto-retry!
     transcribe(conn, 'new_user_input', 'Click Save.')

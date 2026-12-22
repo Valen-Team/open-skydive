@@ -758,15 +758,7 @@ async function finishTurn(live, conn) {
   await waitUntil(() => live.turnId !== turn)
 }
 
-test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
-  const proposals = []
-  const pending = Promise.withResolvers()
-  const handlers = {
-    onProposeActions(entry) {
-      proposals.push(entry.callId)
-      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
-    },
-  }
+async function followUpSession(t, handlers) {
   const mock = await createMockWsServer()
   t.after(() => mock.close())
   const live = new GeminiLiveSession({ apiKey: 'mock', tagFrame, endpoint: mock.endpoint }, handlers)
@@ -777,7 +769,7 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   await conn.waitForMessage((m) => m.setup)
   conn.sendJson({ setupComplete: {} })
   await ready
-  const speak = (text) => conn.sendJson({ serverContent: { inputTranscription: { text, finished: true } } })
+  const speak = (text, finished) => conn.sendJson({ serverContent: { inputTranscription: { text, finished } } })
   const send = (id, args) => conn.sendJson({ toolCall: { functionCalls: [{ id, name: LIVE_TOOL_NAME, args }] } })
   const result = async (id) => {
     const reply = await conn.waitForMessage((m) => m.toolResponse?.functionResponses[0].id === id)
@@ -786,9 +778,125 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   live.setScreenSharing(true)
   const click = (id) => {
     const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
-    const goal = id === 'new' ? 'Click Save' : 'Choose Completed'
-    send(id, { frameId, goal, actions: [{ name: 'click', x: id === 'new' ? 700 : 200, y: 500 }] })
+    const revised = ['new', 'correction', 'complete'].includes(id)
+    const goal = id === 'new' ? 'Click Save' : revised ? 'Use Active' : 'Choose Completed'
+    send(id, { frameId, goal, actions: [{ name: 'click', x: revised ? 700 : 200, y: 500 }] })
   }
+  return { live, conn, speak, click, result }
+}
+
+test('Gemini classifies completed speech without requiring an interruption or a finished flag', async (t) => {
+  const proposals = []
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  speak('你刚才点了什么？')
+  click('direct')
+  assert.equal((await result('direct')).reason, 'read_only_follow_up')
+  await finishTurn(live, conn)
+  speak('Use Active instead.')
+  click('correction')
+  assert.equal((await result('correction')).reason, 'mock_review')
+
+  await finishTurn(live, conn)
+  conn.sendJson({ serverContent: { interimInputTranscription: { text: 'Okay' } } })
+  click('interim')
+  assert.equal((await result('interim')).reason, 'read_only_follow_up')
+  speak('Wait', false)
+  click('partial')
+  assert.equal((await result('partial')).reason, 'read_only_follow_up')
+  speak('Wait, use Active instead.', true)
+  conn.sendJson({ serverContent: { interimInputTranscription: { text: '   ' } } })
+  click('complete')
+  assert.equal((await result('complete')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['correction', 'complete'])
+})
+
+test('an idle Gemini interruption waits for speech without requiring a server acknowledgement', async (t) => {
+  const proposals = []
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  live.interrupt('superseded')
+  click('early')
+  assert.equal((await result('early')).reason, 'read_only_follow_up')
+  speak('Click Save.')
+  click('new')
+  assert.equal((await result('new')).reason, 'mock_review')
+
+  speak('What happened?')
+  click('question')
+  assert.equal((await result('question')).reason, 'read_only_follow_up')
+  live.interrupt('paused')
+  speak('Completed.')
+  click('fragment')
+  assert.equal((await result('fragment')).reason, 'read_only_follow_up')
+  assert.deepEqual(proposals, ['new'])
+})
+
+test('interrupting buffered Gemini audio does not wait for a second turnComplete', async (t) => {
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions: () => ({ status: 'rejected', reason: 'mock_review' }),
+  })
+  const inlineData = { mimeType: 'audio/pcm;rate=24000', data: Buffer.alloc(48000).toString('base64') }
+  conn.sendJson({ serverContent: { modelTurn: { parts: [{ inlineData }] }, turnComplete: true } })
+  await waitUntil(() => live.speaking && live.turnGenerationComplete)
+  live.interrupt('barge_in')
+  assert.equal(live.speaking, false)
+  click('early')
+  assert.equal((await result('early')).reason, 'read_only_follow_up')
+  speak('Click Save.')
+  click('new')
+  assert.equal((await result('new')).reason, 'mock_review')
+})
+
+test('Gemini accepts new speech after a server interruption without waiting for turnComplete', async (t) => {
+  const proposals = []
+  const pending = Promise.withResolvers()
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  const interrupt = async () => {
+    const turn = live.turnId
+    conn.sendJson({ serverContent: { interrupted: true } })
+    await waitUntil(() => live.turnId !== turn)
+  }
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  await interrupt()
+  assert.equal((await result('original')).status, 'cancelled')
+  pending.resolve({ status: 'cancelled' })
+  speak('What did you just click?')
+  conn.sendJson({ toolCallCancellation: { ids: ['original'] } })
+  speak('Completed.')
+  click('question')
+  assert.equal((await result('question')).reason, 'read_only_follow_up')
+  await interrupt()
+  speak('Use Active instead.', null)
+  click('correction')
+  assert.equal((await result('correction')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'correction'])
+})
+
+test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+  const proposals = []
+  const pending = Promise.withResolvers()
+  const handlers = {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  }
+  const { live, conn, speak, click, result } = await followUpSession(t, handlers)
   click('original')
   await waitUntil(() => proposals.length === 1)
   live.interrupt('barge_in')
@@ -797,7 +905,7 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
 
   click('early')
   const early = await result('early')
-  speak('Choose Completed.') // The interrupted request can finish transcribing late.
+  speak('Choose Completed.', true) // The interrupted request can finish transcribing late.
   click('gap')
   const gap = await result('gap')
   assert.deepEqual(proposals, ['original'])
@@ -805,7 +913,7 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   assert.equal(gap.reason, 'read_only_follow_up')
   assert.equal(gap.executed, false)
   speak('Wait. What did you just click?')
-  speak('Completed.') // A trailing fragment cannot turn a question into a command.
+  speak('Completed.')
   click('follow-up')
   const blocked = await result('follow-up')
   assert.deepEqual(proposals, ['original'])
@@ -820,14 +928,14 @@ test('an interrupted read-only follow-up cannot propose a click with a fresh fra
   click('before-transcript')
   assert.equal((await result('before-transcript')).reason, 'read_only_follow_up')
   speak('What did you just click?')
-  speak('Completed.')
+  speak('Completed.') // A trailing fragment cannot turn a question into a command.
   click('another-question')
   assert.equal((await result('another-question')).reason, 'read_only_follow_up')
   await finishTurn(live, conn)
   conn.sendJson({ serverContent: { inputTranscription: { text: 'Click', finished: false } } })
   click('partial')
   assert.equal((await result('partial')).reason, 'read_only_follow_up')
-  speak('Click Save.')
+  speak('Click Save.', true)
   click('original')
   click('gap')
   click('follow-up')
@@ -1610,6 +1718,53 @@ test('Live binds a command to the exact stamped image, turn and sharing interval
   assert.equal(await call('current', fresh), 'mock')
   assert.equal(proposed.length, 1)
   assert.equal(proposed[0].actions[0].y, 513)
+})
+
+test('a matching Gemini cancellation acknowledges a local interruption without turnComplete', async (t) => {
+  const pending = Promise.withResolvers()
+  const proposals = []
+  const { live, conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  live.interrupt('escape')
+  assert.equal((await result('original')).status, 'cancelled')
+  pending.resolve({ status: 'cancelled' })
+  live.interrupt('paused') // Keep waiting for the original cancellation acknowledgement.
+  conn.sendJson({ toolCallCancellation: { ids: ['unrelated'] } })
+  speak('Choose Completed.')
+  click('gap')
+  assert.equal((await result('gap')).reason, 'read_only_follow_up')
+  conn.sendJson({ toolCallCancellation: { ids: ['original'] } })
+  speak('Use Active instead.')
+  click('correction')
+  assert.equal((await result('correction')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'correction'])
+})
+
+test('Gemini cancellation of the last pending call blocks proposals before and during a question', async (t) => {
+  const proposals = []
+  const pending = Promise.withResolvers()
+  const { conn, speak, click, result } = await followUpSession(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return entry.callId === 'original' ? pending.promise : { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  conn.sendJson({ toolCallCancellation: { ids: ['original'] } })
+  click('early')
+  assert.equal((await result('early')).reason, 'read_only_follow_up')
+  speak('What did you just click?')
+  click('question')
+  assert.equal((await result('question')).reason, 'read_only_follow_up')
+  pending.resolve({ status: 'cancelled' })
+  assert.deepEqual(proposals, ['original'])
 })
 
 test('server cancellation retires only named IDs, including a cancellation delivered before its call', async (t) => {

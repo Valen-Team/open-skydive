@@ -140,6 +140,7 @@ export class LiveSession {
 
   #apiKey
   #followUp
+  #interruptedCallId
 
   status() {
     return {
@@ -161,7 +162,8 @@ export class LiveSession {
     this.handlers.onState?.(this.status())
   }
 
-  #advanceTurn() {
+  #advanceTurn(interruptedCallId = null) {
+    this.#interruptedCallId = interruptedCallId
     this.frameContext = null
     this.turnSeq += 1
     this.turnId = 't' + this.turnSeq
@@ -446,10 +448,19 @@ export class LiveSession {
   }
 
   interrupt(reason = 'barge_in') {
-    this.#followUp?.interrupt()
+    // Buffered audio can outlast turnComplete. An idle pause or a playback
+    // tail has no further server acknowledgement of its own.
+    const generating = this.speaking && !this.turnGenerationComplete
+    const localOnly = reason !== 'server_interrupted' && !generating && !this.pendingCalls.size
+    if (localOnly) this.#followUp?.waitForInput()
+    else this.#followUp?.interrupt()
     this.protocol?.interrupt()
     this.stopAudio(reason)
-    this.#advanceTurn()
+    this.#advanceTurn(localOnly ? this.#interruptedCallId : null)
+    // A local cancellation removes the entry before Gemini can acknowledge it.
+    if (this.#followUp && reason !== 'server_interrupted' && this.pendingCalls.size === 1) {
+      this.#interruptedCallId = this.pendingCalls.keys().next().value
+    }
     this.cancelPendingCalls(reason)
     this.handlers.onInterrupt?.({ reason, sessionId: this.sessionId, turnId: this.turnId })
     this.#emitState()
@@ -515,11 +526,17 @@ export class LiveSession {
       const ids = Array.isArray(event.toolCallCancellation.ids) ? event.toolCallCancellation.ids : []
       for (const id of ids) {
         this.seenCallIds.add(id)
+        if (id && id === this.#interruptedCallId) {
+          this.#interruptedCallId = null
+          this.#followUp?.nextTurn()
+        }
         const entry = this.pendingCalls.get(id)
         if (!entry) continue
         this.pendingCalls.delete(id)
         if (entry.settled) continue
         entry.settled = true
+        // A named cancellation may be the only signal before a question.
+        if (!this.pendingCalls.size) this.#followUp?.waitForInput()
         entry.abortController.abort(Error('tool_cancelled'))
         this.handlers.onCancelProposal?.(entry, 'tool_cancelled')
       }
@@ -538,18 +555,26 @@ export class LiveSession {
   #handleServerContent(content, sessionId) {
     if (content.interrupted === true) {
       this.interrupt('server_interrupted')
-      return
+      this.#followUp?.nextTurn()
     }
 
+    // Interim prefixes like "Wait" can become a command. Standard Gemini
+    // inputTranscription messages do not require a finished flag.
+    const interim = content.interimInputTranscription?.text
+    if (typeof interim === 'string' && interim.trim()) this.#followUp?.waitForInput()
     if (typeof content.inputTranscription?.text === 'string' && content.inputTranscription.text.trim()) {
-      this.#followUp?.transcript(content.inputTranscription.text.trim(), content.inputTranscription.finished)
+      const text = content.inputTranscription.text.trim()
+      if (content.inputTranscription.finished === false) this.#followUp?.waitForInput()
+      else this.#followUp?.transcript(text)
       this.handlers.onTranscript?.({
         role: 'user',
-        text: content.inputTranscription.text.trim(),
+        text,
         sessionId,
         turnId: this.turnId,
       })
     }
+
+    if (content.interrupted === true) return
 
     if (typeof content.outputTranscription?.text === 'string' && content.outputTranscription.text.trim()) {
       this.handlers.onTranscript?.({
@@ -747,7 +772,7 @@ export class LiveSession {
         immediateResponses.push({
           id: callId,
           name,
-          response: formatToolOutcome({ status: 'rejected', reason: 'read_only_follow_up' }),
+          response: formatToolOutcome({ status: 'rejected', reason: 'read_only_follow_up', executed: false }),
         })
         continue
       }
