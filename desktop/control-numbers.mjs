@@ -83,6 +83,9 @@ const GESTURE_VERBS = Object.freeze({
   mark: '圈出',
 })
 
+const WAYLAND_COORDS_MESSAGE =
+  'Wayland 会话中控件坐标是相对窗口的，无法对应屏幕位置，未生成编号，也不会猜测坐标。'
+
 const INVALIDATION_MESSAGES = Object.freeze({
   focus_changed: '前台窗口已切换，控件编号已失效，请重新说“显示编号”',
   scroll: '页面已滚动，控件编号已失效，请重新说“显示编号”',
@@ -268,6 +271,18 @@ export function selectControlNumberTargets(
       readOnly: true,
       occlusionVerified: false,
       reason: 'sensitive_boundary_unknown',
+    }
+  }
+  // AT-SPI on Wayland reports window-relative positions, so a badge drawn from
+  // them would point at the wrong place on screen.
+  if (observation.sessionType === 'wayland') {
+    return {
+      items: [],
+      totalEligible: 0,
+      truncated: false,
+      readOnly: true,
+      occlusionVerified: false,
+      reason: 'wayland_window_coordinates',
     }
   }
   const readOnly = observation.readOnly === true || observation.occlusionVerified === false
@@ -676,7 +691,9 @@ export function createControlNumberController({
       const message =
         selected.reason === 'sensitive_boundary_unknown'
           ? '检测到密码或敏感区域边界未确认，已停止生成控件编号，也不会猜测坐标。' + LOCAL_COMMANDS_HINT
-          : '当前窗口没有可验证的交互控件（如纯画布或受限窗口），未生成编号，也不会猜测坐标。' + LOCAL_COMMANDS_HINT
+          : selected.reason === 'wayland_window_coordinates'
+            ? WAYLAND_COORDS_MESSAGE + LOCAL_COMMANDS_HINT
+            : '当前窗口没有可验证的交互控件（如纯画布或受限窗口），未生成编号，也不会猜测坐标。' + LOCAL_COMMANDS_HINT
       return { ok: false, reason: selected.reason || 'no_targets', count: 0, items: [], message }
     }
     installSnapshot(cap, selected.items, 'all')
@@ -750,7 +767,9 @@ export function createControlNumberController({
     if (!selected.items.length) {
       invalidate(selected.reason || 'no_targets')
       throw Error(
-        '当前窗口没有可验证的交互控件，不会猜测坐标。' + LOCAL_COMMANDS_HINT,
+        (selected.reason === 'wayland_window_coordinates'
+          ? WAYLAND_COORDS_MESSAGE
+          : '当前窗口没有可验证的交互控件，不会猜测坐标。') + LOCAL_COMMANDS_HINT,
       )
     }
     const matches = matchControlTargetsByName(selected.items, cleanLabel)
