@@ -808,3 +808,302 @@ test('winAxApi balances CoUninitialize immediately when CoCreateInstance fails a
   api.close()
   assert.deepEqual(calls, ['CoInitializeEx', 'CoCreateInstance', 'CoUninitialize'])
 })
+
+test('hitTest accepts hosted child PIDs (UWP ApplicationFrameHost / Chromium subprocess) when parent chain reaches expected root HWND+PID', () => {
+  const nodes = new Map([
+    [
+      'frameWin',
+      {
+        controlType: WIN_CONTROL_TYPE.WINDOW,
+        hwnd: '330628',
+        pid: 8652, // ApplicationFrameHost.exe
+        rect: AREA,
+        children: ['coreWin'],
+      },
+    ],
+    [
+      'coreWin',
+      {
+        parent: 'frameWin',
+        controlType: WIN_CONTROL_TYPE.PANE,
+        hwnd: '2424994',
+        pid: 40784, // SystemSettings.exe
+        rect: AREA,
+        children: ['grpBt'],
+      },
+    ],
+    [
+      'grpBt',
+      {
+        parent: 'coreWin',
+        controlType: WIN_CONTROL_TYPE.GROUP,
+        pid: 40784,
+        name: 'Bluetooth',
+        rect: { x: 20, y: 20, width: 400, height: 200 },
+        children: ['btnAdd'],
+      },
+    ],
+    [
+      'btnAdd',
+      {
+        parent: 'grpBt',
+        controlType: WIN_CONTROL_TYPE.BUTTON,
+        pid: 40784,
+        name: 'Add device',
+        automationId: 'btn-add-device',
+        rect: { x: 40, y: 60, width: 120, height: 36 },
+        children: ['btnAddLabel'],
+      },
+    ],
+    [
+      'btnAddLabel',
+      {
+        parent: 'btnAdd',
+        controlType: WIN_CONTROL_TYPE.TEXT,
+        pid: 40784,
+        name: 'Add device',
+        rect: { x: 50, y: 68, width: 100, height: 20 },
+      },
+    ],
+    // Unrelated top-level window belonging to the same hosted PID (40784)
+    [
+      'otherWin',
+      {
+        controlType: WIN_CONTROL_TYPE.WINDOW,
+        hwnd: '999999',
+        pid: 40784,
+        rect: AREA,
+        children: ['otherBtn'],
+      },
+    ],
+    [
+      'otherBtn',
+      {
+        parent: 'otherWin',
+        controlType: WIN_CONTROL_TYPE.BUTTON,
+        pid: 40784,
+        name: 'Add device',
+        automationId: 'btn-add-device',
+        rect: { x: 40, y: 60, width: 120, height: 36 },
+      },
+    ],
+    // Orphan button whose ancestor chain stops at Desktop without reaching expectedHwnd
+    [
+      'desktop',
+      {
+        controlType: WIN_CONTROL_TYPE.PANE,
+        hwnd: '65548',
+        pid: 1000,
+        rect: AREA,
+        children: ['orphanBtn'],
+      },
+    ],
+    [
+      'orphanBtn',
+      {
+        parent: 'desktop',
+        controlType: WIN_CONTROL_TYPE.BUTTON,
+        pid: 40784,
+        name: 'Add device',
+        automationId: 'btn-add-device',
+        rect: { x: 40, y: 60, width: 120, height: 36 },
+      },
+    ],
+  ])
+
+  const api = makeFakeWinApi({
+    foregroundHwnd: '330628',
+    handleToRoot: new Map([['330628', 'frameWin']]),
+    windows: [{ hwnd: '330628', pid: 8652, rect: AREA }],
+    nodes,
+    hitMap: new Map([
+      ['100,78', 'btnAddLabel'], // Hits inner TEXT passthrough owned by SystemSettings.exe
+    ]),
+  })
+  const reader = createWindowsAxReader(api)
+
+  const snap = reader.snapshot({ pid: 8652, hwnd: '330628', area: AREA })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.windowId, '8652:330628')
+  assert.equal(snap.observation.candidates.length, 1)
+  const binding = snap.observation.bindings.c1
+
+  // 1. Hosted child passthrough -> button -> CoreWindow (40784) -> ApplicationFrameWindow (8652:330628) succeeds.
+  const hitHosted = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitHosted.ok, true)
+  assert.equal(hitHosted.matched, true)
+  assert.equal(hitHosted.stats.matchedBy, 'nativeId_context')
+
+  // 2. Direct hit on hosted button also succeeds.
+  api.hitFn = () => ({ ref: api.makeRef('btnAdd') })
+  const hitDirect = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitDirect.ok, true)
+  assert.equal(hitDirect.matched, true)
+
+  // 3. Negative: hit on button inside an unrelated top-level WINDOW fails closed with window_mismatch.
+  api.hitFn = () => ({ ref: api.makeRef('otherBtn') })
+  const hitOtherWin = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitOtherWin.ok, false)
+  assert.equal(hitOtherWin.reason, 'window_mismatch')
+
+  // 4. Negative: hit directly on an unrelated WINDOW fails closed with window_mismatch.
+  api.hitFn = () => ({ ref: api.makeRef('otherWin') })
+  const hitWindowNode = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitWindowNode.ok, false)
+  assert.equal(hitWindowNode.reason, 'window_mismatch')
+
+  // 5. Negative: hit whose parent chain never reaches expectedHwnd fails closed with window_mismatch.
+  api.hitFn = () => ({ ref: api.makeRef('orphanBtn') })
+  const hitOrphan = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitOrphan.ok, false)
+  assert.equal(hitOrphan.reason, 'window_mismatch')
+
+  // 6. Negative: root HWND matches but root processId does not match expectedPid -> window_mismatch.
+  nodes.get('frameWin').pid = 9999
+  api.hitFn = () => ({ ref: api.makeRef('btnAdd') })
+  const hitWrongRootPid = reader.hitTest({ binding, point: { x: 100, y: 78 }, area: AREA })
+  assert.equal(hitWrongRootPid.ok, false)
+  assert.equal(hitWrongRootPid.reason, 'window_mismatch')
+
+  assert.equal(api.activeRefs, 0)
+  assert.equal(api.doubleReleases, 0)
+})
+
+test('snapshot avoids duplicate root getElementInfo, uses batched getChildren, and skips leaf control children', () => {
+  const nodes = new Map([
+    [
+      'win1',
+      {
+        controlType: WIN_CONTROL_TYPE.WINDOW,
+        hwnd: '1001',
+        pid: 5000,
+        rect: AREA,
+        children: ['lbl', 'img', 'btn'],
+      },
+    ],
+    [
+      'lbl',
+      {
+        parent: 'win1',
+        controlType: WIN_CONTROL_TYPE.TEXT,
+        name: 'Heading',
+        rect: { x: 20, y: 20, width: 120, height: 24 },
+      },
+    ],
+    [
+      'img',
+      {
+        parent: 'win1',
+        controlType: WIN_CONTROL_TYPE.IMAGE,
+        rect: { x: 20, y: 50, width: 32, height: 32 },
+      },
+    ],
+    [
+      'btn',
+      {
+        parent: 'win1',
+        controlType: WIN_CONTROL_TYPE.BUTTON,
+        name: 'Save',
+        rect: { x: 20, y: 100, width: 90, height: 32 },
+      },
+    ],
+  ])
+  const api = makeFakeWinApi({
+    windows: [{ hwnd: '1001', pid: 5000, rect: AREA }],
+    nodes,
+  })
+  const batchedCalls = []
+  api.getChildren = (ref) => {
+    batchedCalls.push(ref.id)
+    const ids = nodes.get(ref.id)?.children ?? []
+    return ids.map((id) => api.makeRef(id))
+  }
+
+  const snap = createWindowsAxReader(api).snapshot({ pid: 5000, area: AREA })
+  assert.equal(snap.ok, true)
+  assert.equal(snap.observation.candidates.length, 1)
+  assert.equal(snap.observation.candidates[0].name, 'Save')
+
+  // Root getElementInfo must be called only once (reused at depth 0).
+  const rootInfoCalls = api.calls.filter(([fn, id]) => fn === 'getElementInfo' && id === 'win1')
+  assert.equal(rootInfoCalls.length, 1)
+  // Batched getChildren used instead of getFirstChild/getNextSibling, and skipped for leaf TEXT/IMAGE nodes.
+  assert.equal(api.calls.some(([fn]) => fn === 'getFirstChild' || fn === 'getNextSibling'), false)
+  assert.deepEqual(batchedCalls, ['win1', 'btn'])
+  assert.equal(api.activeRefs, 0)
+  assert.equal(api.doubleReleases, 0)
+})
+
+test('winAxApi CacheRequest never caches Name/AutomationId/Value and reads Cached* slots with fail-closed IsPassword', () => {
+  const addedProps = []
+  const slotsCalled = []
+  const released = []
+  const fns = {
+    CoInitializeEx: () => 0,
+    CoCreateInstance: (...args) => { args.at(-1)[0] = 'uia'; return 0 },
+    CoUninitialize() {},
+    SysFreeString() {},
+    SysStringLen: () => 0,
+    VariantClear: () => 0,
+  }
+  const fakeKoffi = {
+    load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+    struct: () => ({}),
+    proto: () => ({}),
+    decode(ptr, type, count) {
+      if (count) return Array.from({ length: count }, (_, slot) => slot)
+      if (type === 'void *') return ptr
+      return (self, a1, a2, a3) => {
+        if (ptr === 2) {
+          released.push(self)
+          return 0
+        }
+        if (self === 'uia') {
+          if (ptr === 14) { a1[0] = 'walker'; return 0 }
+          if (ptr === 18) { a1[0] = 'cond'; return 0 }
+          if (ptr === 20) { a1[0] = 'cacheReq'; return 0 }
+          if (ptr === 10) { a3[0] = { id: 'cachedRoot' }; return 0 } // ElementFromHandleBuildCache
+        }
+        if (self === 'cacheReq') {
+          if (ptr === 3) { addedProps.push(a1); return 0 } // AddProperty
+          if (ptr === 7 || ptr === 9) return 0 // put_TreeScope / put_TreeFilter
+        }
+        if (self && typeof self === 'object' && self.id === 'cachedRoot') {
+          slotsCalled.push(ptr)
+          if (ptr === 67) return -2147024891 // CachedIsPassword -> E_ACCESSDENIED (fail-closed!)
+          if (ptr === 75) { [10, 20, 210, 60].forEach((v, i) => a1.writeInt32LE(v, i * 4)); return 0 }
+          if (ptr === 52) { a1[0] = 5000; return 0 } // CachedProcessId
+          if (ptr === 53) { a1[0] = WIN_CONTROL_TYPE.EDIT; return 0 } // CachedControlType
+          if (ptr === 58 || ptr === 60) { a1[0] = 1; return 0 }
+          a1[0] = 0
+          return 0
+        }
+        return 0
+      }
+    },
+  }
+  const api = winAxApi(fakeKoffi)
+  assert.equal(api.isAvailable(), true)
+  // Must NEVER cache Name (30005), AutomationId (30011), or Value (30045).
+  assert.equal(addedProps.includes(30005), false)
+  assert.equal(addedProps.includes(30011), false)
+  assert.equal(addedProps.includes(30045), false)
+  assert.ok(addedProps.includes(30019)) // IsPassword
+
+  const root = api.elementFromHandle('1001')
+  assert.ok(root.ref)
+  const info = api.getElementInfo(root.ref)
+  assert.equal(info.controlType, WIN_CONTROL_TYPE.EDIT)
+  assert.equal(info.isPassword, true)
+  assert.equal(info.hasKeyboardFocus, true)
+  assert.equal(info.className, '')
+  // Confirm Cached* slots (+32) were read, not Current* slots.
+  assert.ok(slotsCalled.includes(53))
+  assert.ok(slotsCalled.includes(67))
+  assert.equal(slotsCalled.includes(21), false)
+
+  api.release(root.ref)
+  api.close()
+  assert.ok(released.includes('cacheReq'))
+  assert.ok(released.includes('cond'))
+})

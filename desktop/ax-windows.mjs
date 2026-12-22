@@ -38,6 +38,24 @@ const UIA_TOGGLE_STATE_PROPERTY_ID = 30086
 const VT_I4 = 3
 const VT_BOOL = 11
 
+// Non-secret element metadata property IDs for IUIAutomationCacheRequest.
+// Never cache Name, AutomationId, Value, or Text so password controls are
+// identified and redacted before any text property is ever queried.
+const CACHE_INFO_PROPERTY_IDS = [
+  30001, // BoundingRectangle
+  30002, // ProcessId
+  30003, // ControlType
+  30004, // LocalizedControlType
+  30008, // HasKeyboardFocus
+  30010, // IsEnabled
+  30012, // ClassName
+  30019, // IsPassword
+  30020, // NativeWindowHandle
+  30022, // IsOffscreen
+  30101, // AriaRole
+]
+const TREE_SCOPE_ELEMENT_AND_CHILDREN = 3
+
 // Standard Windows UIA ControlType IDs from UIAutomationClient.h.
 export const WIN_CONTROL_TYPE = Object.freeze({
   BUTTON: 50000,
@@ -106,6 +124,16 @@ const PASSTHROUGH_ROLES = new Set([
   WIN_CONTROL_TYPE.PANE,
   WIN_CONTROL_TYPE.GROUP,
   WIN_CONTROL_TYPE.CUSTOM,
+])
+// Guaranteed non-actionable leaf control types that do not host actionable descendants.
+const LEAF_CONTROL_TYPES = new Set([
+  WIN_CONTROL_TYPE.TEXT,
+  WIN_CONTROL_TYPE.IMAGE,
+  WIN_CONTROL_TYPE.SEPARATOR,
+  WIN_CONTROL_TYPE.THUMB,
+  WIN_CONTROL_TYPE.SCROLL_BAR,
+  WIN_CONTROL_TYPE.PROGRESS_BAR,
+  WIN_CONTROL_TYPE.TOOL_TIP,
 ])
 
 // {FF48DBA4-60EF-4201-AA87-54103EEF594E}
@@ -336,6 +364,15 @@ function resolveForegroundWindow(api, pid, onScreen, options) {
 }
 
 function readChildren(api, ref, budget) {
+  if (typeof api.getChildren === 'function') {
+    if (budget.expired()) return { refs: null, timedOut: true }
+    const refs = api.getChildren(ref, MAX_CHILDREN_PER_NODE)
+    if (budget.expired()) {
+      releaseAll(api, refs)
+      return { refs: null, timedOut: true }
+    }
+    return { refs: Array.isArray(refs) && refs.length ? refs : null, timedOut: false }
+  }
   const refs = []
   let cursor = api.getFirstChild(ref)
   while (cursor && refs.length < MAX_CHILDREN_PER_NODE) {
@@ -461,13 +498,19 @@ function validateParents(api, start, expectedHwnd, expectedPid, expectedContext,
       if (!info) return budget.expired() ? 'timeout' : 'context_mismatch'
       if (info.accessDenied) return 'access_denied'
       if (isSensitiveControl(info)) return 'context_mismatch'
-      if (info.processId && info.processId !== expectedPid) return 'window_mismatch'
+      // Hosted child trees (e.g. UWP SystemSettings inside ApplicationFrameHost,
+      // or Chromium/WebView2 subprocesses) expose intermediate nodes with a
+      // different processId; enforce the host HWND + PID boundary at the root.
       if (info.nativeWindowHandle && String(info.nativeWindowHandle) === expectedHwnd) {
+        if (info.processId && info.processId !== expectedPid) return 'window_mismatch'
         reachedWindow = true
         break
       }
       if (info.controlType === WIN_CONTROL_TYPE.WINDOW) {
-        if (info.nativeWindowHandle && String(info.nativeWindowHandle) !== expectedHwnd) {
+        if (
+          (info.nativeWindowHandle && String(info.nativeWindowHandle) !== expectedHwnd) ||
+          (info.processId && info.processId !== expectedPid)
+        ) {
           return 'window_mismatch'
         }
         reachedWindow = true
@@ -671,7 +714,7 @@ export function createWindowsAxReader(api = winAxApi(), now = () => performance.
         stats.visited++
         let children = null
         try {
-          const info = api.getElementInfo(ref)
+          const info = depth === 0 ? rootInfo : api.getElementInfo(ref)
           if (budget.expired()) {
             stats.budgetExceeded = true
             return finish({ ok: false, reason: 'timeout' })
@@ -718,7 +761,8 @@ export function createWindowsAxReader(api = winAxApi(), now = () => performance.
           }
 
           const role = depth > 0 ? mapRole(info.controlType, info.ariaRole) : null
-          if (depth < maxDepth || (role && !INPUT_ROLES.has(info.controlType))) {
+          const canDescend = depth === 0 || !LEAF_CONTROL_TYPES.has(info.controlType)
+          if (canDescend && (depth < maxDepth || (role && !INPUT_ROLES.has(info.controlType)))) {
             const childRes = readChildren(api, ref, budget)
             if (childRes.timedOut) {
               stats.budgetExceeded = true
@@ -926,9 +970,16 @@ export function createWindowsAxReader(api = winAxApi(), now = () => performance.
         const info = api.getElementInfo(current)
         if (!info) return finish({ ok: false, reason: 'unreadable' })
         if (info.accessDenied) return finish({ ok: false, reason: 'access_denied' })
-        if (info.processId && info.processId !== binding.pid) return finish({ ok: false, reason: 'window_mismatch' })
         if (isSensitiveControl(info)) return finish({ ok: false, reason: 'sensitive_target' })
-        if (info.controlType === WIN_CONTROL_TYPE.WINDOW) break
+        if (info.controlType === WIN_CONTROL_TYPE.WINDOW) {
+          if (
+            (info.nativeWindowHandle && String(info.nativeWindowHandle) !== focused.hwnd) ||
+            (info.processId && info.processId !== binding.pid)
+          ) {
+            return finish({ ok: false, reason: 'window_mismatch' })
+          }
+          break
+        }
 
         const role = mapRole(info.controlType, info.ariaRole)
         if (role != null) {
@@ -1050,6 +1101,10 @@ export function winAxApi(koffiRef = null) {
   let protos = null
   let uia = null
   let walker = null
+  let controlViewCond = null
+  let cacheReq = null
+  const cachedProps = new Set()
+  const cachedChildren = new Set()
   const rectBuf = Buffer.alloc(16)
   const dwordBuf = Buffer.alloc(4)
   const variantBuf = Buffer.alloc(24)
@@ -1090,9 +1145,15 @@ export function winAxApi(koffiRef = null) {
         release: koffiRef.proto('uint32_t ComRelease(void *)'),
         compareElements: koffiRef.proto('int32_t UiaCompareElements(void *, void *, void *, _Out_ int32_t *)'),
         elementFromHandle: koffiRef.proto('int32_t UiaElementFromHandle(void *, uintptr_t, _Out_ void **)'),
+        elementFromHandleCache: koffiRef.proto('int32_t UiaElementFromHandleBuildCache(void *, uintptr_t, void *, _Out_ void **)'),
         elementFromPoint: koffiRef.proto('UiaElementFromPoint', 'int32_t', ['void *', pointStruct, '_Out_ void **']),
         getWalker: koffiRef.proto('int32_t UiaGetControlViewWalker(void *, _Out_ void **)'),
         walkElement: koffiRef.proto('int32_t UiaWalkElement(void *, void *, _Out_ void **)'),
+        buildUpdatedCache: koffiRef.proto('int32_t UiaBuildUpdatedCache(void *, void *, _Out_ void **)'),
+        addProp: koffiRef.proto('int32_t UiaCacheAddProp(void *, int32_t)'),
+        putScope: koffiRef.proto('int32_t UiaCachePutScope(void *, int32_t)'),
+        putFilter: koffiRef.proto('int32_t UiaCachePutFilter(void *, void *)'),
+        getArrayElem: koffiRef.proto('int32_t UiaArrayGetElement(void *, int32_t, _Out_ void **)'),
         getIntProp: koffiRef.proto('int32_t UiaGetInt(void *, _Out_ int32_t *)'),
         getPtrProp: koffiRef.proto('int32_t UiaGetPtr(void *, _Out_ void **)'),
         getHwndProp: koffiRef.proto('int32_t UiaGetHwnd(void *, _Out_ uintptr_t *)'),
@@ -1132,7 +1193,51 @@ export function winAxApi(koffiRef = null) {
     }
   }
 
+  function releaseCacheRequest() {
+    if (cacheReq) {
+      releaseCom(cacheReq)
+      cacheReq = null
+    }
+    if (controlViewCond) {
+      releaseCom(controlViewCond)
+      controlViewCond = null
+    }
+    cachedProps.clear()
+    cachedChildren.clear()
+  }
+
+  function initCacheRequest() {
+    try {
+      const outCond = [null]
+      const hrCond = vtableFn(uia, 18, protos.getPtrProp)(uia, outCond)
+      if (hrCond < 0 || !outCond[0]) return
+      controlViewCond = outCond[0]
+      const outReq = [null]
+      const hrReq = vtableFn(uia, 20, protos.getPtrProp)(uia, outReq)
+      if (hrReq < 0 || !outReq[0]) {
+        releaseCacheRequest()
+        return
+      }
+      cacheReq = outReq[0]
+      for (const propId of CACHE_INFO_PROPERTY_IDS) {
+        if (vtableFn(cacheReq, 3, protos.addProp)(cacheReq, propId) < 0) {
+          releaseCacheRequest()
+          return
+        }
+      }
+      if (
+        vtableFn(cacheReq, 7, protos.putScope)(cacheReq, TREE_SCOPE_ELEMENT_AND_CHILDREN) < 0 ||
+        vtableFn(cacheReq, 9, protos.putFilter)(cacheReq, controlViewCond) < 0
+      ) {
+        releaseCacheRequest()
+      }
+    } catch {
+      releaseCacheRequest()
+    }
+  }
+
   function cleanupInitFailure() {
+    releaseCacheRequest()
     if (walker) {
       releaseCom(walker)
       walker = null
@@ -1175,6 +1280,7 @@ export function winAxApi(koffiRef = null) {
         return false
       }
       walker = outWalker[0]
+      initCacheRequest()
       initState = true
     } catch {
       cleanupInitFailure()
@@ -1278,9 +1384,16 @@ export function winAxApi(koffiRef = null) {
       if (!ensureInit() || closed) return { ref: null, reason: 'uia_unavailable' }
       try {
         const out = [null]
-        const hr = vtableFn(uia, 6, protos.elementFromHandle)(uia, BigInt(hwnd), out)
+        const useCache = Boolean(cacheReq)
+        const hr = useCache
+          ? vtableFn(uia, 10, protos.elementFromHandleCache)(uia, BigInt(hwnd), cacheReq, out)
+          : vtableFn(uia, 6, protos.elementFromHandle)(uia, BigInt(hwnd), out)
         if (hr === HRESULT_E_ACCESSDENIED) return { ref: null, accessDenied: true }
         if (hr === HRESULT_UIA_ELEMENT_NOT_AVAILABLE || hr < 0 || !out[0]) return { ref: null }
+        if (useCache) {
+          cachedProps.add(out[0])
+          cachedChildren.add(out[0])
+        }
         return { ref: out[0] }
       } catch {
         return { ref: null }
@@ -1296,6 +1409,52 @@ export function winAxApi(koffiRef = null) {
         return { ref: out[0] }
       } catch {
         return { ref: null }
+      }
+    },
+    getChildren(elem, maxChildren = MAX_CHILDREN_PER_NODE) {
+      if (!ensureInit() || closed || !elem) return []
+      if (!cacheReq) {
+        const refs = []
+        let cursor = this.getFirstChild(elem)
+        while (cursor && refs.length < maxChildren) {
+          refs.push(cursor)
+          cursor = this.getNextSibling(cursor)
+        }
+        if (cursor) this.release(cursor)
+        return refs
+      }
+      let target = elem
+      let ownedTarget = false
+      let arr = null
+      try {
+        if (!cachedChildren.has(elem)) {
+          const outUpd = [null]
+          const hrUpd = vtableFn(elem, 9, protos.buildUpdatedCache)(elem, cacheReq, outUpd)
+          if (hrUpd < 0 || !outUpd[0]) return []
+          target = outUpd[0]
+          ownedTarget = true
+        }
+        const outArr = [null]
+        const hrArr = vtableFn(target, 19, protos.getPtrProp)(target, outArr)
+        if (hrArr < 0 || !outArr[0]) return []
+        arr = outArr[0]
+        const lenRes = getIntSlot(arr, 3)
+        const len = lenRes.hr >= 0 ? Math.min(lenRes.value, maxChildren) : 0
+        const refs = []
+        for (let i = 0; i < len; i++) {
+          const outEl = [null]
+          const hrEl = vtableFn(arr, 4, protos.getArrayElem)(arr, i, outEl)
+          if (hrEl >= 0 && outEl[0]) {
+            cachedProps.add(outEl[0])
+            refs.push(outEl[0])
+          }
+        }
+        return refs
+      } catch {
+        return []
+      } finally {
+        if (arr) releaseCom(arr)
+        if (ownedTarget) releaseCom(target)
       }
     },
     getFirstChild(elem) {
@@ -1331,19 +1490,21 @@ export function winAxApi(koffiRef = null) {
     getElementInfo(elem) {
       if (!ensureInit() || closed || !elem) return null
       try {
-        const ct = getIntSlot(elem, 21)
+        // Cached* slots on IUIAutomationElement are Current* slots + 32.
+        const off = cachedProps.has(elem) ? 32 : 0
+        const ct = getIntSlot(elem, 21 + off)
         if (ct.hr === HRESULT_E_ACCESSDENIED) return { accessDenied: true }
         if (ct.hr < 0) return null
-        const pidRes = getIntSlot(elem, 20)
+        const pidRes = getIntSlot(elem, 20 + off)
         if (pidRes.hr === HRESULT_E_ACCESSDENIED) return { accessDenied: true }
-        const pwdRes = getIntSlot(elem, 35)
-        const focusRes = getIntSlot(elem, 26)
-        const enabledRes = getIntSlot(elem, 28)
-        const offscreenRes = getIntSlot(elem, 38)
+        const pwdRes = getIntSlot(elem, 35 + off)
+        const focusRes = getIntSlot(elem, 26 + off)
+        const enabledRes = getIntSlot(elem, 28 + off)
+        const offscreenRes = getIntSlot(elem, 38 + off)
         const hwndOut = [0n]
-        const hwndHr = vtableFn(elem, 36, protos.getHwndProp)(elem, hwndOut)
+        const hwndHr = vtableFn(elem, 36 + off, protos.getHwndProp)(elem, hwndOut)
         rectBuf.fill(0)
-        const rectHr = vtableFn(elem, 43, protos.getRectProp)(elem, rectBuf)
+        const rectHr = vtableFn(elem, 43 + off, protos.getRectProp)(elem, rectBuf)
         let rect = null
         if (rectHr >= 0) {
           const left = rectBuf.readInt32LE(0)
@@ -1363,9 +1524,9 @@ export function winAxApi(koffiRef = null) {
           isOffscreen: offscreenRes.hr >= 0 && offscreenRes.value !== 0,
           nativeWindowHandle: hwndHr >= 0 && hwndOut[0] ? String(hwndOut[0]) : null,
           rect,
-          className: isPassword ? '' : getBstrSlot(elem, 30),
-          ariaRole: isPassword ? '' : getBstrSlot(elem, 45),
-          localizedControlType: isPassword ? '' : getBstrSlot(elem, 22),
+          className: isPassword ? '' : getBstrSlot(elem, 30 + off),
+          ariaRole: isPassword ? '' : getBstrSlot(elem, 45 + off),
+          localizedControlType: isPassword ? '' : getBstrSlot(elem, 22 + off),
         }
       } catch {
         return null
@@ -1430,11 +1591,16 @@ export function winAxApi(koffiRef = null) {
       }
     },
     release(ref) {
-      if (ref) releaseCom(ref)
+      if (ref) {
+        cachedProps.delete(ref)
+        cachedChildren.delete(ref)
+        releaseCom(ref)
+      }
     },
     close() {
       if (closed) return
       closed = true
+      releaseCacheRequest()
       if (walker) {
         releaseCom(walker)
         walker = null
