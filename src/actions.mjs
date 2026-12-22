@@ -79,6 +79,13 @@ function number(n, min = 0, max = 1000) {
   if (!Number.isFinite(n) || n < min || n > max) throw Error('动作坐标或数值超出范围')
   return Math.round(n)
 }
+// patched (5.2.7z3 drag y2): some models (qwen4-max non-thinking) write the drag
+// end as a second "y" key instead of "y2"; JSON.parse then drops y2 and action()
+// throws out-of-range on number(undefined). Rename a "y" key directly after
+// "x2":<number> back to "y2" before parsing. Well-formed x2/y2 pairs never match.
+export function fixDragEndKey(s) {
+  return s.replace(/("x2"\s*:\s*-?\d+(?:\.\d+)?\s*,\s*)"y"(\s*:)/g, '$1"y2"$2')
+}
 function string(s, max, { multiline = false, nonblank = false } = {}) {
   if (multiline && typeof s === 'string') s = s.replace(/\r\n?/g, '\n')
   if (
@@ -518,7 +525,7 @@ export function parseResult(response, controls, axContext) {
     .replace(/\s*```$/, '')
   let data
   try {
-    data = JSON.parse(raw)
+    data = JSON.parse(fixDragEndKey(raw))
   } catch {
     throw Error('模型没有返回有效的 JSON 动作，已停止')
   }
