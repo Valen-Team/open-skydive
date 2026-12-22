@@ -17,6 +17,7 @@ const DEFAULT_MAX_NAME_CHARS = 80
 const MAX_CONTEXT_CHARS = 40
 const MAX_CHILDREN_PER_NODE = 600
 const MAX_HIT_HOPS = 6
+const MIN_PARENT_HOPS = 24
 const MAX_TOP_LEVEL_WINDOWS = 512
 
 const HRESULT_E_ACCESSDENIED = -2147024891 // 0x80070005
@@ -500,16 +501,15 @@ function validateParents(api, start, expectedHwnd, expectedPid, expectedContext,
       if (info.accessDenied) return 'access_denied'
       if (isSensitiveControl(info)) return 'context_mismatch'
       // Hosted child trees (e.g. UWP SystemSettings inside ApplicationFrameHost,
-      // or Chromium/WebView2 subprocesses) expose intermediate nodes with a
-      // different processId; enforce the host HWND + PID boundary at the root.
+      // or Chromium/WebView2 subprocesses) expose intermediate nodes — including
+      // nested child ControlType.Window nodes like Windows.UI.Core.CoreWindow —
+      // with a different HWND and processId. Keep walking up until we reach the
+      // expected top-level host HWND and verify its PID; fail closed if we never
+      // reach it.
       if (info.nativeWindowHandle && String(info.nativeWindowHandle) === expectedHwnd) {
         if (!info.processId || info.processId !== expectedPid) return 'window_mismatch'
         reachedWindow = true
         break
-      }
-      if (info.controlType === WIN_CONTROL_TYPE.WINDOW) {
-        // Reached a WINDOW ancestor whose HWND did not match expectedHwnd (or was missing): fail closed.
-        return 'window_mismatch'
       }
       if (expectedContext && foundContext === null && CONTEXT_ROLES.has(info.controlType)) {
         const rect = physicalRectToDip(info.rect, mapping)
@@ -920,7 +920,7 @@ export function createWindowsAxReader(api = winAxApi(), now = () => performance.
     if (area && !pointInRect(point, area)) return finish({ ok: false, reason: 'out_of_area' })
 
     const budgetMs = Math.max(1, request.budgetMs ?? DEFAULT_BUDGET_MS)
-    const maxContextHops = request.maxDepth ?? DEFAULT_MAX_DEPTH
+    const maxContextHops = Math.max(request.maxDepth ?? DEFAULT_MAX_DEPTH, MIN_PARENT_HOPS)
     const budget = makeBudget(startedAt, budgetMs)
     const excludePid = request.excludePid ?? process.pid
     const mapping = { display: request.display ?? null, displays: request.displays ?? null }

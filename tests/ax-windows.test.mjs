@@ -825,7 +825,8 @@ test('hitTest accepts hosted child PIDs (UWP ApplicationFrameHost / Chromium sub
       'coreWin',
       {
         parent: 'frameWin',
-        controlType: WIN_CONTROL_TYPE.PANE,
+        controlType: WIN_CONTROL_TYPE.WINDOW, // Real UWP Windows.UI.Core.CoreWindow is ControlType.Window
+        className: 'Windows.UI.Core.CoreWindow',
         hwnd: '2424994',
         pid: 40784, // SystemSettings.exe
         rect: AREA,
@@ -865,10 +866,11 @@ test('hitTest accepts hosted child PIDs (UWP ApplicationFrameHost / Chromium sub
         rect: { x: 50, y: 68, width: 100, height: 20 },
       },
     ],
-    // Unrelated top-level window belonging to the same hosted PID (40784)
+    // Unrelated top-level window belonging to the same hosted PID (40784), parented under Desktop (#32769)
     [
       'otherWin',
       {
+        parent: 'desktop',
         controlType: WIN_CONTROL_TYPE.WINDOW,
         hwnd: '999999',
         pid: 40784,
