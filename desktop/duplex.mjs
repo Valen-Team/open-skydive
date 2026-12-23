@@ -571,6 +571,15 @@ export class SpeechTurns {
     this.preview.cancel()
     this.transcript('', true)
     this.timing('speechEndpoint', turn.start)
+    // Only final transcripts reach the decision model now, so the clause flow
+    // never starts. Finishing an unstarted flow would trip its focus guard and
+    // stop the task; submit the whole sentence as an ordinary task instead.
+    if (turn.flow && !turn.flow.started) {
+      turn.flow.cancel()
+      turn.flow = undefined
+      this.submit(revised)
+      return
+    }
     turn.flow?.finish(text)
     if (turn.flow?.started || turn.flow?.closed) return
     this.submitFinal(turn.flow?.finalText ?? revised, undefined, { replace: Boolean(turn.bargeIn) })
