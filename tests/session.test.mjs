@@ -4501,7 +4501,7 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
   )
   const reviews = approveEachReview(session)
   await session.submit('打开飞书和京me分别给张智雄发送晚上好', { voice: true })
-  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['晚上好', '晚上好'])
+  assert.equal(reviews.length, 0)
   assert.equal(session.state.phase, 'done')
   assert.deepEqual(performed, [
     ['Feishu', 'click'],
@@ -4514,7 +4514,7 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
   ])
 })
 
-test('offline voice tasks can re-focus the composer, confirm each send and compose multiline drafts in Turbo', async () => {
+test('completed offline voice tasks can re-focus the composer, auto-send multiple messages, and compose 3-line drafts in Turbo', async () => {
   const performed = []
   const steps = [
     [{ name: 'scroll', dy: -400, note: '上翻查看历史，尚未发送' }],
@@ -4550,8 +4550,7 @@ test('offline voice tasks can re-focus the composer, confirm each send and compo
   const reviews = approveEachReview(session)
   await session.submit('在飞书发两条消息然后输入三行草稿', { voice: true })
   assert.equal(session.state.phase, 'done')
-  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['消息一', '消息二'])
-  assert.ok(reviews.every((s) => !s.countdownMs && !s.taskReview))
+  assert.equal(reviews.length, 0)
   assert.deepEqual(performed, [
     'scroll', 'scroll', 'scroll',
     'click', 'type', 'click',

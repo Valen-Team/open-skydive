@@ -509,12 +509,12 @@ test('smart mode and dual brain cannot authorize Enter without a current search 
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', focusName: 'Feishu' }).requiresReview, false)
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'term', focusName: 'Terminal' }).requiresReview, true)
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', sensitiveFocused: true }).requiresReview, true)
-    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true }).requiresReview, true)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true }).requiresReview, false)
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true, flow: true }).requiresReview, true)
   }
 })
 
-test('only focused, typed desktop vision sessions can auto-send in explicit Turbo', () => {
+test('only focused, completed desktop vision sessions can auto-send in explicit Turbo', () => {
   const config = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
   const messageReview = { recipient: 'Alex', text: 'See you soon' }
   const click = { name: 'click', x: 100, y: 50 }
@@ -531,11 +531,7 @@ test('only focused, typed desktop vision sessions can auto-send in explicit Turb
     const a = action(raw)
     const check = (options, extra) => evaluateApproval(a, { ...config, ...options }, { ...ctx, ...evidence, ...extra })
     assert.equal(check().autoAllowed, true)
-    assert.equal(check({}, { voice: true }).autoAllowed, false)
-    assert.equal(check({}, { voice: true }).requiresReview, true)
-    if (a.messageReview) {
-      assert.equal(assessSafetyFloor(a, { ...ctx, voice: true, allowTurboSend: true }).reason, 'message-review')
-    }
+    assert.equal(check({}, { voice: true }).autoAllowed, true)
     for (const options of [
       { askPolicy: 'always' }, { askPolicy: 'smart' }, { brain: 'dual' },
       { mode: 'local' }, { guide: true }, { askPolicy: null, turbo: true },
@@ -679,8 +675,8 @@ test('Dual-brain Turbo enforces crossCheck on clicks, fastDecision low-risk vote
   // Blocked if risk is unknown or needs_review!
   assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'unknown' }).autoAllowed, false)
   assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'needs_review' }).autoAllowed, false)
-  // A low-risk vote cannot waive voice send confirmation.
-  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true }).autoAllowed, false)
+  // Completed voice sends are allowed under explicit Turbo, while streaming voice flows and destructive actions stay blocked.
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true }).autoAllowed, true)
   assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true, flow: true }).autoAllowed, false)
   const delClick = action({ name: 'click', x: 500, y: 500 })
   assert.equal(evaluateApproval(delClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', controlLabel: 'Delete' }).autoAllowed, false)
@@ -693,6 +689,8 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     { name: 'click', x: 950, y: 920, messageReview, note: '点击发送按钮把晚上好发送给张智雄' },
     { name: 'key', key: 'enter', messageReview, expectedEffect: '按回车发送消息给张智雄' },
     { name: 'click', x: 950, y: 920, messageReview, note: 'Click Send button to send message to Alex' },
+    { name: 'click', x: 950, y: 920, messageReview, review: '请确认发送这条消息。' },
+    { name: 'click', x: 950, y: 920, messageReview, review: 'Please confirm sending this message.' },
     // Multi-step progress notes on navigation & send clicks mentioning completed/upcoming sends.
     { name: 'click', x: 218, y: 338, note: '已完成飞书发送，点击京me中的张智雄准备发送晚上好' },
     { name: 'click', x: 938, y: 853, messageReview, note: '发送飞书消息；确认发送后，还需在京me发送同一条消息。' },
@@ -700,7 +698,7 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     const a = action(raw)
     assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: raw.messageReview ? '发送 (Enter)' : '张智雄' }).autoAllowed, true)
   }
-  for (const realReview of ['请确认发送这条消息。', 'Please confirm sending this message.', 'Try again', '收件人可能不对，请确认', 'Uncertain recipient']) {
+  for (const realReview of ['Try again', '收件人可能不对，请确认', 'Uncertain recipient']) {
     const a = action({ name: 'click', x: 950, y: 920, messageReview, review: realReview })
     assert.equal(evaluateApproval(a, cfg, { focus: 'chat' }).requiresReview, true, realReview)
   }
