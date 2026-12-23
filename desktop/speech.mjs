@@ -1,9 +1,13 @@
 import { createRequire } from 'node:module'
+import { availableParallelism } from 'node:os'
 export { modelManifest } from './speech-packs.mjs'
 import { voiceDraft } from './voice-intent.mjs'
 import {
   DEFAULT_SPEECH_PACK,
   MULTILINGUAL_SPEECH_PACK,
+  QWEN3_ASR_MODEL_NAME,
+  QWEN3_ASR_SHA256,
+  QWEN3_SPEECH_PACK,
   SILERO_VAD_FILE,
   SILERO_VAD_SPEC,
   SPEECH_LANGUAGES,
@@ -14,16 +18,19 @@ import {
   bundledVoiceDirs,
   defaultModel,
   defaultMultilingualModel,
+  defaultQwen3Model,
   detectVoiceFiles,
   getSpeechPack,
   languageRequiresMultilingual,
   listSpeechPacks,
   modelName,
   modelSha256,
+  normalizeSpeechHotwords,
   normalizeSpeechLanguage,
   normalizeSpeechPackId,
   packModelFiles,
   parseSpeechPackId,
+  qwen3ModelFiles,
   resolveSpeechSelection,
   resolveVoice,
   resolveVoiceDir,
@@ -36,6 +43,9 @@ import {
 export {
   DEFAULT_SPEECH_PACK,
   MULTILINGUAL_SPEECH_PACK,
+  QWEN3_ASR_MODEL_NAME,
+  QWEN3_ASR_SHA256,
+  QWEN3_SPEECH_PACK,
   SILERO_VAD_FILE,
   SILERO_VAD_SPEC,
   SPEECH_LANGUAGES,
@@ -46,16 +56,19 @@ export {
   bundledVoiceDirs,
   defaultModel,
   defaultMultilingualModel,
+  defaultQwen3Model,
   detectVoiceFiles,
   getSpeechPack,
   languageRequiresMultilingual,
   listSpeechPacks,
   modelName,
   modelSha256,
+  normalizeSpeechHotwords,
   normalizeSpeechLanguage,
   normalizeSpeechPackId,
   packModelFiles,
   parseSpeechPackId,
+  qwen3ModelFiles,
   resolveSpeechSelection,
   resolveVoice,
   resolveVoiceDir,
@@ -313,10 +326,139 @@ export class WhisperSpeech {
   }
 }
 
+function qwen3ThreadCount() {
+  try {
+    const cores = typeof availableParallelism === 'function' ? availableParallelism() : 4
+    return Math.min(4, Math.max(2, Math.floor(cores / 2)))
+  } catch {
+    return 2
+  }
+}
+
+function buildQwen3Config(files, hotwords) {
+  const cleanHotwords = normalizeSpeechHotwords(hotwords)
+  return {
+    modelConfig: {
+      qwen3Asr: {
+        convFrontend: files.convFrontend,
+        encoder: files.encoder,
+        decoder: files.decoder,
+        tokenizer: files.tokenizer,
+        maxTotalLen: 1024,
+        maxNewTokens: 256,
+        ...(cleanHotwords ? { hotwords: cleanHotwords } : {}),
+      },
+      numThreads: qwen3ThreadCount(),
+      provider: 'cpu',
+      debug: 0,
+    },
+  }
+}
+
+export class Qwen3Speech {
+  constructor(dir, onText, speed = 'normal', options = {}) {
+    const resolvedDir = dir || resolveVoiceDir({ pack: QWEN3_SPEECH_PACK })
+    const files = options.files ?? (resolvedDir ? qwen3ModelFiles(resolvedDir, { vadPath: options.vadPath }) : undefined)
+    if (!files) throw Error('缺少高精度离线语音包 (Qwen3-ASR)，请在设置中下载或导入')
+    const sherpa = options.sherpa ?? createRequire(import.meta.url)('sherpa-onnx-node')
+    this.sherpa = sherpa
+    this.files = files
+    this.onText = onText
+    this.onUnrecognized = options.onUnrecognized
+    this.speed = speed
+    this.language = normalizeSpeechLanguage(options.language, 'auto')
+    this.hotwords = normalizeSpeechHotwords(options.hotwords)
+    this.vad = new sherpa.Vad(
+      {
+        sileroVad: {
+          model: files.vad,
+          threshold: 0.45,
+          minSilenceDuration: speed === 'fast' ? 0.5 : 0.65,
+          minSpeechDuration: 0.2,
+          maxSpeechDuration: 20,
+          windowSize: 512,
+        },
+        sampleRate: rate,
+        numThreads: 1,
+        provider: 'cpu',
+        debug: 0,
+      },
+      30,
+    )
+    this.recognizer = new sherpa.OfflineRecognizer(buildQwen3Config(files, this.hotwords))
+    this.engine = 'qwen3'
+  }
+
+  setLookahead() {
+    // Offline segmented Qwen3-ASR does not run streaming transducer lookahead.
+  }
+
+  setLanguage(language) {
+    const next = normalizeSpeechLanguage(language, 'auto')
+    if (next === this.language) return false
+    this.language = next
+    return true
+  }
+
+  reset() {
+    this.vad.clear?.()
+    this.vad.reset?.()
+  }
+
+  #decodeAvailable() {
+    while (!this.vad.isEmpty()) {
+      const segment = this.vad.front(false)
+      this.vad.pop()
+      const samples = segment?.samples
+      if (!samples?.length) {
+        this.onUnrecognized?.()
+        continue
+      }
+      for (let offset = 0; offset < samples.length; offset += WHISPER_MAX_WINDOW_SAMPLES) {
+        const end = Math.min(offset + WHISPER_MAX_WINDOW_SAMPLES, samples.length)
+        const chunk = offset === 0 && end === samples.length ? samples : samples.subarray(offset, end)
+        if (chunk.length < WHISPER_MIN_SEGMENT_SAMPLES) {
+          this.onUnrecognized?.()
+          continue
+        }
+        const stream = this.recognizer.createStream()
+        // Setting Chinese ensures Simplified Chinese output while keeping English
+        // code-switching intact; leave auto for other languages to avoid translation.
+        if (this.language === 'zh') stream.setOption?.('language', 'Chinese')
+        stream.acceptWaveform({ sampleRate: rate, samples: chunk })
+        this.recognizer.decode(stream)
+        const result = this.recognizer.getResult(stream)
+        const text = cleanWhisperTranscript(result?.text)
+        if (text) this.onText(text, true)
+        else this.onUnrecognized?.()
+      }
+    }
+  }
+
+  push(samples) {
+    if (!samples?.length) return
+    this.vad.acceptWaveform(samples)
+    this.#decodeAvailable()
+  }
+
+  drain() {
+    this.vad.flush()
+    this.#decodeAvailable()
+    this.reset()
+  }
+}
+
 export class Speech {
   constructor(dir, onText, speed = 'normal', options = {}) {
     const requestedPack = options?.pack ? normalizeSpeechPackId(options.pack) : null
     const detected = !requestedPack && dir ? detectVoiceFiles(dir) : null
+    const useQwen3 =
+      requestedPack === QWEN3_SPEECH_PACK || (!requestedPack && detected?.engine === 'qwen3')
+    if (useQwen3) {
+      this.impl = new Qwen3Speech(dir, onText, speed, options)
+      this.engine = 'qwen3'
+      return
+    }
     const useWhisper =
       requestedPack === MULTILINGUAL_SPEECH_PACK || (!requestedPack && detected?.engine === 'whisper')
     if (useWhisper) {

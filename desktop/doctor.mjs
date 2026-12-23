@@ -288,9 +288,11 @@ export async function runDoctor({
   const packs = customVoiceCheck ? null : listSpeechPacks(resolveOpts)
   const zhEnPack = customVoiceCheck ? null : packs.find((p) => p.id === 'zh-en')
   const multiPack = customVoiceCheck ? null : packs.find((p) => p.id === 'multilingual')
+  const qwen3Pack = customVoiceCheck ? null : packs.find((p) => p.id === 'qwen3')
   const zhEnReady = customVoiceCheck ? Boolean(checkVoice(explicitVoicePath)) : Boolean(zhEnPack?.installed)
   const multilingualReady = customVoiceCheck ? false : Boolean(multiPack?.installed)
-  const voiceReady = zhEnReady || multilingualReady || Boolean(resolvedVoice)
+  const qwen3Ready = customVoiceCheck ? false : Boolean(qwen3Pack?.installed)
+  const voiceReady = zhEnReady || multilingualReady || qwen3Ready || Boolean(resolvedVoice)
   const sourceTag =
     resolvedVoice?.source === 'bundled'
       ? ' (bundled)'
@@ -300,6 +302,7 @@ export async function runDoctor({
   const speechDetail = voiceReady
     ? [
         zhEnReady ? 'Sherpa-ONNX (Mandarin & English)' : '',
+        qwen3Ready ? 'Qwen3-ASR 0.6B + Silero VAD (52 languages)' : '',
         multilingualReady ? 'Whisper Base + Silero VAD (bn/hi/pl/zh/en/auto)' : '',
       ]
         .filter(Boolean)

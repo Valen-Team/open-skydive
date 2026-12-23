@@ -141,6 +141,7 @@ let acting,
   voiceError = '',
   speechPack = 'zh-en',
   speechLanguage = en ? 'en' : 'zh',
+  speechHotwords = '',
   speechWarmup = true,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
@@ -2176,23 +2177,28 @@ if (native) {
   speechWarmup = caps.speechWarmup !== false && !caps.speechWarmupDisabledByEnv
   if (caps.speechPack) speechPack = caps.speechPack
   if (caps.speechLanguage) speechLanguage = caps.speechLanguage
+  if (typeof caps.speechHotwords === 'string') speechHotwords = caps.speechHotwords
   if (caps.tts) ttsState = { ...ttsState, ...caps.tts }
   const savedTts = localStorage.getItem('ttsEnabled') === 'on'
   const savedHeadphones = localStorage.getItem('ttsHeadphones') === 'on'
   const savedWarmupOff = localStorage.getItem('speechWarmup') === 'off'
   const savedSpeechPack = localStorage.getItem('speechPack')
   const savedSpeechLang = localStorage.getItem('speechLanguage')
+  const savedSpeechHotwords = localStorage.getItem('speechHotwords')
   const bootSpeechPack = caps.speechPack || 'zh-en'
   const bootSpeechLang = caps.speechLanguage || (en ? 'en' : 'zh')
-  if (savedSpeechPack === 'zh-en' || savedSpeechPack === 'multilingual') speechPack = savedSpeechPack
+  const bootSpeechHotwords = speechHotwords
+  if (['zh-en', 'multilingual', 'qwen3'].includes(savedSpeechPack)) speechPack = savedSpeechPack
   if (['zh', 'en', 'bn', 'hi', 'pl', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
-  if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+  if (typeof savedSpeechHotwords === 'string') speechHotwords = savedSpeechHotwords
+  if (speechPack === 'zh-en' && ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
   if (
     savedTts ||
     savedHeadphones ||
     savedWarmupOff ||
     speechPack !== bootSpeechPack ||
-    speechLanguage !== bootSpeechLang
+    speechLanguage !== bootSpeechLang ||
+    speechHotwords !== bootSpeechHotwords
   ) {
     speechWarmup = !savedWarmupOff && !caps.speechWarmupDisabledByEnv
     const synced = await call('setSpeechPrefs', {
@@ -2201,6 +2207,7 @@ if (native) {
       ttsHeadphones: savedHeadphones,
       speechPack,
       speechLanguage,
+      speechHotwords,
       language: lang,
     })
     if (synced?.tts) ttsState = { ...ttsState, ...synced.tts }
@@ -2209,6 +2216,7 @@ if (native) {
     if ('voiceSource' in (synced ?? {})) caps.voiceSource = synced.voiceSource
     if (synced?.speechPack) speechPack = caps.speechPack = synced.speechPack
     if (synced?.speechLanguage) speechLanguage = caps.speechLanguage = synced.speechLanguage
+    if (typeof synced?.speechHotwords === 'string') speechHotwords = caps.speechHotwords = synced.speechHotwords
     if (Array.isArray(synced?.speechPacks)) caps.speechPacks = synced.speechPacks
   }
   updateState = caps.updater || null
@@ -2367,10 +2375,19 @@ function refreshSpeechPrefs() {
   $('speechLangBox').hidden = !native
   $('speechPackBox').hidden = !native
   $('speechPackNote').hidden = !native
+  if ($('speechHotwordsBox')) $('speechHotwordsBox').hidden = !native || speechPack !== 'qwen3'
   if (native) {
     $('speechLanguage').value = speechLanguage
     $('speechPack').value = speechPack
-    const engine = speechPack === 'multilingual' ? 'Whisper Base + Silero VAD · 198 MB' : 'Zipformer · 134 MB'
+    if ($('speechHotwords') && document.activeElement !== $('speechHotwords')) {
+      $('speechHotwords').value = speechHotwords
+    }
+    const engine =
+      speechPack === 'qwen3'
+        ? 'Qwen3-ASR 0.6B + Silero VAD · 838 MB'
+        : speechPack === 'multilingual'
+          ? 'Whisper Base + Silero VAD · 198 MB'
+          : 'Zipformer · 134 MB'
     $('speechPackNote').textContent = engine + ' · ' + (caps.voice ? t('已就绪') : pick('Not installed', '未安装', 'Sin instalar')) + '. ' + pick(
       'The mic test and floating bar use the same language. Audio stays on this device. A remote planner may receive transcripts and screenshots.',
       '麦克风测试和悬浮栏共用识别语言。音频留在本机，转写文字和画面可能发给已连接的远程模型。',
@@ -2408,6 +2425,7 @@ function showVoiceProgress() {
 
 function refreshVoice() {
   refreshSpeechPrefs()
+  const isQwen3 = speechPack === 'qwen3'
   const isMulti = speechPack === 'multilingual'
   caps.speechPack = speechPack
   caps.speechLanguage = speechLanguage
@@ -2421,6 +2439,7 @@ function refreshVoice() {
   $('downloadVoice').disabled = $('importVoice').disabled = busy
   $('launchSpeechLang').disabled = $('launchSpeechPack').disabled = busy
   $('speechLanguage').disabled = $('speechPack').disabled = busy
+  if ($('speechHotwords')) $('speechHotwords').disabled = busy
   $('downloadVoice').textContent = t(voiceState === 'loading' ? '正在下载…' : voiceState === 'failed' ? '重新下载' : '下载语音包')
   const note = $('voiceNote')
   note.dataset.error = failed ? 'yes' : 'no'
@@ -2431,6 +2450,12 @@ function refreshVoice() {
   else if (failed)
     $('launchVoiceState').textContent = note.textContent = t(voiceError || (voiceState === 'importFailed' ? '导入失败' : '下载失败，请检查网络或镜像后重试'))
   else if (!caps.canInstallVoice) note.textContent = t('请检查语音包路径')
+  else if (isQwen3)
+    note.textContent = pick(
+      'Download 838 MB from GitHub or import the Qwen3-ASR 0.6B .tar.bz2 archive with silero_vad.onnx in the same folder.',
+      '从 GitHub 下载 838 MB，或离线导入 Qwen3-ASR 0.6B 的 .tar.bz2 归档和同目录下的 silero_vad.onnx。',
+      'Descarga 838 MB de GitHub o importa el archivo .tar.bz2 de Qwen3-ASR 0.6B con silero_vad.onnx en la misma carpeta.',
+    )
   else if (isMulti)
     note.textContent = pick(
       'Download 198 MB from GitHub or import the Whisper Base .tar.bz2 archive with silero_vad.onnx in the same folder.',
@@ -4124,20 +4149,25 @@ if (native) {
   window.addEventListener('keyup', (e) => {
     if (pttController.triggerKind() === 'key') void pttController.release('key', e.code)
   })
-  async function syncSpeechPrefs({ nextPack, nextLanguage } = {}) {
+  async function syncSpeechPrefs({ nextPack, nextLanguage, nextHotwords } = {}) {
     speechWarmup = $('speechWarmup').checked && !caps.speechWarmupDisabledByEnv
     const ttsEnabled = $('ttsEnabled').checked
     const ttsHeadphones = ttsEnabled && $('ttsHeadphones').checked
     if (nextLanguage !== undefined) {
       speechLanguage = nextLanguage
-      if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
-      else if (nextPack === undefined) speechPack = 'zh-en'
+      if (speechPack !== 'qwen3') {
+        if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+        else if (nextPack === undefined) speechPack = 'zh-en'
+      }
     }
     if (nextPack !== undefined) {
       speechPack = nextPack
       if (speechPack === 'zh-en' && ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) {
         speechLanguage = en ? 'en' : 'zh'
       }
+    }
+    if (nextHotwords !== undefined) {
+      speechHotwords = String(nextHotwords).trim()
     }
     if (nextPack !== undefined || nextLanguage !== undefined) {
       launch?.stopCheck()
@@ -4151,6 +4181,7 @@ if (native) {
       localStorage.setItem('ttsHeadphones', ttsHeadphones ? 'on' : 'off')
       localStorage.setItem('speechPack', speechPack)
       localStorage.setItem('speechLanguage', speechLanguage)
+      localStorage.setItem('speechHotwords', speechHotwords)
     } catch {}
     try {
       const updated = await call('setSpeechPrefs', {
@@ -4159,6 +4190,7 @@ if (native) {
         ttsHeadphones,
         speechPack,
         speechLanguage,
+        speechHotwords,
         language: lang,
       })
       if (updated?.tts) ttsState = { ...ttsState, ...updated.tts }
@@ -4166,6 +4198,7 @@ if (native) {
       if (typeof updated?.voice === 'boolean') caps.voice = updated.voice
       if (updated?.speechPack) speechPack = caps.speechPack = updated.speechPack
       if (updated?.speechLanguage) speechLanguage = caps.speechLanguage = updated.speechLanguage
+      if (typeof updated?.speechHotwords === 'string') speechHotwords = caps.speechHotwords = updated.speechHotwords
       if (Array.isArray(updated?.speechPacks)) caps.speechPacks = updated.speechPacks
       if ('voiceSource' in (updated ?? {})) caps.voiceSource = updated.voiceSource
       if (nextPack !== undefined || nextLanguage !== undefined) voiceState = caps.voice ? 'ready' : 'idle'
@@ -4180,6 +4213,9 @@ if (native) {
   $('ttsEnabled').onchange = () => syncSpeechPrefs()
   $('ttsHeadphones').onchange = () => syncSpeechPrefs()
   $('speechLanguage').onchange = () => syncSpeechPrefs({ nextLanguage: $('speechLanguage').value })
+  if ($('speechHotwords')) {
+    $('speechHotwords').onchange = () => syncSpeechPrefs({ nextHotwords: $('speechHotwords').value })
+  }
   $('launchSpeechLang').onchange = () => syncSpeechPrefs({ nextLanguage: $('launchSpeechLang').value })
   $('speechPack').onchange = () => syncSpeechPrefs({ nextPack: $('speechPack').value })
   $('launchSpeechPack').onchange = () => syncSpeechPrefs({ nextPack: $('launchSpeechPack').value })

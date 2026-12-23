@@ -82,8 +82,10 @@ import { MAC_SETTINGS_URLS, runDoctor } from './doctor.mjs'
 import {
   DEFAULT_SPEECH_PACK,
   MULTILINGUAL_SPEECH_PACK,
+  QWEN3_SPEECH_PACK,
   getSpeechPack,
   listSpeechPacks,
+  normalizeSpeechHotwords,
   normalizeSpeechLanguage,
   normalizeSpeechPackId,
   parseSpeechPackId,
@@ -207,6 +209,7 @@ let mic = false,
   speechWarmupEnabled = process.env.SKYDIVE_SPEECH_WARMUP !== '0',
   speechPack,
   speechLanguage = 'zh',
+  speechHotwords = normalizeSpeechHotwords(process.env.SKYDIVE_ASR_HOTWORDS || ''),
   speechPrefsInitialized = false,
   openedMicAt = -Infinity,
   utteranceId = 0,
@@ -250,6 +253,7 @@ function activeSpeechConfig(speed = session.config.speed) {
     path: resolved?.dir,
     pack: selection.effectivePack,
     language: selection.language,
+    hotwords: speechHotwords,
     speed,
     ready: selection.ready,
   }
@@ -263,7 +267,7 @@ const voiceTest = createVoiceTest({
   allowMic: () => process.platform !== 'darwin' || systemPreferences.askForMediaAccess('microphone'),
   getConfig: () => {
     const cfg = activeSpeechConfig(session.config.speed)
-    return { path: cfg.path, speed: cfg.speed, pack: cfg.pack, language: cfg.language }
+    return { path: cfg.path, speed: cfg.speed, pack: cfg.pack, language: cfg.language, hotwords: cfg.hotwords }
   },
 })
 function restrict(w) {
@@ -1546,6 +1550,7 @@ function warmSpeech(speed = preferredWarmSpeed()) {
     speed: active.speed,
     pack: active.pack,
     language: active.language,
+    hotwords: active.hotwords,
     onWarm: () => timing('speechWarm', started),
     onError: () => {},
   })
@@ -2812,9 +2817,11 @@ async function startMic(options = false) {
   if (!active.ready) {
     if (isPtt && ptt.currentId() === pttId) ptt.cancel('voice-pack-missing')
     throw Error(
-      active.pack === MULTILINGUAL_SPEECH_PACK
-        ? '请先下载或导入多语言离线语音包'
-        : '运行 npm run voice:install 安装中英语音包',
+      active.pack === QWEN3_SPEECH_PACK
+        ? '请先下载或导入高精度离线语音包 (Qwen3-ASR)'
+        : active.pack === MULTILINGUAL_SPEECH_PACK
+          ? '请先下载或导入多语言离线语音包'
+          : '运行 npm run voice:install 安装中英语音包',
     )
   }
   audio.claimInput({
@@ -2833,6 +2840,7 @@ async function startMic(options = false) {
     speed: active.speed,
     pack: active.pack,
     language: active.language,
+    hotwords: active.hotwords,
     lookahead:
       isPtt || active.pack !== DEFAULT_SPEECH_PACK
         ? false
@@ -2973,6 +2981,7 @@ function speechStatus() {
     speechPack: selection.effectivePack,
     speechRequestedPack: speechPack,
     speechLanguage: selection.language,
+    speechHotwords,
     speechPacks,
   }
 }
@@ -3192,6 +3201,13 @@ function register() {
                 speechChanged = true
               }
               speechPrefsInitialized = true
+            }
+            if (typeof data.speechHotwords === 'string') {
+              const nextHotwords = normalizeSpeechHotwords(data.speechHotwords)
+              if (nextHotwords !== speechHotwords) {
+                speechHotwords = nextHotwords
+                speechChanged = true
+              }
             }
             if (speechChanged) {
               if (voiceTest.active) voiceTest.stop(undefined, { cancelled: true })

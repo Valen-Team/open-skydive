@@ -59,7 +59,7 @@ export function createVoiceTest({ speech, audio, send, busy, allowMic, getConfig
           return false
         }
         const cfg = getConfig()
-        const timeoutMs = cfg?.pack === 'multilingual' ? 15000 : 12000
+        const timeoutMs = cfg?.pack && cfg.pack !== 'zh-en' ? 15000 : 12000
         speech.start({
           ...cfg,
           onReady() {

@@ -873,7 +873,8 @@ h2 {
 }
 .setting,
 .disclosure,
-#preferences {
+#preferences,
+#speechHotwordsBox {
   font-size: 13px;
 }
 .setting {
@@ -882,7 +883,8 @@ h2 {
   gap: 5px;
 }
 select,
-textarea {
+textarea,
+#speechHotwords {
   background: #f2f5f9;
   border: none;
   border-radius: 8px;
@@ -903,6 +905,17 @@ textarea {
 #preferences {
   display: block;
   margin: 11px 0 0;
+}
+#speechHotwordsBox:not([hidden]) {
+  display: block;
+  margin: 10px 0 4px;
+}
+#speechHotwords {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 input[type='checkbox'] {
   width: 17px;

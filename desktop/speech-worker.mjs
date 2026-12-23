@@ -1,7 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { Speech } from './speech.mjs'
 
-export function runSpeechWorker(port, { path, speed, pack, language, active }, Decoder = Speech) {
+export function runSpeechWorker(port, { path, speed, pack, language, hotwords, active }, Decoder = Speech) {
   let current = 0
   // Tag results with the latest onset processed here. The main process may
   // already have heard another utterance while Whisper was decoding this one.
@@ -14,7 +14,7 @@ export function runSpeechWorker(port, { path, speed, pack, language, active }, D
     path,
     (text, final) => emit({ text, final }),
     speed,
-    { pack, language, onUnrecognized: () => emit({ unrecognized: true }) },
+    { pack, language, hotwords, onUnrecognized: () => emit({ unrecognized: true }) },
   )
   port.on('message', ({ type, generation, samples, onsetId: onset, lookahead, language: nextLanguage }) => {
     // Let native model initialization or inference return before unloading
