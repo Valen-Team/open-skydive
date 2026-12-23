@@ -15,6 +15,9 @@ import { bridgeDiscoveryPath, defaultBridgeDir, overlayActions, readBridgeDiscov
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { choiceAnswer } from './decision-answer.mjs'
 import { createOcrReader, resolveLabel, tesseractEnv } from './ocr.mjs'
+import { FrameDeltaSession } from './frame-delta.mjs'
+import { recognizeRegionDelta, cropFrame } from './ocr-region-delta.mjs'
+import * as localDeltaCodec from './frame-delta-codec.mjs'
 import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } from './valen-decision.mjs'
 
 const exec = promisify(execFile)
@@ -248,6 +251,8 @@ export const TOOLS = [
       type: 'object',
       properties: {
         include_ocr: { type: 'boolean', description: 'Run local Tesseract OCR and return text boxes.' },
+        frame_delta: { type: 'boolean', description: 'Standalone desktop delta; requires include_ocr. Explicit opt-in; defaults to false. First call has no base_frame_ids. Only acknowledge frame IDs still known in your current context; when uncertain omit them. full independently replaces screen and supplies all current OCR boxes (even when ocrMode=region); delta patches are in the listed rect order and pixel coordinates on the full frame; unchanged reuses the named base. Refresh fully before critical actions.' },
+        base_frame_ids: { type: 'array', maxItems: 100, items: { type: 'string' }, description: 'Previously received frame IDs whose full screen state you still know (including applied patches). Omit for full refresh after context loss; never guess IDs.' },
         ocr_lang: { type: 'string', description: 'Tesseract language code (e.g. eng or eng+chi_sim).' },
         image_path: { type: 'string', description: 'Optional local image file path instead of capturing screen.' },
         image_url: { type: 'string', description: 'Optional base64 data:image/... URL instead of capturing screen.' },
@@ -462,6 +467,7 @@ function isRetryableDiscoveryError(err, signal) {
 export function createMcpServer({
   capture = captureNative,
   ocr = createOcrReader(),
+  deltaCodec = localDeltaCodec,
   env = process.env,
   bridge,
   bridgeDir,
@@ -483,6 +489,76 @@ export function createMcpServer({
   let cachedDiscovery = null
   let pending = new AbortController()
   const activeRequests = new Map()
+  const frameHistory = new FrameDeltaSession()
+  const ocrHistory = new Map()
+  let frameTimer
+  let observationEpoch = 0
+  let activeObservations = 0
+  function resetFrameHistory() {
+    observationEpoch++
+    frameHistory.reset()
+    ocrHistory.clear()
+    clearTimeout(frameTimer)
+  }
+  async function observeDelta(dataUrl, args, signal, ocrLang, meta, epoch) {
+    const known = args.base_frame_ids ?? []
+    if (!Array.isArray(known) || known.length > 100 || known.some(id => typeof id !== 'string'))
+      throw Error('Invalid base_frame_ids')
+    // No retained screenshot information crosses language or share scope.
+    const scope = 'standalone:' + ocrLang
+    const frame = await deltaCodec.decode(dataUrl, signal)
+    if (epoch !== observationEpoch) throw Error('Observation context changed')
+    const now = Date.now()
+    for (const [id, entry] of ocrHistory) if (now-entry.time>120000) ocrHistory.delete(id)
+    const decision = frameHistory.observe(frame, { scope, baseFrameIds: known.filter(id=>ocrHistory.has(id)) })
+    const previous = ocrHistory.get(decision.baseFrameId)?.boxes
+    const scan=async image=>{
+      return ocr.scan(image,signal,ocrLang)
+    }
+    const encoded = new Map()
+    const rectKey = r => [r.x,r.y,r.width,r.height].join(',')
+    const read = (crop,r) => scan(r ? encoded.get(rectKey(r)) ?? deltaCodec.encode(crop) : deltaCodec.encode(crop))
+    const response=(result,kind,images,reason)=>{
+      const ocrMode=result.kind==='delta'?'region':result.kind==='unchanged'?'reuse':'full'
+      const header={kind,frameId:decision.frameId,width:frame.width,height:frame.height,
+        scannedPixels:result.scannedPixels,ocrMode,rects:kind==='delta'?result.rects:[],
+        ...(kind!=='full'?{baseFrameId:decision.baseFrameId}:{}),
+        ...(reason?{reason}:{})}
+      const deltaMeta={...meta,frame_delta:header,...(kind==='unchanged'?{}:{ocr:result.boxes})}
+      return {content:[...images.map(im=>({type:'image',...im})),{type:'text',text:JSON.stringify(deltaMeta,null,2)}]}
+    }
+    const byteSize = result => Buffer.byteLength(JSON.stringify(result))
+    const fullImages = [splitDataUrl(dataUrl)]
+    const preferFull = rects => {
+      const patches = rects.map(r=>{
+        const image = deltaCodec.encode(cropFrame(frame,r))
+        encoded.set(rectKey(r),image)
+        return splitDataUrl(image)
+      })
+      // Both possible envelopes would contain identical OCR boxes; omitting
+      // that common term preserves their exact byte-size ordering.
+      const plan={kind:'delta',boxes:[],rects,scannedPixels:rects.reduce((n,r)=>n+r.width*r.height,0)}
+      return byteSize(response(plan,'delta',patches)) >= byteSize(response(plan,'full',fullImages,'payload-cost'))
+    }
+    // Full scans retain original image encoding.
+    const result = decision.kind === 'full'
+      ? {kind:'full',boxes:await scan(dataUrl),rects:[],scannedPixels:frame.width*frame.height}
+      : await recognizeRegionDelta(frame,decision,previous,read,{preferFull,readOriginal:()=>scan(dataUrl)})
+    signal.throwIfAborted()
+    if (epoch !== observationEpoch) throw Error('Observation context changed')
+    while (ocrHistory.size >= 10) ocrHistory.delete(ocrHistory.keys().next().value)
+    ocrHistory.set(decision.frameId,{boxes:result.boxes,time:now})
+    clearTimeout(frameTimer)
+    frameTimer=setTimeout(resetFrameHistory,120000);frameTimer.unref()
+    if(result.kind==='full')return response(result,'full',fullImages,result.reason==='payload-cost'?result.reason:undefined)
+    if(result.kind==='unchanged')return response(result,'unchanged',[])
+    const patches=result.rects.map(r=>splitDataUrl(encoded.get(rectKey(r)) ?? deltaCodec.encode(cropFrame(frame,r))))
+    // Retain final exact serialized cost comparison as a defensive check.
+    const patchResponse=response(result,'delta',patches)
+    const fullResponse=response(result,'full',fullImages,'payload-cost')
+    return byteSize(patchResponse)<byteSize(fullResponse) ? patchResponse : fullResponse
+  }
+
 
   function resolveBridge() {
     if (fixedMode === 'injected') return { client: fixedBridge, source: 'injected', state: 'ready', error: null }
@@ -642,7 +718,7 @@ export function createMcpServer({
 
   async function runTool(name, args = {}, signal) {
     if (!isPlainObject(args)) throw Error('arguments must be an object')
-    for (const key of ['live', 'annotate', 'include_screen', 'include_ocr', 'clear']) {
+    for (const key of ['live', 'annotate', 'include_screen', 'include_ocr', 'clear', 'frame_delta']) {
       if (args[key] !== undefined && typeof args[key] !== 'boolean') throw Error(key + ' must be a boolean')
     }
     if (args.ocr_lang !== undefined) validateOcrLang(args.ocr_lang)
@@ -651,21 +727,50 @@ export function createMcpServer({
       signal.throwIfAborted()
     }
     if (name === 'skydive_observe') {
-      const ocrLang = args.include_ocr
-        ? validateOcrLang(args.ocr_lang ?? (env?.SKYDIVE_OCR_LANG || 'eng'))
-        : undefined
-      const { dataUrl, source, captureScope } = await getImage(args, signal)
-      signal.throwIfAborted()
-      const { mimeType, data } = splitDataUrl(dataUrl)
-      const meta = { source, captureScope, mimeType }
-      if (args.include_ocr) {
-        meta.ocr = await ocr.scan(dataUrl, signal, ocrLang)
-      }
-      return {
-        content: [
-          { type: 'image', data, mimeType },
-          { type: 'text', text: JSON.stringify(meta, null, 2) },
-        ],
+      // Claim observation admission before any capture, decode or OCR await.
+      // Every overlap invalidates the prior generation; neither request may
+      // publish a reusable frame, even if the newer capture finishes first.
+      const mayReuse = ++activeObservations === 1
+      if (!mayReuse) resetFrameHistory()
+      const epoch = observationEpoch
+      try {
+        const ocrLang = args.include_ocr
+          ? validateOcrLang(args.ocr_lang ?? (env?.SKYDIVE_OCR_LANG || 'eng'))
+          : undefined
+        const { dataUrl, source, captureScope } = await getImage(args, signal)
+        signal.throwIfAborted()
+        const { mimeType, data } = splitDataUrl(dataUrl)
+        const meta = { source, captureScope, mimeType }
+        // Only explicit standalone observations are eligible. A concurrent
+        // observation invalidates the cache and gets the legacy full result.
+        if (args.frame_delta === true && args.include_ocr === true && source === 'native' && mayReuse && epoch === observationEpoch) {
+          try {
+            const result = await observeDelta(dataUrl, args, signal, ocrLang, meta, epoch)
+            signal.throwIfAborted()
+            if (epoch !== observationEpoch) throw Error('Observation context changed')
+            return result
+          } catch {
+            resetFrameHistory()
+            signal.throwIfAborted()
+          }
+        } else {
+          resetFrameHistory()
+        }
+        if (args.include_ocr) {
+          meta.ocr = await ocr.scan(dataUrl, signal, ocrLang)
+        }
+        signal.throwIfAborted()
+        return {
+          content: [
+            { type: 'image', data, mimeType },
+            { type: 'text', text: JSON.stringify(meta, null, 2) },
+          ],
+        }
+      } catch (error) {
+        resetFrameHistory()
+        throw error
+      } finally {
+        activeObservations--
       }
     }
 
@@ -971,6 +1076,7 @@ export function createMcpServer({
     }
 
     if (name === 'skydive_stop') {
+      resetFrameHistory()
       abortPending(Error('Cancelled by skydive_stop'))
       const resolved = resolveBridge()
       if (!resolved.client) {
