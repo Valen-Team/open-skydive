@@ -59,7 +59,8 @@ export function frameLayout({ display, region, panel }, videoWidth, videoHeight)
   const y = Math.ceil((rect.y - display.y) * sy)
   const w = Math.floor((rect.x + rect.width - display.x) * sx) - x
   const h = Math.floor((rect.y + rect.height - display.y) * sy) - y
-  const scale = Math.min(1440 / w, 960 / h, 1)
+  // 1920x1080 keeps permille coordinates aligned with full-screen pixels.
+  const scale = Math.min(1920 / w, 1080 / h, 1)
   const width = Math.round(w * scale)
   const height = Math.round(h * scale)
   if (!width || !height) throw Error('无效的屏幕尺寸')
@@ -88,7 +89,7 @@ export function maskScreenRect({ display, region, panel }, videoWidth, videoHeig
   if (right <= left || bottom <= top) return null
   const sx = videoWidth / display.width
   const sy = videoHeight / display.height
-  const scale = Math.min(1440 / w, 960 / h, 1)
+  const scale = Math.min(1920 / w, 1080 / h, 1)
   const srcLeft = Math.min(left / scale, (left * w) / width)
   const srcTop = Math.min(top / scale, (top * h) / height)
   const srcRight = Math.max(right / scale, (right * w) / width)

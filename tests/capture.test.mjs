@@ -487,7 +487,7 @@ test('snapshot caps huge 8K HiDPI captures uniformly while keeping aspect ratio 
     new AbortController().signal,
   )
   assert.deepEqual(requested8k, { width: 3840, height: 2160 })
-  assert.deepEqual(encoded8k, { width: 1440, height: 810 })
+  assert.deepEqual(encoded8k, { width: 1920, height: 1080 })
 
   // 175% fractional Windows scaling (1920x1080 physical -> 1097x617 DIP): verify
   // full-screen and cropped outputs align with PR #52 screenshot coordinate reporting.
@@ -520,11 +520,11 @@ test('snapshot caps huge 8K HiDPI captures uniformly while keeping aspect ratio 
   await snapshot(platform175, { display: display175, assertDisplay() {} }, panel, region, new AbortController().signal)
 
   assert.deepEqual(requested175, { width: 1920, height: 1080 })
-  assert.deepEqual(encodedSizes[0], { width: 1440, height: 810 })
+  assert.deepEqual(encodedSizes[0], { width: 1920, height: 1080 })
   assert.deepEqual(encodedSizes[1], { width: 699, height: 524 })
   assert.match(
     withScreenshotCoordinates('base', encodedSizes[0]),
-    /1440 pixels wide and 810 pixels tall/,
+    /1920 pixels wide and 1080 pixels tall/,
   )
   assert.match(
     withScreenshotCoordinates('base', encodedSizes[1]),
