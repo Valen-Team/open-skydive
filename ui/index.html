@@ -808,6 +808,20 @@
         <p id="wfDisambigHint"></p>
         <div id="wfDisambigList"></div>
       </div>
+      <div id="livePaused" hidden>
+        <div class="livePausedHead">
+          <strong id="livePausedTitle">实时语音已暂停</strong>
+          <span id="livePausedBadge" class="statusPill" hidden></span>
+        </div>
+        <p id="livePausedDetail" hidden></p>
+        <p id="livePausedWarning" class="livePausedWarning" role="alert" hidden></p>
+        <p id="livePausedChoiceHint" class="livePausedChoiceHint" hidden></p>
+        <div class="row livePausedActions">
+          <button id="liveContinue" type="button" class="solid">继续</button>
+          <button id="liveRevise" type="button" class="outline">修改任务</button>
+          <button id="liveStopPaused" type="button" class="outline">停止</button>
+        </div>
+      </div>
       <div class="row feedbackActions">
         <button id="saveWorkflowBtn" type="button" class="outline" hidden><i data-icon="save"></i>存为工作流</button>
         <strong id="pausedLabel" hidden>已暂停</strong>

@@ -620,13 +620,49 @@ export async function checkIncrementalUI(browser, origin, lang) {
         }
         if (op === 'liveStop') {
           window.liveStops = (window.liveStops || 0) + 1
-          const st = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false }
+          const st = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false, paused: null }
           window.receive('liveState', st)
           return st
         }
         if (op === 'liveInterrupt') {
           window.liveInterrupts = (window.liveInterrupts || 0) + 1
           return { state: 'ready', ready: true, sessionId: 'live-ui-1', turnId: 't2', screenSharing: false, speaking: false, micActive: true }
+        }
+        if (op === 'liveContinue') {
+          window.liveContinues = (window.liveContinues || 0) + 1
+          const lastStart = window.liveStarts?.at(-1)
+          const provider = lastStart?.provider === 'openai' ? 'openai' : 'gemini'
+          const st = {
+            provider,
+            state: 'ready',
+            ready: true,
+            sessionId: provider === 'openai' ? 'rt-ui-1' : 'live-ui-1',
+            turnId: 't3',
+            screenSharing: Boolean(window.liveShares?.at(-1)?.enabled),
+            speaking: false,
+            micActive: true,
+            paused: null,
+          }
+          window.receive('liveState', st)
+          return st
+        }
+        if (op === 'liveDismissPaused') {
+          window.liveDismissedPaused = (window.liveDismissedPaused || 0) + 1
+          const lastStart = window.liveStarts?.at(-1)
+          const provider = lastStart?.provider === 'openai' ? 'openai' : 'gemini'
+          const st = {
+            provider,
+            state: 'ready',
+            ready: true,
+            sessionId: provider === 'openai' ? 'rt-ui-1' : 'live-ui-1',
+            turnId: 't3',
+            screenSharing: Boolean(window.liveShares?.at(-1)?.enabled),
+            speaking: false,
+            micActive: true,
+            paused: null,
+          }
+          window.receive('liveState', st)
+          return st
         }
         if (op === 'livePlaybackEnded') {
           window.livePlaybackEnded = (window.livePlaybackEnded || 0) + 1
@@ -2042,6 +2078,147 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await emit('liveAudioStop', { reason: 'barge_in' })
   await emit('liveAudioChunk', { sessionId: 'live-ui-1', turnId: 't1', sampleRate: 24000, data: 'AAAA' })
   await emit('liveAudioChunk', { sessionId: 'live-ui-old', turnId: 't0', sampleRate: 24000, data: 'AAAA' })
+  // Paused-state UI in floating bar: interrupted while speaking, redacted detail, transcript guard, uncertain warning, unclear intent choices.
+  await $('closeSettings').click()
+  await emit('liveState', {
+    provider: 'gemini',
+    state: 'ready',
+    ready: true,
+    sessionId: 'live-ui-1',
+    turnId: 't2',
+    screenSharing: true,
+    speaking: false,
+    micActive: true,
+    paused: {
+      active: true,
+      reason: 'barge_in',
+      wasSpeaking: true,
+      goal: 'Choose Completed token=sk-secretvalue1234',
+      pendingAction: 'Click Completed',
+      uncertain: false,
+      unclearIntent: false,
+    },
+  })
+  assert(await $('feedback').isVisible())
+  assert(await $('livePaused').isVisible())
+  assert.equal(await $('feedback').getAttribute('data-live-paused'), 'true')
+  assert.equal(await $('panelLive').getAttribute('data-paused'), 'true')
+  assert(await $('livePausedBadge').isVisible())
+  assert.match(await $('livePausedBadge').innerText(), lang === 'en' ? /interrupted while speaking/i : /播报已打断/)
+  const pausedDetailText = await $('livePausedDetail').innerText()
+  assert.match(pausedDetailText, /Choose Completed/)
+  assert.match(pausedDetailText, /\[redacted\]/)
+  assert.doesNotMatch(pausedDetailText, /sk-secretvalue1234/)
+  assert(await $('livePausedWarning').isHidden())
+  assert(await $('livePausedChoiceHint').isHidden())
+  assert.equal(await $('feedback').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+  // Late liveTranscript must NOT overwrite the active paused banner.
+  await emit('liveTranscript', { provider: 'gemini', role: 'model', text: 'Late transcript chunk' })
+  assert(await $('livePaused').isVisible())
+  assert.equal(await $('livePausedDetail').innerText(), pausedDetailText)
+  assert.doesNotMatch(await $('status').innerText(), /Late transcript chunk/)
+  // Uncertain effect warning when paused.uncertain is true.
+  await emit('liveState', {
+    provider: 'gemini',
+    state: 'ready',
+    ready: true,
+    sessionId: 'live-ui-1',
+    turnId: 't2',
+    screenSharing: true,
+    speaking: false,
+    micActive: true,
+    paused: {
+      active: true,
+      reason: 'interrupted_in_flight',
+      wasSpeaking: false,
+      goal: 'Choose Completed',
+      pendingAction: 'Click Completed',
+      uncertain: true,
+      unclearIntent: false,
+    },
+  })
+  assert(await $('livePausedWarning').isVisible())
+  assert.match(await $('livePausedWarning').innerText(), lang === 'en' ? /already taken effect/i : /部分生效/)
+  // Unclear intent shows explicit choice prompt, Enter does NOT auto-resume, buttons dispatch without toggling mic/screen/provider.
+  await emit('liveState', {
+    provider: 'gemini',
+    state: 'ready',
+    ready: true,
+    sessionId: 'live-ui-1',
+    turnId: 't2',
+    screenSharing: true,
+    speaking: false,
+    micActive: true,
+    paused: {
+      active: true,
+      reason: 'unclear_intent',
+      wasSpeaking: false,
+      goal: 'Choose Completed',
+      pendingAction: 'Click Completed',
+      uncertain: false,
+      unclearIntent: true,
+    },
+  })
+  assert(await $('livePausedChoiceHint').isVisible())
+  assert.equal(await $('livePaused').getAttribute('data-unclear'), 'true')
+  assert(await $('liveContinue').isVisible())
+  assert(await $('liveRevise').isVisible())
+  assert(await $('liveStopPaused').isVisible())
+  const beforeChoice = await page.evaluate(() => ({
+    micOpens: window.micOpens?.length ?? 0,
+    liveShares: window.liveShares?.length ?? 0,
+    liveStarts: window.liveStarts?.length ?? 0,
+    liveContinues: window.liveContinues ?? 0,
+    liveDismissedPaused: window.liveDismissedPaused ?? 0,
+  }))
+  await $('prompt').fill('')
+  await $('prompt').focus()
+  await $('prompt').press('Enter')
+  assert.equal(await page.evaluate(() => window.liveContinues ?? 0), beforeChoice.liveContinues)
+  assert.equal(await page.evaluate(() => window.calls.filter((c) => c === 'resume').length), 0)
+  await $('liveRevise').click()
+  assert.equal(await $('prompt').inputValue(), lang === 'en' ? 'Revise: ' : '改口：')
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'prompt')
+  await $('prompt').fill('')
+  await $('liveContinue').click()
+  await page.waitForFunction((n) => (window.liveContinues ?? 0) === n + 1, beforeChoice.liveContinues)
+  assert(await $('livePaused').isHidden())
+  // Re-pause and test Stop (liveDismissPaused) without toggling mic/screen/provider.
+  await emit('liveState', {
+    provider: 'gemini',
+    state: 'ready',
+    ready: true,
+    sessionId: 'live-ui-1',
+    turnId: 't3',
+    screenSharing: true,
+    speaking: false,
+    micActive: true,
+    paused: {
+      active: true,
+      reason: 'unclear_intent',
+      wasSpeaking: false,
+      goal: 'Choose Active',
+      pendingAction: 'Click Active',
+      uncertain: false,
+      unclearIntent: true,
+    },
+  })
+  assert(await $('livePaused').isVisible())
+  await $('liveStopPaused').click()
+  await page.waitForFunction((n) => (window.liveDismissedPaused ?? 0) === n + 1, beforeChoice.liveDismissedPaused)
+  assert(await $('livePaused').isHidden())
+  const afterChoice = await page.evaluate(() => ({
+    micOpens: window.micOpens?.length ?? 0,
+    liveShares: window.liveShares?.length ?? 0,
+    liveStarts: window.liveStarts?.length ?? 0,
+  }))
+  assert.deepEqual(afterChoice, {
+    micOpens: beforeChoice.micOpens,
+    liveShares: beforeChoice.liveShares,
+    liveStarts: beforeChoice.liveStarts,
+  })
+  await $('config').click()
+  await $('liveBox').locator('summary').click()
   // Stop live voice resets status & hides panel badge.
   await $('liveVoiceToggle').click()
   await page.waitForFunction(() => (window.liveStops ?? 0) >= 1)
