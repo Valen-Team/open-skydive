@@ -1,11 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Session } from '../src/session.mjs'
+import { goalCorrection, Session } from '../src/session.mjs'
 import { createLabelObserver, riskReview } from '../desktop/dual-brain.mjs'
 import { action, actionRisk, axTarget, createAxContext, delay, isAxClick, modelAction, needsReview, observedLabel, ocrTarget, parseResult, toPoint } from '../src/actions.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { planLocal } from '../src/local.mjs'
 import { createRecoveryEditor } from './helpers/recovery-editor.mjs'
+
+test('explicit revision prefixes in all three panel languages keep the goal', () => {
+  assert.equal(goalCorrection('Modificar: Selecciona Activo'), 'Selecciona Activo')
+  assert.equal(goalCorrection('Revise: Select Active'), 'Select Active')
+  assert.equal(goalCorrection('改口：选择进行中'), '选择进行中')
+  assert.equal(goalCorrection('Modificar un archivo'), undefined)
+})
 
 const click = { name: 'click', x: 30, y: 40 }
 const done = { name: 'done', text: 'OK' }
