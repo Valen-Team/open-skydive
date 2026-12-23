@@ -1080,7 +1080,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('launchAskPolicy').selectOption('turbo')
   assert.match(
     await $('launchPolicyHint').innerText(),
-    lang === 'en' ? /this session only.*typed requests.*send ordinary single-line messages.*password fields/i : /仅本次会话生效.*文字指令.*自动发送普通单行消息.*密码字段/,
+    lang === 'en' ? /this session only.*typed requests.*send ordinary single-line messages.*offline voice command can send once.*password fields/i
+      : /仅本次会话生效.*文字指令.*自动发送普通单行消息.*离线语音.*自动发送一次.*密码字段/,
   )
   await $('launchAskPolicy').selectOption('always')
   assert.equal(await $('launchAskPolicy').inputValue(), 'always')

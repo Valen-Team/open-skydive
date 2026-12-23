@@ -95,6 +95,8 @@ Choose **Approval** with a desktop vision model and **Guide only** turned off. A
 
 Smart and Always ask before sending messages. **All three tiers** ask before sending by voice, sending via a saved workflow (v0.6.4), sending bulk messages or drafts containing secrets, deleting, paying, publishing, granting access, entering terminal commands, interacting with sensitive fields or protected regions, using dangerous shortcuts or entering multiline text.
 
+**Source builds from main.** In v0.6.4, voice sends always ask. On main, if you enable Turbo for this session, a completed offline voice command like “Send Hello to Alex” can send once by clicking Send or pressing Enter. The proposed recipient and text must match your command, and the assistant must have just typed the same single-line draft in the same window. Dual also requires the checks above. Requests to draft a message, unclear or multiple sends, live or streaming speech, workflow replays and any explicit review prompt still need your confirmation.
+
 **v0.6.1** has separate options for typed requests, including **Group keyboard approvals** and, in Single, **Auto-run routine steps**. AX clicks still require confirmation.
 
 For custom Dual verifiers (`SKYDIVE_DUAL_DECIDER=jev` with `TYPESAFE_API_KEY`, `SKYDIVE_DUAL_DECIDER=decisions`, or `SKYDIVE_DUAL_DECIDER=planner`), see [Decision providers](performance.md#decision-providers). During a task, say “Revise: keep the title but use the evening slot” to invalidate pending actions and replan from the current screen.
