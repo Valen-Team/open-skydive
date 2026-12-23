@@ -85,6 +85,36 @@ test('offline voice parsers reject network/cloud/Siri voices and pick natural lo
   assert.equal(detectTextLanguage('1234', 'zh'), 'zh')
 })
 
+test('Linux English speech prefers en-us over the first voice espeak-ng lists', () => {
+  // Order and columns as printed by `espeak-ng --voices` 1.52.0.
+  const voices = parseEspeakVoices(
+    [
+      'Pty Language       Age/Gender VoiceName          File                 Other Languages',
+      ' 5  cmn             --/M      Chinese_(Mandarin,_latin_as_English) sit/cmn              (zh-cmn 5)(zh 5)',
+      ' 5  en-029          --/M      English_(Caribbean) gmw/en-029           (en 10)',
+      ' 2  en-gb           --/M      English_(Great_Britain) gmw/en               (en 2)',
+      ' 5  en-gb-scotland  --/M      English_(Scotland) gmw/en-GB-scotland   (en 4)',
+      ' 2  en-us           --/M      English_(America)  gmw/en-US            (en 3)',
+      ' 5  en-us-nyc       --/M      English_(America,_New_York_City) gmw/en-US-nyc        ',
+      ' 5  es              --/M      Spanish_(Spain)    roa/es               ',
+      ' 5  es-419          --/M      Spanish_(Latin_America) roa/es-419           (es-mx 6)',
+    ].join('\n'),
+  )
+  assert.equal(pickOfflineVoice(voices, 'en', 'linux').name, 'en-us')
+  assert.equal(pickOfflineVoice(voices, 'en-US', 'linux').name, 'en-us')
+
+  // Other languages, a list without en-us and an empty list behave as before.
+  assert.equal(pickOfflineVoice(voices, 'zh', 'linux').name, 'cmn')
+  assert.equal(pickOfflineVoice(voices, 'es', 'linux').name, 'es-419')
+  const withoutUs = voices.filter((v) => !v.name.startsWith('en-us'))
+  assert.equal(pickOfflineVoice(withoutUs, 'en', 'linux').name, 'en-029')
+  assert.equal(pickOfflineVoice([], 'en', 'linux'), null)
+
+  // Windows keeps the order SAPI reports.
+  const winVoices = parseWindowsVoices('Microsoft Hazel Desktop|en-GB\r\nMicrosoft Zira Desktop|en-US')
+  assert.equal(pickOfflineVoice(winVoices, 'en', 'win32').name, 'Microsoft Hazel Desktop')
+})
+
 test('prepareSpeechText and summarizeStateForSpeech block secrets, typed input, and OCR dumps', () => {
   // Safe concise summaries pass; macOS say [[ / ]] delimiters (including nested) are stripped.
   assert.equal(prepareSpeechText('已完成'), '已完成')

@@ -205,6 +205,11 @@ export function pickOfflineVoice(voices, lang, platform = process.platform) {
     const regional = matchesLang.find((v) => v.locale.toLowerCase() === regionFirst)
     if (regional) return regional
   }
+  if (platform === 'linux' && target === 'en') {
+    // espeak-ng lists en-029 (Caribbean) before en-us.
+    const hit = matchesLang.find((v) => v.locale.toLowerCase() === 'en-us')
+    if (hit) return hit
+  }
   if (matchesLang.length) return matchesLang[0]
   const anyMatching = voices.find((v) => v.lang === target)
   if (anyMatching) return anyMatching
