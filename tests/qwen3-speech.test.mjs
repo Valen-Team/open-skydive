@@ -373,3 +373,65 @@ test('applySpeechHotwords fixes CJK homophones, polyphones, mixed CJK+ASCII, and
   // 1-char CJK hotword never runs phonetic replacement; 2-char words do not use fuzzy matching.
   assert.equal(applySpeechHotwords('这里很冷', '张, 韩枫'), '这里很冷')
 })
+
+test('Qwen3Speech prepends VAD pre-roll and post-roll samples without overlapping consecutive segments', (t) => {
+  const dir = makeQwen3Dir(join(tempDir(t), QWEN3_ASR_MODEL_NAME))
+  const decodedLengths = []
+  const decodedFirsts = []
+  const segments = []
+  let seen = 0
+
+  const sherpa = {
+    Vad: class {
+      acceptWaveform(samples) {
+        seen += samples.length
+      }
+      isEmpty() {
+        return segments.length === 0
+      }
+      front() {
+        return segments[0]
+      }
+      pop() {
+        segments.shift()
+      }
+      flush() {}
+      clear() {}
+      reset() {
+        seen = 0
+      }
+    },
+    OfflineRecognizer: class {
+      createStream() {
+        return {
+          setOption() {},
+          acceptWaveform({ samples }) {
+            decodedLengths.push(samples.length)
+            decodedFirsts.push(samples[0])
+          },
+        }
+      }
+      decode() {}
+      getResult() {
+        return { text: '打开京me' }
+      }
+    },
+  }
+
+  const speech = new Qwen3Speech(dir, () => {}, 'normal', { language: 'zh', sherpa })
+  // Push 20,000 samples where index i carries value i.
+  const pcm = new Float32Array(20000)
+  for (let i = 0; i < pcm.length; i++) pcm[i] = i
+  // Segment starts at 6,000 (len 4,000 -> ends at 10,000); 350ms pre-roll = 5,600 -> starts at 400; 100ms post-roll = 1,600 -> total 11,200.
+  segments.push({ start: 6000, samples: pcm.subarray(6000, 10000) })
+  speech.push(pcm)
+  assert.equal(seen, 20000)
+  assert.deepEqual(decodedLengths, [5600 + 4000 + 1600])
+  assert.deepEqual(decodedFirsts, [400])
+
+  // Second consecutive segment starting at 12,000 must not duplicate samples already included in first segment's post-roll (ended at 11,600).
+  segments.push({ start: 12000, samples: pcm.subarray(12000, 16000) })
+  speech.push(new Float32Array(2000))
+  assert.equal(decodedFirsts[1], 11600)
+  assert.equal(decodedLengths[1], 400 + 4000 + 1600)
+})

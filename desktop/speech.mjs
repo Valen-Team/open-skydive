@@ -88,6 +88,75 @@ const rate = 16000
 const padding = new Float32Array(rate * 1.2)
 const WHISPER_MIN_SEGMENT_SAMPLES = Math.floor(rate * 0.12)
 export const WHISPER_MAX_WINDOW_SAMPLES = rate * 30
+const VAD_PRE_ROLL_SAMPLES = Math.round(rate * 0.35)
+const VAD_POST_ROLL_SAMPLES = Math.round(rate * 0.1)
+const VAD_HISTORY_SAMPLES = rate * 25
+
+class PcmRing {
+  constructor(capacity = VAD_HISTORY_SAMPLES) {
+    this.buf = new Float32Array(capacity)
+    this.capacity = capacity
+    this.total = 0
+    this.lastEnd = 0
+  }
+
+  push(samples) {
+    if (!samples?.length) return
+    const cap = this.capacity
+    const tail = samples.length > cap ? samples.subarray(samples.length - cap) : samples
+    const baseTotal = this.total + (samples.length - tail.length)
+    const start = baseTotal % cap
+    const first = Math.min(tail.length, cap - start)
+    this.buf.set(tail.subarray(0, first), start)
+    if (first < tail.length) this.buf.set(tail.subarray(first), 0)
+    this.total += samples.length
+  }
+
+  slice(from, to) {
+    const earliest = Math.max(0, this.total - this.capacity)
+    const start = Math.max(earliest, from)
+    const end = Math.min(this.total, to)
+    if (end <= start) return null
+    const len = end - start
+    const out = new Float32Array(len)
+    const cap = this.capacity
+    const ringPos = start % cap
+    const first = Math.min(len, cap - ringPos)
+    out.set(this.buf.subarray(ringPos, ringPos + first), 0)
+    if (first < len) out.set(this.buf.subarray(0, len - first), first)
+    return out
+  }
+
+  padSegment(segment) {
+    const samples = segment?.samples
+    if (!samples?.length) return samples
+    const start = segment?.start
+    if (typeof start !== 'number' || !Number.isFinite(start) || start < 0 || this.total === 0) {
+      return samples
+    }
+    const segEnd = start + samples.length
+    const preFrom = Math.max(this.lastEnd, start - VAD_PRE_ROLL_SAMPLES)
+    const pre = this.slice(preFrom, start)
+    const post = this.slice(segEnd, segEnd + VAD_POST_ROLL_SAMPLES)
+    this.lastEnd = Math.max(this.lastEnd, segEnd + (post?.length ?? 0))
+    if (!pre?.length && !post?.length) return samples
+    const combined = new Float32Array((pre?.length ?? 0) + samples.length + (post?.length ?? 0))
+    let offset = 0
+    if (pre?.length) {
+      combined.set(pre, offset)
+      offset += pre.length
+    }
+    combined.set(samples, offset)
+    offset += samples.length
+    if (post?.length) combined.set(post, offset)
+    return combined
+  }
+
+  reset() {
+    this.total = 0
+    this.lastEnd = 0
+  }
+}
 
 // The decoder can mark an endpoint on a repair word while the user is
 // already speaking the replacement. Preserve that context for at most
@@ -237,13 +306,14 @@ export class WhisperSpeech {
     this.onUnrecognized = options.onUnrecognized
     this.speed = speed
     this.language = normalizeSpeechLanguage(options.language, 'auto')
+    this.ring = new PcmRing()
     this.vad = new sherpa.Vad(
       {
         sileroVad: {
           model: files.vad,
-          threshold: 0.45,
+          threshold: 0.35,
           minSilenceDuration: speed === 'fast' ? 0.45 : 0.6,
-          minSpeechDuration: 0.2,
+          minSpeechDuration: 0.15,
           maxSpeechDuration: 15,
           windowSize: 512,
         },
@@ -278,6 +348,7 @@ export class WhisperSpeech {
   reset() {
     this.vad.clear?.()
     this.vad.reset?.()
+    this.ring.reset()
   }
 
   #decodeAvailable() {
@@ -285,7 +356,7 @@ export class WhisperSpeech {
       // Electron needs V8-owned samples, independent of the popped VAD segment.
       const segment = this.vad.front(false)
       this.vad.pop()
-      const samples = segment?.samples
+      const samples = this.ring.padSegment(segment)
       // VAD found speech. An undecodable segment is not an empty press:
       // it could have corrected or withdrawn an earlier command.
       if (!samples?.length) {
@@ -316,6 +387,7 @@ export class WhisperSpeech {
 
   push(samples) {
     if (!samples?.length) return
+    this.ring.push(samples)
     if (samples.length <= 512) {
       this.vad.acceptWaveform(samples)
     } else {
@@ -375,13 +447,14 @@ export class Qwen3Speech {
     this.speed = speed
     this.language = normalizeSpeechLanguage(options.language, 'auto')
     this.hotwords = normalizeSpeechHotwords(options.hotwords)
+    this.ring = new PcmRing()
     this.vad = new sherpa.Vad(
       {
         sileroVad: {
           model: files.vad,
-          threshold: 0.45,
+          threshold: 0.3,
           minSilenceDuration: speed === 'fast' ? 0.5 : 0.65,
-          minSpeechDuration: 0.2,
+          minSpeechDuration: 0.15,
           maxSpeechDuration: 20,
           windowSize: 512,
         },
@@ -410,13 +483,14 @@ export class Qwen3Speech {
   reset() {
     this.vad.clear?.()
     this.vad.reset?.()
+    this.ring.reset()
   }
 
   #decodeAvailable() {
     while (!this.vad.isEmpty()) {
       const segment = this.vad.front(false)
       this.vad.pop()
-      const samples = segment?.samples
+      const samples = this.ring.padSegment(segment)
       if (!samples?.length) {
         this.onUnrecognized?.()
         continue
@@ -444,6 +518,7 @@ export class Qwen3Speech {
 
   push(samples) {
     if (!samples?.length) return
+    this.ring.push(samples)
     if (samples.length <= 512) {
       this.vad.acceptWaveform(samples)
     } else {
