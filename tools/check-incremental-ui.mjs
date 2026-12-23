@@ -3058,6 +3058,105 @@ export async function checkIncrementalUI(browser, origin, lang) {
     })
     await $('trialEnd').click()
     await $('welcome').waitFor({ state: 'visible' })
+
+    // 9. Applying a non-trial desktop configuration (e.g. via Settings) while on Keyless Trial
+    // must exit trial mode, dismiss #launch, expose #dock, and reserve non-zero AX dock height.
+    assert.equal(await page.evaluate(() => window.openKeylessTrial()), true)
+    await $('launchTrial').waitFor({ state: 'visible' })
+    await emit('configured', {
+      desktop: true,
+      mode: 'vision',
+      modelSlot: 'deepseek',
+      dryRun: false,
+      guide: false,
+      axTree: true,
+      speed: 'fast',
+    })
+    assert(await $('launchTrial').isHidden())
+    assert(await $('launch').isHidden())
+    assert.equal(await page.evaluate(() => document.body.classList.contains('starting')), false)
+    assert.equal(await page.evaluate(() => document.body.classList.contains('trial-floating')), false)
+    assert.equal(await page.evaluate(() => document.body.classList.contains('ax-stable')), true)
+    assert(await $('panelWorkflows').isVisible())
+
+    // 10. Entering Desktop Local AX directly from Launch (.starting active) must reserve real
+    // non-zero dock and feedback heights (never 0px) and keep messageReview buttons unclipped.
+    await emit('configured', { desktop: false, mode: 'local', dryRun: false, guide: false, speed: 'normal' })
+    await page.evaluate(() => {
+      document.body.classList.add('starting')
+      document.getElementById('launch').hidden = false
+    })
+    await emit('configured', {
+      desktop: true,
+      mode: 'local',
+      dryRun: false,
+      guide: false,
+      localAx: true,
+      askPolicy: 'always',
+      speed: 'normal',
+    })
+    const axReserveMetrics = await page.evaluate(() => ({
+      starting: document.body.classList.contains('starting'),
+      axStable: document.body.classList.contains('ax-stable'),
+      launchHidden: document.getElementById('launch').hidden,
+      dockMinH: parseFloat(document.getElementById('dock').style.minHeight) || 0,
+      fbMaxH: parseFloat(document.getElementById('feedback').style.maxHeight) || 0,
+    }))
+    assert.equal(axReserveMetrics.starting, false)
+    assert.equal(axReserveMetrics.axStable, true)
+    assert.equal(axReserveMetrics.launchHidden, true)
+    assert(axReserveMetrics.dockMinH >= 180, 'expected non-zero reserved AX dock height, got ' + axReserveMetrics.dockMinH)
+    assert(axReserveMetrics.fbMaxH >= 110, 'expected non-zero reserved AX feedback maxHeight, got ' + axReserveMetrics.fbMaxH)
+    await emit('state', {
+      id: 901,
+      phase: 'review',
+      text: '确认发送消息',
+      messageReview: { recipient: 'Alice', text: 'Dinner at 7?' },
+    })
+    const reviewClip = await page.evaluate(() => {
+      const fb = document.getElementById('feedback')
+      const fbRect = fb.getBoundingClientRect()
+      const allowRect = document.getElementById('allow').getBoundingClientRect()
+      return {
+        fbH: fbRect.height,
+        scrollH: fb.scrollHeight,
+        allowClipped: allowRect.bottom > fbRect.bottom + 1,
+      }
+    })
+    assert.equal(reviewClip.allowClipped, false, 'Confirm button must stay unclipped in AX review card')
+    assert(reviewClip.fbH >= 110, 'review feedback card must not be collapsed, got ' + reviewClip.fbH)
+    await emit('state', { phase: 'idle' })
+
+    // 11. Running a workflow from #workflowsPanel in Desktop Local AX mode must close the panel
+    // and await layout settlement BEFORE invoking workflowRun (preventing localAx scope_changed).
+    await page.evaluate(() => {
+      window.mockWorkflows = [
+        {
+          id: 'wf-desktop-click',
+          name: 'Click Save Draft',
+          scope: 'desktop',
+          params: [],
+          steps: [{ name: 'click', target: 'Save Draft', role: 'button' }],
+        },
+      ]
+      window.workflowRuns = []
+      window.calls = []
+    })
+    await $('panelWorkflows').click()
+    await $('workflowsPanel').waitFor({ state: 'visible' })
+    await page.evaluate(() => { window.calls = [] })
+    await page.locator('.wfCard[data-workflow-id="wf-desktop-click"] [data-wf-action="run"]').click()
+    await page.waitForFunction(() => window.workflowRuns.length === 1)
+    assert(await $('workflowsPanel').isHidden())
+    const runCallOrder = await page.evaluate(() => ({
+      layoutIdx: window.calls.indexOf('layout'),
+      runIdx: window.calls.indexOf('workflowRun'),
+    }))
+    assert(
+      runCallOrder.layoutIdx >= 0 && runCallOrder.layoutIdx < runCallOrder.runIdx,
+      'expected layout before workflowRun, got ' + JSON.stringify(runCallOrder),
+    )
+
     assert.deepEqual(trialNetworkRequests, [], 'keyless desktop trial must make zero external network requests')
   } finally {
     page.off('request', onTrialRequest)

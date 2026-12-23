@@ -129,6 +129,7 @@ let acting,
   retryHint = '',
   compactVoice = false,
   axReservedHeight = 0,
+  axReservedWidth = 0,
   launch,
   desktopFromLaunch = false,
   probeVersion = 0,
@@ -789,15 +790,30 @@ function incrementalOptions(model, desktop) {
 
 function clearAxDockReservation() {
   axReservedHeight = 0
+  axReservedWidth = 0
   document.body.classList.remove('ax-stable')
   $('dock').style.minHeight = ''
   $('feedback').style.maxHeight = ''
 }
 
+async function syncDesktopLayout() {
+  if (!native || !cfg.desktop || !$('launch').hidden) return
+  const h =
+    axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
+  await call('layout', h).catch(() => {})
+}
+
 // Reserve enough height in the floating dock for review controls before the
 // first AX capture so review/checking/running never resize or shift the panel.
 function reserveAxDock() {
-  if (!cfg.desktop || !(cfg.axTree || cfg.localAx) || settingsOpen) {
+  if (
+    !cfg.desktop ||
+    !(cfg.axTree || cfg.localAx) ||
+    settingsOpen ||
+    workflowsOpen ||
+    !$('launch').hidden ||
+    document.body.classList.contains('starting')
+  ) {
     clearAxDockReservation()
     return
   }
@@ -805,6 +821,7 @@ function reserveAxDock() {
   const feedback = $('feedback')
   const review = $('review')
   const status = $('status')
+  const recipient = $('messageRecipient')
   const why = $('why')
   const dismiss = $('dismiss')
   const resume = $('resume')
@@ -814,6 +831,8 @@ function reserveAxDock() {
     fbMax: feedback.style.maxHeight,
     fbHidden: feedback.hidden,
     revHidden: review.hidden,
+    recipientHidden: recipient.hidden,
+    recipientText: recipient.textContent,
     dismissHidden: dismiss.hidden,
     resumeHidden: resume.hidden,
     activityHidden: activity.hidden,
@@ -824,21 +843,31 @@ function reserveAxDock() {
   feedback.style.maxHeight = ''
   feedback.hidden = false
   review.hidden = false
+  recipient.hidden = false
   dismiss.hidden = true
   resume.hidden = true
   activity.hidden = true
   status.textContent = pick('Review  ·  Click (500, 500)', '请确认  ·  点击 (500, 500)', 'Revisar  ·  Clic (500, 500)')
-  why.textContent = t('请检查执行目标和内容。')
+  recipient.textContent = t('收件人') + ' · Sample'
+  why.textContent = t('检测到发送、删除、支付、发布或授权类操作，需要你明确确认。')
   const fbHeight = Math.ceil(feedback.getBoundingClientRect().height)
   const dockHeight = Math.ceil(dock.getBoundingClientRect().height)
+  const dockWidth = Math.ceil(dock.getBoundingClientRect().width)
   feedback.hidden = prev.fbHidden
   review.hidden = prev.revHidden
+  recipient.hidden = prev.recipientHidden
+  recipient.textContent = prev.recipientText
   dismiss.hidden = prev.dismissHidden
   resume.hidden = prev.resumeHidden
   activity.hidden = prev.activityHidden
   status.textContent = prev.statusText
   why.textContent = prev.whyText
+  if (fbHeight <= 0 || dockHeight <= 0) {
+    clearAxDockReservation()
+    return
+  }
   axReservedHeight = dockHeight
+  axReservedWidth = dockWidth
   document.body.classList.add('ax-stable')
   dock.style.minHeight = dockHeight + 'px'
   feedback.style.maxHeight = fbHeight + 'px'
@@ -862,8 +891,9 @@ function configure(settings) {
   const activePolicy = cfg.askPolicy || (cfg.turbo ? 'turbo' : cfg.autoOrdinary ? 'smart' : 'always')
   $('panelPolicy').hidden = !canPanelPolicy
   if (canPanelPolicy) {
-    $('panelPolicy').querySelector('[value=turbo]').disabled = cfg.brain === 'dual'
-    $('panelPolicy').value = cfg.brain === 'dual' && activePolicy === 'turbo' ? 'smart' : activePolicy
+    const canPanelTurbo = cfg.brain !== 'dual' || !!cfg.fastDecision
+    $('panelPolicy').querySelector('[value=turbo]').disabled = !canPanelTurbo
+    $('panelPolicy').value = !canPanelTurbo && activePolicy === 'turbo' ? 'smart' : activePolicy
     $('panelPolicy').dataset.policy = $('panelPolicy').value
     $('panelPolicy').title = askPolicyNote($('panelPolicy').value, { dual: cfg.brain === 'dual' })
   }
@@ -884,12 +914,12 @@ function configure(settings) {
   closeWorkflowsPanel()
   render({ phase: 'idle' })
   refreshLive()
-  if (cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
   launch?.onTrialConfigured?.(cfg)
   const inTrial = Boolean(launch?.isTrialActive?.())
   if (inTrial && cfg.desktop) requestAnimationFrame(fitLaunchPanel)
   if (!inTrial && leaving && caps.macOnboarding && desktopFromLaunch) launch.show(true, 'bar')
   else if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
+  if (!inTrial && cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
   if ($('launch').hidden) field.focus({ preventScroll: true })
 }
 
@@ -968,9 +998,10 @@ function notice() {
     ? axDisclosure(caps, { modelName: model?.model, endpoint: axEndpoint, area, dual })
     : ''
   $('askPolicyBox').hidden = !desktop || !model || $('guide').checked
+  const canDualTurbo = !dual || (mode !== 'valen' && !!caps.fastDecider)
   const turboOption = $('askPolicy').querySelector('[value=turbo]')
-  if (turboOption) turboOption.disabled = dual
-  if (dual && $('askPolicy').value === 'turbo') $('askPolicy').value = 'smart'
+  if (turboOption) turboOption.disabled = !canDualTurbo
+  if (!canDualTurbo && $('askPolicy').value === 'turbo') $('askPolicy').value = 'smart'
   const askPolicy = !$('askPolicyBox').hidden ? $('askPolicy').value : 'always'
   const pref = askPolicyPreference()
   $('askPolicyNote').textContent = !$('askPolicyBox').hidden
@@ -1192,6 +1223,7 @@ function showSettings(desktop = cfg.desktop) {
   $('axTree').checked = cfg.axTree === true && desktop === cfg.desktop
   $('backgroundBrowser').checked = cfg.backgroundBrowser === true
   notice()
+  $('closeSettings').focus({ preventScroll: true })
   if (caps.platform === 'darwin') launch?.permissions()
   refreshMicDevices()
 }
@@ -1275,13 +1307,24 @@ function renderWorkflowList() {
     runBtn.className = 'solid'
     runBtn.dataset.wfAction = 'run'
     runBtn.textContent = t('运行')
-    runBtn.onclick = () => {
+    runBtn.onclick = async () => {
       clearWorkflowMessages()
-      call('workflowRun', { id: wf.id, source: 'ui' })
-        .then((res) => {
-          if (res?.status === 'started') closeWorkflowsPanel()
-        })
-        .catch(showWorkflowError)
+      const needsDesktopLayout = native && cfg.desktop && workflowsOpen
+      if (needsDesktopLayout) {
+        closeWorkflowsPanel()
+        await syncDesktopLayout()
+      }
+      try {
+        const res = await call('workflowRun', { id: wf.id, source: 'ui' })
+        if (res?.status === 'started' && workflowsOpen) closeWorkflowsPanel()
+      } catch (e) {
+        if (needsDesktopLayout && !workflowsOpen) {
+          workflowsOpen = true
+          $('workflowsPanel').hidden = false
+          setWorkflowView('list')
+        }
+        showWorkflowError(e)
+      }
     }
     const editBtn = document.createElement('button')
     editBtn.type = 'button'
@@ -1491,7 +1534,7 @@ function closeWorkflowsPanel(restoreFocus = false) {
   if (restoreFocus) field.focus({ preventScroll: true })
 }
 
-function submit(value) {
+async function submit(value) {
   if (!value.trim()) return
   if (cfg.mode === 'qwen-live' && !liveState.ready) {
     $('panelLive').click()
@@ -1499,9 +1542,11 @@ function submit(value) {
   }
   retryHint = ''
   field.value = ''
+  const shrunk = native && cfg.desktop && (settingsOpen || workflowsOpen)
   closeSettings()
   if (workflowsOpen) closeWorkflowsPanel()
   refresh()
+  if (shrunk) await syncDesktopLayout()
   const toLive = liveState.ready && liveState.provider === 'qwen' && liveState.inputMode !== 'microphone'
   call(toLive ? 'liveSubmit' : 'submit', value).catch(report)
 }
@@ -1509,7 +1554,7 @@ function submit(value) {
 function clearVoiceHints() {
   if (compactVoice) {
     compactVoice = false
-    $('dock').style.minHeight = ''
+    $('dock').style.minHeight = axReservedHeight ? axReservedHeight + 'px' : ''
   }
   $('voiceStage').hidden = true
   $('voiceStage').textContent = ''
@@ -2027,6 +2072,15 @@ if (native) {
   refreshShortcuts()
   new ResizeObserver(() => {
     if (cfg.desktop && $('launch').hidden) {
+      if (
+        (cfg.axTree || cfg.localAx) &&
+        !settingsOpen &&
+        !workflowsOpen &&
+        (!axReservedHeight || Math.ceil($('dock').getBoundingClientRect().width) !== axReservedWidth)
+      ) {
+        reserveAxDock()
+        return
+      }
       const h = axReservedHeight && !settingsOpen ? Math.max(axReservedHeight, $('dock').offsetHeight) : $('dock').offsetHeight
       call('layout', h)
     }
@@ -3924,7 +3978,8 @@ $('apply').onclick = async () => {
     const continuous = !verifyGoal && canRunSteps() && $('continuous').checked
     const brain = $('brainBox').hidden ? 'single' : $('brain').value
     const rawPolicy = !$('askPolicyBox').hidden ? $('askPolicy').value : 'always'
-    const askPolicy = brain === 'dual' && rawPolicy === 'turbo' ? 'smart' : rawPolicy
+    const canDualTurbo = brain !== 'dual' || (choice !== 'valen' && !!caps.fastDecider)
+    const askPolicy = !canDualTurbo && rawPolicy === 'turbo' ? 'smart' : rawPolicy
     await call('configure', {
       displayId: selectedDisplayId,
       region,
@@ -4011,9 +4066,6 @@ $('display').onchange = () => {
 $('moveTakeover').onchange = notice
 $('brain').onchange = () => {
   $('axTree').checked = false
-  if ($('brain').value === 'dual' && $('askPolicy').value === 'turbo') {
-    $('askPolicy').value = preferredAskPolicy()
-  }
   notice()
 }
 for (const id of ['askPolicy', 'verifyGoal', 'quick', 'backgroundBrowser']) $(id).onchange = notice
@@ -4170,6 +4222,12 @@ $('wfParamSubmit').onclick = async () => {
   }
   const req = pendingWorkflowParamReq
   pendingWorkflowParamReq = null
+  const needsDesktopLayout = native && cfg.desktop && workflowsOpen
+  if (needsDesktopLayout) {
+    workflowsOpen = false
+    $('workflowsPanel').hidden = true
+    await syncDesktopLayout()
+  }
   try {
     const res = await call('workflowRun', {
       id: req.workflow.id,
@@ -4180,6 +4238,11 @@ $('wfParamSubmit').onclick = async () => {
     if (res?.status === 'started') closeWorkflowsPanel()
   } catch (e) {
     pendingWorkflowParamReq = req
+    if (needsDesktopLayout) {
+      workflowsOpen = true
+      $('workflowsPanel').hidden = false
+      setWorkflowView('params')
+    }
     showWorkflowError(e)
   }
 }
@@ -4200,7 +4263,8 @@ $('panelBrain').onclick = () => {
 $('panelPolicy').onchange = () => {
   if (!cfg.desktop || cfg.guide) return
   const raw = $('panelPolicy').value
-  const nextPolicy = cfg.brain === 'dual' && raw === 'turbo' ? 'smart' : raw
+  const canPanelTurbo = cfg.brain !== 'dual' || !!cfg.fastDecision
+  const nextPolicy = !canPanelTurbo && raw === 'turbo' ? 'smart' : raw
   if (nextPolicy === 'always' || nextPolicy === 'smart') saveAskPolicy(nextPolicy)
   call('configure', {
     ...cfg,

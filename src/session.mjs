@@ -17,6 +17,7 @@ import {
 } from './actions.mjs'
 import {
   assessSafetyFloor,
+  canUseTurboSend,
   evaluateApproval,
   isEditableLabel,
   isEditableRole,
@@ -2142,6 +2143,18 @@ export class Session {
           task.axContext.hitsProtected(toPoint(act, axArea))
         )
       }
+      const sendContext = {
+        draft: explicitPolicy === 'turbo' && a.messageReview ? justTypedDraft(task.history, true) : '',
+        previousSend: task.previousSend,
+        sensitiveDraft: task.sensitiveDraft,
+        local: task.local,
+        external: task.external,
+        voice: Boolean(task.voice),
+        live: Boolean(task.live),
+        flow: Boolean(task.flow || task.workflow),
+        workflow: Boolean(task.workflow),
+        focus,
+      }
       if (cfg.fastDecision && !task.local && !task.workflow && isInput(a)) {
         if (task.flow?.hold) await task.flow.wait(signal, true)
         assertFocus()
@@ -2150,7 +2163,11 @@ export class Session {
         const prevAx = a[axTarget]
         const allowGroupedRisk = groupKeyboard && !isAxClick(a) && !hitsProtected(a)
         const [assessed] = await untilAbort(Promise.all([
-          this.host.assessAction(a, task, signal, allowGroupedRisk),
+          this.host.assessAction(a, task, signal, allowGroupedRisk, {
+            ...sendContext,
+            // Only an identified send with a locally typed draft gets the relaxed risk question.
+            allowTurboSend: !!sendContext.draft && canUseTurboSend(cfg, sendContext, { ignoreRisk: true }),
+          }),
           task.turn?.check(a),
         ]), signal)
         if (prevAx && assessed && !assessed[axTarget]) {
@@ -2225,16 +2242,7 @@ export class Session {
         ? a[actionRisk] ?? (a[lowRiskClick] ? 'low' : a.review ? 'needs_review' : null)
         : null
       const approvalContext = {
-        draft: explicitPolicy === 'turbo' && a.messageReview ? justTypedDraft(task.history, true) : '',
-        previousSend: task.previousSend,
-        sensitiveDraft: task.sensitiveDraft,
-        local: task.local,
-        external: task.external,
-        voice: Boolean(task.voice),
-        live: Boolean(task.live),
-        flow: Boolean(task.flow || task.workflow),
-        workflow: Boolean(task.workflow),
-        focus,
+        ...sendContext,
         focusName: activeFocusName,
         axClick,
         hasAxContext,

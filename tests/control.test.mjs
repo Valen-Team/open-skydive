@@ -29,7 +29,11 @@ function harness(t, overrides = {}) {
   const driver = {
     sample: () => ({ ...state.sample }),
     foreground: () => state.foreground,
-    activate: (id) => state.activated.push(id),
+    activate: (id) => {
+      state.activated.push(id)
+      state.panelFocused = false
+      state.foreground = id
+    },
     move: (pos) => {
       state.sample = { ...state.sample, x: pos.x, y: pos.y }
       state.events.push(['move', pos.x, pos.y])
@@ -306,7 +310,7 @@ test('a double click stops if the pointer enters a protected field between press
   assert.deepEqual(state.events.filter(([kind]) => kind === 'button').map((e) => e[2]), [true, false])
 })
 
-test('Control.restore activates target before blurring panel on win32', async (t) => {
+test('Control.restore waits for native win32 activation without lowering the panel', async (t) => {
   const calls = []
   const { state, control } = harness(t, {
     os: 'win32',
@@ -315,6 +319,9 @@ test('Control.restore activates target before blurring panel on win32', async (t
         assert.equal(state.panelFocused, true)
         calls.push(['activate', id])
         state.foreground = id
+        setImmediate(() => {
+          state.panelFocused = false
+        })
       },
     },
     panel: {
@@ -327,7 +334,7 @@ test('Control.restore activates target before blurring panel on win32', async (t
   state.panelFocused = true
   state.foreground = null
   await control.restore(new AbortController().signal)
-  assert.deepEqual(calls, [['activate', 10], ['blur']])
+  assert.deepEqual(calls, [['activate', 10]])
 
   // When SetForegroundWindow synchronously deactivates the panel, skip redundant blur().
   const syncCalls = []
@@ -352,6 +359,98 @@ test('Control.restore activates target before blurring panel on win32', async (t
   sync.state.foreground = null
   await sync.control.restore(new AbortController().signal)
   assert.deepEqual(syncCalls, [['activate', 10]])
+})
+
+test('repeated panel approvals preserve target and real takeover immediately after input on Windows', async (t) => {
+  const { state, control } = harness(t, { os: 'win32' })
+  const signal = new AbortController().signal
+  for (const action of [{ name: 'type', text: '示例' }, { name: 'key', key: 'enter' }]) {
+    // The click starts and ends between polls, so the last-input tick
+    // looks like a keystroke until sampled on the focused panel.
+    state.panelFocused = true
+    state.foreground = null
+    state.sample = { ...state.sample, x: 450, y: 50, typing: true }
+    control.observe()
+    state.sample.typing = false
+    await control.perform(action, { guide: false, speed: 'fast' }, signal)
+    assert.equal(state.foreground, 10)
+    assert.equal(state.panelFocused, false)
+    assert.equal(control.target, 10)
+  }
+  assert.deepEqual(state.events, [['type', '示例'], ['key', 'enter']])
+  assert.equal(state.takes.some((e) => e.changedFocus || !e.onPanel), false)
+  state.sample.typing = true
+  control.observe()
+  assert.equal(state.takes.at(-1).changedFocus, true)
+  state.sample = { ...state.sample, typing: false, buttons: 1, x: 100, y: 100 }
+  control.observe()
+  assert.equal(state.takes.at(-1).onPanel, false)
+  assert.equal(state.takes.at(-1).changedFocus, true)
+  state.sample.esc = true
+  control.observe()
+  assert.equal(state.escapes, 1)
+})
+
+test('native panel ownership wins over stale Electron focus during review and restore', async (t) => {
+  let native = 10
+  const seen = []
+  const { control, state } = harness(t, {
+    os: 'win32',
+    callbacks: { focus: (id) => seen.push(id) },
+    panel: {
+      getNativeWindowHandle: () => Buffer.alloc(8),
+    },
+    driver: {
+      focusState: () => ({ panel: native === 'panel', external: native === 'panel' ? null : native }),
+      activate(id) {
+        assert.equal(id, 10)
+        native = id
+        state.panelFocused = true // late Electron blur
+      },
+    },
+  })
+  native = 'panel' // The user clicks the approval.
+  assert.equal(state.panelFocused, false) // late Electron focus
+  state.sample.typing = true
+  control.observe()
+  assert.deepEqual(state.takes, [])
+  assert.deepEqual(seen, [])
+  assert.equal(control.focusToken(), 10)
+  state.sample.typing = false
+  await control.perform({ name: 'type', text: '示例' }, {}, new AbortController().signal)
+  assert.deepEqual(state.events, [['type', '示例']])
+  // A real key in the target must trigger takeover even before Electron
+  // reports the blur and while the next approval is visible.
+  assert.equal(native, 10)
+  assert.equal(state.panelFocused, true)
+  state.sample.typing = true
+  control.observe()
+  assert.equal(state.takes.at(-1).keyboardOnly, true)
+  assert.equal(state.takes.at(-1).changedFocus, true)
+  state.sample.typing = false
+  native = 11
+  assert.equal(control.focusToken(), 11)
+  control.observe()
+  assert.equal(seen.at(-1), 11)
+})
+
+test('a third window during restoration vetoes input even if the original returns', async (t) => {
+  let restoring = false
+  let samples = 0
+  const { control, state } = harness(t, {
+    os: 'win32',
+    driver: {
+      activate() {
+        restoring = true
+        state.panelFocused = false
+      },
+      foreground: () => restoring && samples++ === 0 ? 11 : 10,
+    },
+  })
+  clearInterval(control.timer)
+  state.panelFocused = true
+  await assert.rejects(control.perform({ name: 'key', key: 'enter' }, {}, new AbortController().signal), /无法确认目标窗口/)
+  assert.deepEqual(state.events, [])
 })
 
 test('Control.restore preserves blur-before-activate order on non-win32 platforms', async (t) => {

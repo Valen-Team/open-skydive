@@ -40,9 +40,9 @@ Free code signing on Windows provided by [SignPath.io](https://about.signpath.io
 
 ### macOS first launch · macOS 首次打开
 
-The Mac app has an ad hoc signature and has not been notarized by Apple. Open the DMG, drag **Open Skydive** into **Applications**, then try opening it from **Applications**. If Gatekeeper blocks it and you have verified the download from this project's release, go to **System Settings → Privacy & Security → Open Anyway** and confirm. This applies to Open Skydive. On Macs without that option, use the [browser practice canvas](https://valen-team.github.io/open-skydive/demo/) or ask your administrator. [Apple's instructions](https://support.apple.com/en-us/102445)
+The original v0.6.3 Mac app has an ad hoc signature and has not been notarized by Apple. Open the DMG, drag **Open Skydive** into **Applications**, then try opening it from **Applications**. If Gatekeeper blocks it and you have verified the download from this project's release, go to **System Settings → Privacy & Security → Open Anyway** and confirm. This applies to Open Skydive. On Macs without that option, use the [browser practice canvas](https://valen-team.github.io/open-skydive/demo/) or ask your administrator. [Apple's instructions](https://support.apple.com/en-us/102445)
 
-Mac 应用只有临时签名，未经 Apple 公证。打开 DMG，把 **Open Skydive** 拖入「应用程序」，再从「应用程序」打开。若系统拦截，确认文件来自本项目 Release 且校验和一致后，前往 **系统设置 → 隐私与安全性 → 仍要打开**，确认对这个应用放行。若系统未提供该选项，可以使用[在线练习画布](https://valen-team.github.io/open-skydive/demo/)，或联系管理员。[Apple 操作说明](https://support.apple.com/zh-cn/102445)
+原版 v0.6.3 的 Mac 应用只有临时签名，未经 Apple 公证。打开 DMG，把 **Open Skydive** 拖入「应用程序」，再从「应用程序」打开。若系统拦截，确认文件来自本项目 Release 且校验和一致后，前往 **系统设置 → 隐私与安全性 → 仍要打开**，确认对这个应用放行。若系统未提供该选项，可以使用[在线练习画布](https://valen-team.github.io/open-skydive/demo/)，或联系管理员。[Apple 操作说明](https://support.apple.com/zh-cn/102445)
 
 After launch, follow [your first session](getting-started.md) or the [Chinese guide](getting-started.zh-CN.md) for offline speech, model connections and your first desktop action.
 
@@ -127,6 +127,39 @@ Use macOS with `ditto`, `plutil`, `codesign` and `pkgbuild`. The builder verifie
 npm run package:installer -- darwin-arm64 electron-v45.7.0-darwin-arm64.zip --check
 npm run package:installer -- darwin-arm64 electron-v45.7.0-darwin-arm64.zip
 ```
+
+#### Developer ID signing and notarization
+
+In a Git checkout with the `package:mac:signed` script, run `npm ci` and install the matching [Developer ID Application and Installer certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) and private keys in the login keychain. Signing with an individual membership displays the developer's name. The command uses the pinned Electron ZIP and writes signed installers to `out/signed/`. Append `-- --with-voice <archive-or-dir>` to bundle the offline speech pack.
+
+```sh
+npm run package:mac:signed
+```
+
+To distribute the installers, create a local Keychain profile once. Substitute your Apple Account and Team ID, then enter an [app-specific password](https://support.apple.com/102654) at the hidden prompt.
+
+```sh
+xcrun notarytool store-credentials open-skydive --apple-id 'you@example.com' --team-id 'YOURTEAMID'
+npm run notarize:mac
+```
+
+The second command submits the signed DMG and PKG to Apple, staples the tickets, checks Gatekeeper and writes the installers with fresh SHA-256 files to `out/notarized/`. These local commands leave GitHub Releases unchanged.
+
+#### GitHub Actions releases
+
+The [Installers workflow](../.github/workflows/installers.yml) uses the `macos-signing` environment only on version tag pushes. Restrict this environment to tags matching `v*` and limit tag creation to trusted maintainers. A workflow on an allowed tag can access the environment secrets. Pull requests and manual test builds use ad hoc signing.
+
+Store these five secrets in the environment. Keep the private keys and passwords out of Git.
+
+| Environment secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | Base64 of one encrypted PKCS#12 export containing both Developer ID identities, their private keys and the intermediate certificate |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for the export |
+| `APPLE_ID` | Apple Account email |
+| `APPLE_TEAM_ID` | Team that issued both certificates |
+| `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for the notary service |
+
+The runner signs both installers, submits them to Apple and checks the stapled tickets and Gatekeeper before publishing. If either submission fails or times out, the release job stays blocked. Check each submission ID from the job log with `xcrun notarytool info <id> --keychain-profile open-skydive` on a configured Mac.
 
 ### Windows x64 from Linux
 

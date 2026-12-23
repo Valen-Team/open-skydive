@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { actionRisk, delay, isAxClick, lowRiskClick, observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
-import { assessSafetyFloor } from '../src/safety-floor.mjs'
-import { checkReplan, checkRisk, confirmListSelection, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, matchObservedLabel, riskReview, routeSpeech } from './dual-brain.mjs'
+import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
+import { delay, isAxClick, visibleOnly } from '../src/actions.mjs'
+import { checkReplan, confirmListSelection, createActionAssessor, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
 import { AudioCoordinator, speechEvidence, SpeechTurns } from './duplex.mjs'
@@ -82,7 +82,7 @@ import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
-import { assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
+import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { macScreenLocked } from './macos.mjs'
 import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
@@ -455,7 +455,7 @@ async function observeFrame(task, signal, compact) {
   return frame
 }
 
-const focusToken = () => control && (win.isFocused() ? control.target : control.driver.foreground())
+const focusToken = () => control && control.focusToken()
 const targets = new ControlIndex({
   focus: focusToken,
   capture: (signal) => image(signal, true),
@@ -974,7 +974,7 @@ const host = {
     throw new StalePlan('target')
   },
   observeLabel: createLabelObserver(observedFrames, (frame, signal) => ocr.scan(frame, signal, config.ocrLang)),
-  async assessAction(a, task, signal, groupKeyboard) {
+  assessAction: createActionAssessor(async (task, signal) => {
     let scene = decisionScenes.get(task.activity)
     if (!scene) throw Error('没有当前界面，已取消操作')
     if (control && task.inputAt != null && scene.capturedAfter !== task.inputAt) {
@@ -985,41 +985,9 @@ const host = {
       scene.capturedAfter = task.inputAt
       decisionScenes.set(task.activity, scene)
     }
-    if (a.name === 'click' && !a[ocrTarget] && scene.labels?.length) {
-      const matched = matchObservedLabel(a, scene.labels)
-      if (matched) a[observedLabel] = matched
-    }
-    const appName = scene.state?.focusedApp ?? (task.focus != null ? host.focusName(task.focus) : null) ?? null
-    const controlLabel =
-      a[ocrTarget] ??
-      a[observedLabel] ??
-      scene.state?.focusedTarget ??
-      (task.verifiedTarget?.focus != null && task.verifiedTarget.focus === task.focus ? task.verifiedTarget.label : null) ??
-      null
-    const localFloor = assessSafetyFloor(a, {
-      focusName: appName,
-      observedLabel: a[observedLabel],
-      ocrTarget: a[ocrTarget],
-      controlLabel,
-    })
-    const risk = localFloor.blocked
-      ? 'needs_review'
-      : await (task.reviewer?.preparedRisk?.(a, scene) ??
-          checkRisk(fastDecider, {
-            action: a,
-            scene,
-            signal,
-            activity: task.activity,
-            focusName: appName,
-            control: controlLabel,
-          }))
-    signal.throwIfAborted()
-    Object.defineProperty(a, actionRisk, { value: risk, enumerable: false, configurable: true })
-    const reason = riskReview(a, risk, fastProvider.name, groupKeyboard)
-    if (reason) a.review = reason
-    if (a.name === 'click' && risk === 'low' && !localFloor.blocked) a[lowRiskClick] = true
-    return a
-  },
+    const focusName = scene.state?.focusedApp ?? (task.focus != null ? host.focusName(task.focus) : null)
+    return { scene, focusName, decide: fastDecider, provider: fastProvider.name }
+  }),
   async revalidatePlan(a, task, signal) {
     const planned = decisionScenes.get(task.activity)
     if (!planned?.evidence) return false
@@ -1367,7 +1335,29 @@ function escapeSession() {
 }
 
 const guideEscape = createGuideEscape(globalShortcut, escapeSession)
+let panelRefresh
+function checkPanelOrder(repair) {
+  if ((!control && !standby) || selecting || trayController?.isHidden()) return
+  try {
+    repair(win)
+  } catch (error) {
+    console.warn('Panel z-order refresh failed', error.message)
+  }
+}
+
+function refreshPanelOrder() {
+  if (process.platform !== 'win32' || (!control && !standby) || panelRefresh) return
+  // Defer until the native focus/overlay transition has completed.
+  panelRefresh = setTimeout(() => {
+    panelRefresh = null
+    checkPanelOrder(raiseWindowsPanel)
+  }, 35)
+}
+
 const session = new Session(host, (state) => {
+  // Raise the panel without stealing focus. Enter in the prompt accepts a
+  // review, so a key intended for the target app must stay with that app.
+  if (['review', 'paused', 'done', 'error'].includes(state.phase)) refreshPanelOrder()
   const needsEscape = control && !control.capabilities.keyState && state.walkthrough?.active && !state.walkthrough.paused
   const registered = guideEscape(needsEscape)
   if (needsEscape && !registered) state = { ...state, walkthrough: { ...state.walkthrough, escapeUnavailable: true } }
@@ -1398,6 +1388,7 @@ const overlayCaptureGuard = createOverlayCaptureGuard({
     overlay.webContents.send('mark', { name: 'overlayVisibility', hidden: false })
     overlay.setOpacity?.(1)
     overlay.showInactive?.()
+    refreshPanelOrder()
   },
 })
 
@@ -2157,18 +2148,20 @@ async function chooseRegion(options) {
 function positionPanel(height, display = control?.display ?? screen.getPrimaryDisplay()) {
   const { workArea } = display
   const width = Math.min(510, workArea.width)
-  win.setMinimumSize(300, 60)
-  win.setResizable(false)
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  win.setBounds({
-    x: workArea.x + (process.platform === 'darwin'
-      ? Math.round((workArea.width - width) / 2)
-      : Math.max(0, workArea.width - width - 16)),
-    y: workArea.y + 14,
-    width,
-    height: Math.min(height, workArea.height),
-  })
+  applyPanelBounds(
+    win,
+    {
+      x: workArea.x + (process.platform === 'darwin'
+        ? Math.round((workArea.width - width) / 2)
+        : Math.max(0, workArea.width - width - 16)),
+      y: workArea.y + 14,
+      width,
+      height: Math.min(height, workArea.height),
+    },
+    { initial: true },
+  )
 }
 
 function makePanel() {
@@ -2200,6 +2193,7 @@ function makePanel() {
     if (overlay === currentOverlay && !currentOverlay.isDestroyed()) {
       currentOverlay.setBounds(control.area)
       currentOverlay.showInactive()
+      refreshPanelOrder()
       overlayReady = true
       const queued = pendingOverlayMarks
       pendingOverlayMarks = []
@@ -2216,14 +2210,16 @@ function makeStudio(surface) {
   const height = Math.min(intro ? 540 : surface === 'tools' ? 390 : 820, area.height)
   win.setAlwaysOnTop(false)
   win.setVisibleOnAllWorkspaces(false)
-  win.setResizable(true)
-  win.setMinimumSize(Math.min(680, width), Math.min(620, height))
-  win.setBounds({
-    x: area.x + Math.round((area.width - width) / 2),
-    y: area.y + Math.round((area.height - height) / 2),
-    width,
-    height,
-  })
+  applyStudioBounds(
+    win,
+    {
+      x: area.x + Math.round((area.width - width) / 2),
+      y: area.y + Math.round((area.height - height) / 2),
+      width,
+      height,
+    },
+    { width: Math.min(680, width), height: Math.min(620, height) },
+  )
 }
 
 async function configure(options, notify = true) {
@@ -2924,12 +2920,14 @@ function register() {
             const area = (control?.display ?? screen.getPrimaryDisplay()).workArea
             const bounds = win.getBounds()
             const height = Math.min(area.height, Math.max(82, Math.ceil(data)))
-            if (height !== bounds.height)
-              win.setBounds({
+            if (height !== bounds.height) {
+              applyPanelBounds(win, {
                 ...bounds,
                 height,
                 y: Math.min(bounds.y, area.y + area.height - height),
               })
+              refreshPanelOrder()
+            }
           }
           break
         case 'anchors':
@@ -3154,6 +3152,10 @@ function register() {
           break
         case 'review':
           stopSpeaking('review')
+          // Account for the confirmation click while the panel still owns
+          // focus, before resolving the approval and restoring the target.
+          if (data.accept === true && data.id === session.approval?.id &&
+              process.platform === 'win32' && control?.focusState().panel) control.observe()
           session.review(data.id, data.accept === true)
           break
         case 'pause':
@@ -3288,6 +3290,24 @@ else app.whenReady().then(async () => {
     webPreferences: prefs('preload.cjs'),
   })
   restrict(win)
+  if (process.platform === 'win32') {
+    // A later native reorder can drop WS_EX_TOPMOST without another blur.
+    // Inspect the actual HWND, leaving other topmost windows alone.
+    let watch
+    const stopWatching = () => {
+      clearInterval(watch)
+      watch = null
+    }
+    win.on('blur', () => {
+      if (watch || (!control && !standby)) return
+      watch = setInterval(() => {
+        if (!control && !standby) return stopWatching()
+        checkPanelOrder(maintainWindowsPanel)
+      }, 400)
+      watch.unref()
+    })
+    for (const event of ['focus', 'hide', 'minimize', 'closed']) win.on(event, stopWatching)
+  }
   const { source, unreadable } = setup.status()
   // Size the window before first paint. Only explicit consent constructs Control or an overlay.
   standby = process.platform !== 'darwin' && !unreadable && (source === 'locked' || !!defaultVisionSlot(config))
@@ -3452,6 +3472,7 @@ else app.whenReady().then(async () => {
     dispose()
   })
   win.on('blur', () => {
+    refreshPanelOrder()
     if (recordingShortcuts) setShortcutRecording(false)
   })
   win.on('hide', () => {
@@ -3466,9 +3487,11 @@ else app.whenReady().then(async () => {
     if (!mic) speech.close()
   })
   win.on('show', () => {
+    refreshPanelOrder()
     if (standby || control || practiceReady) warmSpeech()
   })
   win.on('restore', () => {
+    refreshPanelOrder()
     if (standby || control || practiceReady) warmSpeech()
   })
   app.on('activate', () => trayController.reveal())

@@ -1088,3 +1088,15 @@ test('dry-run driver supplies read-only focus to local AX while refusing every i
     assert.equal(driver.foreground(), null)
   }
 })
+
+test('Wayland AT-SPI positions are window-relative, so no control numbers are drawn from them', () => {
+  const entries = [makeCandidate({ id: 'c1', name: 'Save', rx: 200, ry: 200 })]
+  assert.equal(selectControlNumberTargets(makeObservation(entries), { area: AREA }).items.length, 1)
+
+  const selected = selectControlNumberTargets(
+    { ...makeObservation(entries, { readOnly: true, occlusionVerified: false }), sessionType: 'wayland' },
+    { area: AREA },
+  )
+  assert.equal(selected.items.length, 0)
+  assert.equal(selected.reason, 'wayland_window_coordinates')
+})
