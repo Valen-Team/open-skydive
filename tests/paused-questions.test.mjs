@@ -302,6 +302,7 @@ test('explicit edits and replacements preserve command arguments that sound like
     ['新任务：', '打开项目进度表', true],
     ['改口：', '搜索为什么天空是蓝色的'],
     ['改口：', '把标题改为项目进展'],
+    ['改口：', '标题改成项目进度'],
     ['不对，', '输入本周进度'],
     ['改口：', '把项目进度表另存为副本'],
     ['改口：', '在搜索框输入为什么鱼会游泳'],
@@ -358,6 +359,7 @@ test('a correction cue or an action in a question cannot grant execution', async
   for (const text of [
     '改口：打开项目进度表了吗', '改口：点击进度条会发生什么', '改口：点击进度条前为什么停了',
     '改口：搜索了什么', '新任务：搜索进度如何', '新任务：打开项目进度表？', '改口：进度如何',
+    '改口：标题改成项目进度了吗',
     '改口：为什么要打开项目进度表', '新任务：项目进度表在哪', '改口：屏幕显示“请继续”',
     'Revise: Did you open the progress report', 'New task: Why did you stop',
     'Revise: Open the progress report?', 'New task: The screen says “Click Resume”',

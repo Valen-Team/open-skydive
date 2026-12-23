@@ -1636,11 +1636,23 @@ test('read-only question followed by spoken correction verifies completed input 
 
 test('spoken correction after partial prefix offers only the missing suffix, and manual edit or expired evidence stays paused', async () => {
   // 1. Partial prefix: offer only the unambiguous missing suffix for fresh approval.
-  {
+  for (const [revision, keep, twoStep] of [
+    ['改口：保留原文，补充备注，不要发送', true],
+    ['Revise: keep the original text, do not send', true],
+    ['Modificar: conserva el texto original', true],
+    ['改口：标题改成项目总结', false],
+    ['改口：标题改成项目进度', false],
+    ['改口：保留原文，标题改成项目总结', false],
+    ['改口：不要再输入计划，改成项目总结', false],
+    ['改口：不要再输入任何文字', false],
+    ['不要再输入任何文字', false, true],
+    ['Revise: change the title to Project Summary', false],
+    ['Modificar: cambia el título', false],
+  ]) {
     const editor = createRecoveryEditor()
     const verifier = editor.createVerifier()
     let heldAck = null
-    const { session } = harness(
+    const { session, states } = harness(
       {
         focusToken: () => editor.getFocusToken(),
         plan: ({ rounds, observe }) => {
@@ -1687,8 +1699,25 @@ test('spoken correction after partial prefix offers only the missing suffix, and
     assert.equal(editor.getText(), '项目')
 
     await session.submit('What did you just do?', { voice: true })
-    const revised = session.submit('改口：保留原文，补充备注，不要发送', { voice: true })
+    if (twoStep) await session.submit('改口', { voice: true })
+    const revised = session.submit(revision, { voice: true })
     await tick()
+    if (!keep) {
+      assert.equal(session.state.phase, 'paused', revision)
+      await revised
+      if (twoStep) await session.submit('What did you just do?', { voice: true })
+      const resumed = session.resume()
+      await tick()
+      assert.equal(session.state.phase, 'paused', revision)
+      await resumed
+      assert.equal(states.filter((state) => state.phase === 'review').length, 1, revision)
+      assert.equal(editor.getText(), '项目')
+      assert.equal(editor.getRecord().typePerformCount, 1)
+      assert.equal(editor.getRecord().sendCount, 0)
+      session.stop()
+      verifier.dispose()
+      continue
+    }
     assert.equal(session.state.phase, 'review')
     assert.match(session.state.text, /计划/)
     assert.doesNotMatch(session.state.text, /项目计划/)

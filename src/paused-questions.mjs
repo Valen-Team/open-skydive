@@ -34,7 +34,7 @@ function questionClause(text) {
   if (hasQuestionEnding(text)) return text
   const clause = text.replace(/^(?:(?:请)?帮我|请(?!问)|please\b)\s*/i, '')
     .replace(/(?:进度|进展)(?=条|表|图|报告)/g, '""')
-  const head = /^(?:在\S+框)?(?:搜索|查找|输入|(?:把|将)[^，,。]+?改[成为])(?:一下)?\s*/.exec(clause)?.[0]
+  const head = /^(?:在\S+框)?(?:搜索|查找|输入|(?:(?:把|将)[^，,。]+?|标题)改[成为])(?:一下)?\s*/.exec(clause)?.[0]
   if (head) {
     // A search can itself be the subject ("搜索为什么停了"). Only
     // mask a leading "why" with its own topic, or an explicit field value.
@@ -43,7 +43,7 @@ function questionClause(text) {
     const embedded = field || /^(?:为什么|为何|为啥)(?:没有|[^，,。！？\s]+?(?:会|(?<!总)是))\S/.test(argument)
     let body = embedded ? argument.replace(/^(?:为什么|为何|为啥)/, '""') : argument
     body = body.replace(/^(?:怎么(?=做|制作)|如何(?=..))/, '""')
-    if (field || head.startsWith('输入')) body = body.replace(/(?<=[^的])(?:进度|进展)$/, '""')
+    if (field || /^(?:输入|标题)/.test(head)) body = body.replace(/(?<=[^的])(?:进度|进展)$/, '""')
     return head + body
   }
   return clause.replace(/^((?:search(?: for)?|look up|type|enter) )(?:why|how come|explain)\b/i, '$1""')

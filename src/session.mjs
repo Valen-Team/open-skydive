@@ -29,7 +29,7 @@ import {
 } from './safety-floor.mjs'
 import { containsSecretOrSensitive, isSameFocusOwner, suggestWorkflow } from './workflows.mjs'
 import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
-import { changeIntent, explain, localReply, progressOf, questionKind } from './paused-questions.mjs'
+import { changeIntent, explain, localReply, progressOf, questionKind, requestClauses } from './paused-questions.mjs'
 import { Activity, TaskBudget } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
@@ -231,6 +231,14 @@ export function goalCorrection(text) {
 
 function canReviseTask(task) {
   return task && !task.local && !task.external && !task.workflow && !task.backgroundBrowser && !task.live
+}
+
+// A field check proves what landed, not whether the old ending is still wanted.
+// Accept an explicit keep request only when no other clause can change that text.
+function keepsInterruptedText(revision) {
+  const [first, ...rest] = requestClauses(revision)
+  return /^(?:请?(?:保留|补全|补完)原文|(?:keep|finish) the original text|(?:conserva|mantén|completa) el texto original)$/i.test(first) &&
+    rest.every((part) => /^(?:(?:补充|添加)备注|(?:不要|别)发送|add a note|do not send|don't send|añade una nota|no enviar)$/i.test(part))
 }
 
 export const newTask = /^(?:new task|新任务)\s*[:：]\s*(.+)$/i
@@ -896,8 +904,7 @@ export class Session {
         this.task.inputRecoveryToken = null
         this.task.inputRecoveryAuth = null
       }
-      if ((reason === 'takeover' || reason === 'revise' || reason === 'revise-wait') &&
-          this.task.inputInFlight && this.task.dispatchedAction && !this.task.interruptedInput) {
+      if (keepRecovery && this.task.inputInFlight && this.task.dispatchedAction && !this.task.interruptedInput) {
         this.task.interruptedInput = {
           action: this.task.dispatchedAction,
           progress: this.task.inputProgress ? { ...this.task.inputProgress } : null,
@@ -1117,6 +1124,10 @@ export class Session {
       controller.signal.throwIfAborted()
       if (this.task !== task || (!allowActive && this.state.phase !== 'paused')) return
       if (evidence?.status === 'prefix' && Number.isInteger(evidence.prefixLength)) {
+        if (interrupted.suffixSuperseded) {
+          this.update('paused', '指令已更改，请核对已执行的步骤', { recovery: { status: 'uncertain' } })
+          return
+        }
         const chars = Array.from(interrupted.action.text)
         const prefixLength = evidence.prefixLength
         if (prefixLength <= 0 || prefixLength >= chars.length) {
@@ -1438,7 +1449,12 @@ export class Session {
     if (paused && /^(继续|resume)[。.!！]?$/i.test(text)) return this.resume()
     if (!live && this.task) {
       const kind = followUpKind(text)
-      if (kind === 'pause') return this.takeOver()
+      if (kind === 'pause') {
+        const result = this.takeOver()
+        if (this.task?.interruptedInput && (this.task.awaitingRevision || goalCorrection(text)))
+          this.task.interruptedInput.suffixSuperseded = true
+        return result
+      }
       if (kind) return this.#answerPaused(kind, text)
     }
     if (
@@ -1479,7 +1495,10 @@ export class Session {
       // Preserve constraints such as "日期范围别动" on an explicit
       // revision, but never convert a withdrawn URL or draft into an action.
       const request = correction ?? text
-      if (withdrawnAddress(request) || withdrawn(changeIntent(request))) return this.#answerPaused('clarify', text)
+      if (withdrawnAddress(request) || withdrawn(changeIntent(request))) {
+        if (correction && prev.interruptedInput) prev.interruptedInput.suffixSuperseded = true
+        return this.#answerPaused('clarify', text)
+      }
     }
     // A background lookup replaces a running foreground task, even on a spoken revision.
     const bgGoal = correction || text
@@ -1548,6 +1567,7 @@ export class Session {
       ? (prev.inputInFlight ? String(prev.inputInFlight) : prev.unresolvedInput)
       : undefined
     const carriedInterrupted = revisions && prev.interruptedInput ? prev.interruptedInput : null
+    if (carriedInterrupted && !keepsInterruptedText(correction)) carriedInterrupted.suffixSuperseded = true
     const carriedInputInFlight = revisions ? (prev.inputInFlight ?? null) : null
     const carriedInputProgress = revisions && prev.inputProgress ? { ...prev.inputProgress } : null
     const carriedRecoveryToken = revisions ? (prev.inputRecoveryToken ?? carriedInterrupted?.token ?? null) : null
