@@ -29,6 +29,7 @@ import {
   resolveSpeechSelection,
   resolveVoice,
 } from '../desktop/speech-packs.mjs'
+import { applySpeechHotwords, cjkPinyin, parseSpeechHotwords } from '../desktop/speech-hotwords.mjs'
 import { Qwen3Speech, Speech } from '../desktop/speech.mjs'
 import { SpeechPool } from '../desktop/speech-pool.mjs'
 import { runSpeechWorker } from '../desktop/speech-worker.mjs'
@@ -136,7 +137,7 @@ test('Qwen3Speech configures qwen3Asr with hotwords, scopes Chinese language opt
   const dir = makeQwen3Dir(join(tempDir(t), QWEN3_ASR_MODEL_NAME))
   const calls = { recConfigs: [], vadConfigs: [], streamOptions: [], flushed: 0, resets: 0 }
   const segments = []
-  const outputs = ['打开京me', '', 'Open GitHub in Chrome.']
+  const outputs = ['打开京米，给张志雄发个你好', '', 'Open GitHub in Chrome.']
 
   const sherpa = {
     Vad: class {
@@ -195,16 +196,16 @@ test('Qwen3Speech configures qwen3Asr with hotwords, scopes Chinese language opt
   let unrecognized = 0
   const speech = new Qwen3Speech(dir, (text, final) => emitted.push([text, final]), 'fast', {
     language: 'zh',
-    hotwords: '京me，飞书, Turbo',
+    hotwords: '京me，飞书, 张智雄, Turbo',
     sherpa,
     onUnrecognized: () => unrecognized++,
   })
-  assert.equal(calls.recConfigs[0].modelConfig.qwen3Asr.hotwords, '京me, 飞书, Turbo')
+  assert.equal(calls.recConfigs[0].modelConfig.qwen3Asr.hotwords, '京me, 飞书, 张智雄, Turbo')
   assert.equal(calls.vadConfigs[0].sileroVad.minSilenceDuration, 0.5)
 
-  // Chinese sets stream option language=Chinese.
+  // Chinese sets stream option language=Chinese and post-corrects hotword homophones.
   speech.push(new Float32Array([0.8, 0.8]))
-  assert.deepEqual(emitted, [['打开京me', true]])
+  assert.deepEqual(emitted, [['打开京me，给张智雄发个你好', true]])
   assert.deepEqual(calls.streamOptions, [['language', 'Chinese']])
 
   // Blank decode emits unrecognized instead of empty text.
@@ -218,7 +219,7 @@ test('Qwen3Speech configures qwen3Asr with hotwords, scopes Chinese language opt
   assert.equal(calls.resets, 1)
   assert.equal(calls.streamOptions.length, 2) // 1 for cmd1 (zh), 1 for blank (zh), 0 for en!
   assert.deepEqual(emitted, [
-    ['打开京me', true],
+    ['打开京me，给张智雄发个你好', true],
     ['Open GitHub in Chrome.', true],
   ])
 
@@ -346,4 +347,29 @@ test('installSpeechPack installs qwen3 archive atomically with verified Silero V
   assert.equal(qwen3ModelFiles(join(home, QWEN3_ASR_MODEL_NAME)), undefined)
   assert.equal(SILERO_VAD_SPEC.fileName, SILERO_VAD_FILE)
   assert.notEqual(DEFAULT_SPEECH_PACK, QWEN3_SPEECH_PACK)
+})
+
+test('applySpeechHotwords fixes CJK homophones, polyphones, mixed CJK+ASCII, and ASCII casing safely', () => {
+  assert.deepEqual(parseSpeechHotwords('张智雄，京me、PR; pr\n韩枫'), ['张智雄', '京me', 'PR', '韩枫'])
+  assert.ok(cjkPinyin('智').includes('zhi'))
+  assert.ok(cjkPinyin('志').includes('zhi'))
+  assert.ok(cjkPinyin('晟').includes('sheng') && cjkPinyin('晟').includes('cheng'))
+  assert.deepEqual(cjkPinyin('吕'), ['lv'])
+  assert.deepEqual(cjkPinyin('鲁'), ['lu'])
+
+  const hw = '京me, 飞书, 张智雄, 韩枫, 丁晟元, PR, Turbo, Open Skydive'
+  // Exact CJK homophones (2-char & 3-char) and polyphones.
+  assert.equal(applySpeechHotwords('给张志雄发个你好', hw), '给张智雄发个你好')
+  assert.equal(applySpeechHotwords('给韩峰和韩风发个非书消息', hw), '给韩枫和韩枫发个飞书消息')
+  assert.equal(applySpeechHotwords('通知丁盛元和丁成元', hw), '通知丁晟元和丁晟元')
+  // 3-char near-homophone with 1 Mandarin fuzzy syllable (z/zh).
+  assert.equal(applySpeechHotwords('给张子雄发消息', hw), '给张智雄发消息')
+  // Mixed CJK+ASCII product names without touching unrelated homophones (精密).
+  assert.equal(applySpeechHotwords('打开京米给张志雄发消息', hw), '打开京me给张智雄发消息')
+  assert.equal(applySpeechHotwords('打开京末和京ME看看', hw), '打开京me和京me看看')
+  assert.equal(applySpeechHotwords('精密仪器不能误改', hw), '精密仪器不能误改')
+  // ASCII casing with word boundaries (does not touch "print").
+  assert.equal(applySpeechHotwords('在open skydive开turbo提个pr，不要print', hw), '在Open Skydive开Turbo提个PR，不要print')
+  // 1-char CJK hotword never runs phonetic replacement; 2-char words do not use fuzzy matching.
+  assert.equal(applySpeechHotwords('这里很冷', '张, 韩枫'), '这里很冷')
 })

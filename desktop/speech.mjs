@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { availableParallelism } from 'node:os'
 export { modelManifest } from './speech-packs.mjs'
+import { applySpeechHotwords } from './speech-hotwords.mjs'
 import { voiceDraft } from './voice-intent.mjs'
 import {
   DEFAULT_SPEECH_PACK,
@@ -315,7 +316,13 @@ export class WhisperSpeech {
 
   push(samples) {
     if (!samples?.length) return
-    this.vad.acceptWaveform(samples)
+    if (samples.length <= 512) {
+      this.vad.acceptWaveform(samples)
+    } else {
+      for (let offset = 0; offset < samples.length; offset += 512) {
+        this.vad.acceptWaveform(samples.subarray(offset, Math.min(samples.length, offset + 512)))
+      }
+    }
     this.#decodeAvailable()
   }
 
@@ -428,7 +435,7 @@ export class Qwen3Speech {
         stream.acceptWaveform({ sampleRate: rate, samples: chunk })
         this.recognizer.decode(stream)
         const result = this.recognizer.getResult(stream)
-        const text = cleanWhisperTranscript(result?.text)
+        const text = applySpeechHotwords(cleanWhisperTranscript(result?.text), this.hotwords)
         if (text) this.onText(text, true)
         else this.onUnrecognized?.()
       }
@@ -437,7 +444,13 @@ export class Qwen3Speech {
 
   push(samples) {
     if (!samples?.length) return
-    this.vad.acceptWaveform(samples)
+    if (samples.length <= 512) {
+      this.vad.acceptWaveform(samples)
+    } else {
+      for (let offset = 0; offset < samples.length; offset += 512) {
+        this.vad.acceptWaveform(samples.subarray(offset, Math.min(samples.length, offset + 512)))
+      }
+    }
     this.#decodeAvailable()
   }
 

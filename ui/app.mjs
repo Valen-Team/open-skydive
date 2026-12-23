@@ -4222,11 +4222,27 @@ if (native) {
   $('ttsEnabled').onchange = () => syncSpeechPrefs()
   $('ttsHeadphones').onchange = () => syncSpeechPrefs()
   $('speechLanguage').onchange = () => syncSpeechPrefs({ nextLanguage: $('speechLanguage').value })
+  let hotwordsTimer = null
+  const scheduleHotwordsSync = (value) => {
+    clearTimeout(hotwordsTimer)
+    hotwordsTimer = setTimeout(() => {
+      hotwordsTimer = null
+      if (String(value).trim() !== speechHotwords) syncSpeechPrefs({ nextHotwords: value })
+    }, 300)
+  }
   if ($('speechHotwords')) {
-    $('speechHotwords').onchange = () => syncSpeechPrefs({ nextHotwords: $('speechHotwords').value })
+    $('speechHotwords').oninput = () => scheduleHotwordsSync($('speechHotwords').value)
+    $('speechHotwords').onchange = () => {
+      clearTimeout(hotwordsTimer)
+      syncSpeechPrefs({ nextHotwords: $('speechHotwords').value })
+    }
   }
   if ($('launchSpeechHotwords')) {
-    $('launchSpeechHotwords').onchange = () => syncSpeechPrefs({ nextHotwords: $('launchSpeechHotwords').value })
+    $('launchSpeechHotwords').oninput = () => scheduleHotwordsSync($('launchSpeechHotwords').value)
+    $('launchSpeechHotwords').onchange = () => {
+      clearTimeout(hotwordsTimer)
+      syncSpeechPrefs({ nextHotwords: $('launchSpeechHotwords').value })
+    }
   }
   $('launchSpeechLang').onchange = () => syncSpeechPrefs({ nextLanguage: $('launchSpeechLang').value })
   $('speechPack').onchange = () => syncSpeechPrefs({ nextPack: $('speechPack').value })

@@ -703,6 +703,8 @@ const translations = {
   'Windows 未接受输入，请检查窗口和权限': 'Windows refused input. Check window permissions.',
   '检测到手动按键，已取消输入': 'Keyboard input detected. Automatic input canceled.',
   'Mac 未接受输入，请检查窗口和权限': 'macOS refused input. Check window permissions.',
+  '检测到按住 Esc，已取消操作': 'Esc is held down. Action canceled.',
+  '检测到按住修饰键（⌘/⇧/⌥/⌃），已取消操作，松开后再试': 'A modifier key (⌘/⇧/⌥/⌃) is held down. Release it and try again.',
   请先松开鼠标按键: 'Release the mouse buttons first.',
 
   退出: 'Exit',
@@ -1701,6 +1703,8 @@ const spanishTranslations = {
   "Windows refused input. Check window permissions.": "Windows rechazó la entrada. Revisa los permisos de la ventana.",
   "Keyboard input detected. Automatic input canceled.": "Se detectó teclado físico. Entrada automática cancelada.",
   "macOS refused input. Check window permissions.": "macOS rechazó la entrada. Revisa los permisos de la ventana.",
+  "Esc is held down. Action canceled.": "Esc está presionado. Acción cancelada.",
+  "A modifier key (⌘/⇧/⌥/⌃) is held down. Release it and try again.": "Hay una tecla modificadora (⌘/⇧/⌥/⌃) presionada. Suéltala e inténtalo de nuevo.",
   "Release the mouse buttons first.": "Suelta primero los botones del mouse.",
   "Exit": "Salir",
   "Repeated action detected. Take over or rephrase your request.": "Se detectó una acción repetida. Toma el control o reformula tu solicitud.",
