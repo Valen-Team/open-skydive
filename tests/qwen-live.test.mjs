@@ -218,6 +218,8 @@ test('Qwen microphone takeover cancels approval and stops the next step after an
     live.pushAudio(new Float32Array(12800))
     await tick()
     assert.equal(socket.sent.at(-1).type, 'response.create')
+    await socket.deliver('input_audio_buffer.committed', { item_id: id })
+    await socket.deliver('conversation.item.input_audio_transcription.completed', { item_id: id, transcript: 'Click the button' })
     await socket.deliver('response.created', { response: { id } })
     await finish(id, [call('call-' + id)])
     assert.equal(session.state.phase, 'review')
@@ -407,8 +409,10 @@ test('#179: 4-turn flow (Choose Completed -> Wait. What did you just click? -> U
   mic.live.pushAudio(speech)
   mic.live.pushAudio(quiet)
   await tick()
+  await mic.socket.deliver('input_audio_buffer.committed', { item_id: 'm1' })
   await mic.socket.deliver('response.created', { response: { id: 'm1' } })
   await mic.socket.deliver('conversation.item.input_audio_transcription.completed', {
+    item_id: 'm1',
     transcript: 'Wait. What did you just click?',
   })
   await mic.finish('m1', [mic.call('mic-blocked')])
@@ -418,8 +422,10 @@ test('#179: 4-turn flow (Choose Completed -> Wait. What did you just click? -> U
   mic.live.pushAudio(speech)
   mic.live.pushAudio(quiet)
   await tick()
+  await mic.socket.deliver('input_audio_buffer.committed', { item_id: 'm2' })
   await mic.socket.deliver('response.created', { response: { id: 'm2' } })
   await mic.socket.deliver('conversation.item.input_audio_transcription.completed', {
+    item_id: 'm2',
     transcript: 'Use Active instead.',
   })
   await mic.finish('m2', [mic.call('mic-revised')])
@@ -555,7 +561,12 @@ test('#179: interrupts at all 4 timings (playback, review, pre-press revalidateP
 
   // Timing 4b: Interrupt after dispatch (during Round 2 verification) -> status: 'unknown', executed: true, uncertain: true, 0 duplicate clicks.
   round2Gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
-  await start('t-post', 'Continue.')
+  await start('retry', 'Continue.')
+  await finish('retry', [call('call-retry')])
+  assert.equal(results().at(-1).reason, 'read_only_followup')
+  assert.equal(live.protocol.pausedState()?.uncertain, true)
+  assert.equal(clicks.length, 1)
+  await start('t-post', 'Choose Active.')
   await finish('t-post', [call('call-post')])
   assert.equal(session.state.phase, 'review')
   session.review(session.state.id, true)
@@ -847,4 +858,25 @@ test('#179: records strict event ordering (interruption -> audio stop -> last na
   await tick()
 
   assert.deepEqual(events, ['audio_stop', 'interruption', 'proposal:c-fresh', 'native_input:600'])
+})
+
+test('Qwen waits for the matching recording before allowing microphone proposals', async (t) => {
+  const { live, socket, finish, call, results } = await connect(t, {
+    onProposeActions: () => assert.fail('Unattributed speech reached proposal review'),
+  }, 'microphone')
+  assert.equal(socket.sent[0].session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
+  live.setMicActive(true)
+  live.setScreenSharing(true)
+  for (const id of ['first', 'second']) {
+    live.pushAudio(new Float32Array(1600).fill(0.1))
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    await socket.deliver('input_audio_buffer.committed', { item_id: id })
+    await socket.deliver('response.created', { response: { id } })
+    await socket.deliver('conversation.item.input_audio_transcription.completed', {
+      item_id: 'first', transcript: id === 'first' ? 'Which one did you click?' : 'Click Save',
+    })
+    await finish(id, [call('call-' + id)])
+    assert.equal(results().at(-1).reason, 'read_only_followup')
+  }
 })

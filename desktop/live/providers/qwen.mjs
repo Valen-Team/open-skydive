@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { declined } from '../../../src/local.mjs'
 import { changeIntent, questionKind } from '../../../src/paused-questions.mjs'
 import { containsSecretOrSensitive } from '../../../src/workflows.mjs'
+import { LiveFollowUpGuard } from '../follow-up.mjs'
 import { synthesize } from '../streams/synthetic.mjs'
 import { formatToolOutcome, isLiveInput } from '../tools.mjs'
 
@@ -17,7 +18,7 @@ const REVISION_RE =
 function redactGoal(text) {
   if (typeof text !== 'string') return ''
   const trimmed = text.trim().replace(/\s+/g, ' ')
-  if (!trimmed || containsSecretOrSensitive(trimmed)) return ''
+  if (!trimmed || containsSecretOrSensitive(trimmed) || /\b(?:type|write|enter)\s|输入|写入/i.test(trimmed)) return ''
   return trimmed.slice(0, 120)
 }
 
@@ -71,6 +72,7 @@ export class QwenRealtime {
   bind(live, write, fail) {
     this.live = live
     this.pendingStarts = []
+    this.pendingCommits = []
     this.fail = fail
     this.paused = null
     this.readOnlyHold = false
@@ -95,7 +97,16 @@ export class QwenRealtime {
 
   #applyUserUtterance(text) {
     const intent = classifyQwenUtterance(text)
-    if (intent.kind === 'empty') return intent
+    // Only a new, unambiguous instruction may release an interrupted turn.
+    // A bare Continue must never authorize a retry with an unknown effect.
+    const guard = new LiveFollowUpGuard()
+    if (this.readOnlyHold) guard.waitForInput()
+    if (intent.kind === 'continue') {
+      if (this.paused?.uncertain || !this.lastGoal) intent.readOnly = true
+    } else {
+      guard.transcript(typeof text === 'string' ? text : '')
+      if (guard.readOnly) intent.readOnly = true
+    }
     if (intent.readOnly) {
       this.turnReadOnly = true
       this.readOnlyHold = true
@@ -115,8 +126,7 @@ export class QwenRealtime {
     this.readOnlyHold = false
     this.paused = null
     if (intent.kind === 'command' || intent.kind === 'revise') {
-      const safeGoal = redactGoal(text)
-      if (safeGoal) this.lastGoal = safeGoal
+      this.lastGoal = redactGoal(text)
     }
     return intent
   }
@@ -173,7 +183,7 @@ export class QwenRealtime {
         uncertain: Boolean(uncertain || this.paused?.uncertain),
         unclearIntent: Boolean(this.paused?.unclearIntent),
       }
-      if (uncertain) this.readOnlyHold = true
+      this.readOnlyHold = true
     }
     if (!this.live.ready || this.live.closed) return
     try {
@@ -225,6 +235,9 @@ export class QwenRealtime {
         session: {
           modalities: this.config.audioOutput ? ['text', 'audio'] : ['text'],
           input_audio_format: 'pcm16',
+          ...(this.inputMode === 'microphone' && {
+            input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
+          }),
           output_audio_format: 'pcm16',
           voice: this.config.voice,
           turn_detection: null,
@@ -330,9 +343,9 @@ export class QwenRealtime {
     this.quiet = voiced ? 0 : this.quiet + pcm.length / 2
     if (this.quiet >= 12800 || this.samples >= 16000 * 45) {
       this.recording = false
-      this.turnReadOnly = this.readOnlyHold
+      this.turnReadOnly = true // Wait for the final transcript of this specific recording.
       const signal = this.controller.signal
-      this.finish('', signal).catch(() => {
+      this.finish('', signal, true).catch(() => {
         if (!signal.aborted) this.fail('Qwen Live 语音提交失败')
       })
     }
@@ -382,7 +395,7 @@ export class QwenRealtime {
     await this.finish('', signal)
   }
 
-  async finish(text, signal) {
+  async finish(text, signal, recording = false) {
     if (this.live.screenSharing) {
       if (text || !this.video || Date.now() - this.live.lastFrameSentAt >= this.live.frameIntervalMs) {
         const fresh = await this.capture(true)
@@ -392,13 +405,18 @@ export class QwenRealtime {
       if (!this.video || !this.live.frameContext?.reliable) throw Error('没有可用的共享画面，请重新下令')
     }
     signal.throwIfAborted()
-    if (this.buffered) this.emit('input_audio_buffer.commit', {})
+    // Screen-only follow-ups commit silence too. Preserve their FIFO slots,
+    // including cancelled requests, so a late transcript cannot unlock input.
+    this.request = {}
+    if (this.buffered) {
+      if (this.inputMode === 'microphone') this.pendingCommits.push(recording ? this.request : null)
+      this.emit('input_audio_buffer.commit', {})
+    }
     this.buffered = this.video = false
     this.frameCount = 0
     if (text) this.item({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] })
     // response.created has no client event ID. Preserve FIFO slots for
     // interrupted requests so their late events cannot bind to a new turn.
-    this.request = {}
     this.pendingStarts.push(this.request)
     this.emit('response.create', { response: {} })
     this.responseTimer = setTimeout(() => this.fail('Qwen Live 响应超时，已停止'), 45000)
@@ -409,7 +427,14 @@ export class QwenRealtime {
     const { type } = event
     if (type === 'session.updated') return { setupComplete: true }
     if (type === 'error') return { error: true }
-    if (type === 'conversation.item.input_audio_transcription.completed' && this.inputMode !== 'text') {
+    if (type === 'input_audio_buffer.committed' && this.inputMode === 'microphone') {
+      const pending = this.pendingCommits.shift()
+      if (pending && pending === this.request && event.item_id) pending.inputId = event.item_id
+      return
+    }
+    if (type === 'conversation.item.input_audio_transcription.completed' && this.inputMode === 'microphone') {
+      if (!event.item_id || event.item_id !== this.request?.inputId) return
+      this.request.inputId = null
       this.#applyUserUtterance(event.transcript)
       return content({ inputTranscription: { text: event.transcript } })
     }
