@@ -22,7 +22,7 @@ function summary(text) {
 // Coordinates and the actual control still need review on the new frame.
 function target(text) {
   return text.trim().toLowerCase().replace(/[.!。！]+$/, '')
-    .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成|换成)/, '')
+    .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成|换成|改为)/, '')
     .replace(/\s+instead$/, '').replace(/^["“]|["”]$/g, '').trim()
 }
 
@@ -80,11 +80,12 @@ export class LiveGoal {
       }
       if (!continuation.test(text)) {
         const edit = goalCorrection(text)
-        if (edit !== undefined && !questionKind(edit)) {
-          this.revision = summary(edit)
-        } else if (/^(?:改成|换成)/.test(text)) {
+        const selection = (edit ?? text).replace(/^(?:等一下|等等|慢着)[\s,，.。!！:：…]*/, '')
+        if (/^(?:改成|换成|改为)/.test(selection)) {
           // A paused selection can be revised with just a control label.
-          this.revision = !questionKind(text) && voiceLabel('点击' + target(text)) ? summary(text) : ''
+          this.revision = !questionKind(selection) && voiceLabel('点击' + target(selection)) ? summary(selection) : ''
+        } else if (edit !== undefined && !questionKind(edit)) {
+          this.revision = summary(edit)
         }
         return false
       }

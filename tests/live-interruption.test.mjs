@@ -295,10 +295,15 @@ for (const provider of ['Gemini', 'OpenAI']) {
     return { ...fixture, previous, paused }
   }
 
-  for (const [correction, goal] of [
+  for (const [correction, goal, pausedGoal = correction] of [
     ['Use Active instead', 'Click Active'],
     ['改成进行中', '点击进行中'],
     ['换成进行中', '点击进行中'],
+    ['改为进行中', '点击进行中'],
+    ['等一下，改成进行中', '点击进行中', '改成进行中'],
+    ['等一下：改成进行中', '点击进行中', '改成进行中'],
+    ['等等，换成进行中', '点击进行中', '换成进行中'],
+    ['不对，改成进行中', '点击进行中', '改成进行中'],
   ]) {
     test(`${provider} reviews only the revised selection after "${correction}"`, async (t) => {
       // Try each target first, with its own call ID and current frame.
@@ -307,7 +312,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
       assert.deepEqual(stale.events, ['proposal original', 'silence'])
 
       const { session, paused, previous, propose, events, settled } = await correctSelection(t, correction)
-      assert.equal(paused.goal, correction)
+      assert.equal(paused.goal, pausedGoal)
       const revised = [{ name: 'click', x: 700, y: 200 }]
       session.config.askPolicy = 'turbo'
       await propose('fresh', goal, revised)
@@ -325,7 +330,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
   }
 
   test(provider + ' asks for a clear replacement instead of resuming the old selection', async (t) => {
-    for (const correction of ['改成', '换成', '改成哪个？', '换成那个', '不对']) {
+    for (const correction of ['改成', '换成', '改成哪个？', '换成那个', '不对', '不对，改成哪个？', '等等，换成那个']) {
       const { live, propose, events } = await correctSelection(t, correction)
       await propose('obsolete', '点击已完成')
       assert.equal(live.status().paused?.unclearIntent, true, correction)
@@ -465,6 +470,7 @@ test('OpenAI cannot finish a response started during a question as the continuat
 for (const [prefix, suffix, candidate, allow] of [
   ['改成', '进行中', '点击进行中', true],
   ['换成', '进行中', '点击进行中', true],
+  ['等一下，改成', '进行中', '点击进行中', true],
   ['改成进行', '中', '点击进行中', true],
   ['改成进行', '中', '点击进行', false],
   ['Actually', ', select Active', 'Click Active', true],
