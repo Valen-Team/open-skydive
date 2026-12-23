@@ -1112,12 +1112,39 @@ test('#223: ambiguous/empty corrections keep paused.active, unclearIntent, and r
     await say('r0', 'Choose Completed.')
     live.interrupt('user_interrupt')
 
+    // A correction can end without a tool call. Neither panel resume nor a
+    // later bare Continue may bring back the old goal with a fresh frame ID.
+    await say('unfinished', '改成')
+    await finish('unfinished', [])
+    assert.equal(live.protocol.pausedState()?.goal, '')
+    await assert.rejects(live.continuePaused(), /重新说明目标/)
+    for (const phrase of ['Continue', '继续']) {
+      await say(phrase, phrase)
+      await finish(phrase, [call('stale-' + phrase, JSON.stringify({
+        frameId: live.frameContext.frameId,
+        goal: 'Click Completed',
+        actions: [{ name: 'click', x: 200, y: 200 }],
+      }))])
+      assert.equal(proposals.length, 0, inputMode)
+      assert.equal(results().at(-1).reason, 'read_only_followup')
+      assert.equal(live.protocol.pausedState()?.unclearIntent, true)
+    }
+    await say('clear-revision', 'Use Active instead')
+    assert.equal(live.protocol.requiredTarget, 'active')
+    await finish('clear-revision', [])
+    await say('screen-question', 'What is visible instead?')
+    assert.equal(live.protocol.pausedState()?.goal, 'Use Active instead')
+    assert.equal(live.protocol.requiredTarget, 'active')
+    await finish('screen-question', [])
+
     for (const [i, phrase] of ambiguous.entries()) {
       const id = `amb-${i}`
       await say(id, phrase)
       const paused = live.protocol.pausedState()
       assert.equal(paused?.active, true, `${inputMode} "${phrase}": paused.active must remain true`)
       assert.equal(paused?.unclearIntent, true, `${inputMode} "${phrase}": unclearIntent must be true`)
+      assert.equal(paused.goal, '', phrase)
+      assert.equal(live.protocol.requiredTarget, '', phrase)
       assert.equal(live.protocol.readOnlyHold, true, `${inputMode} "${phrase}": readOnlyHold must stay true`)
       await finish(id, [
         call(

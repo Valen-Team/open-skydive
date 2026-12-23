@@ -26,6 +26,10 @@ function redactGoal(text) {
   return trimmed.slice(0, 120)
 }
 
+function isRevision(text) {
+  return REVISION_RE.test(text) || goalCorrection(text) !== undefined
+}
+
 function extractRevisionTarget(text) {
   const edit = goalCorrection(text)
   const raw = (edit !== undefined ? edit : text)
@@ -65,7 +69,7 @@ export function classifyQwenUtterance(text) {
   if (q === 'clarify') {
     return { kind: 'unclear', question: q, readOnly: true, unclearIntent: true }
   }
-  if (REVISION_RE.test(trimmed) || goalCorrection(trimmed) !== undefined) {
+  if (isRevision(trimmed)) {
     const revTarget = extractRevisionTarget(trimmed)
     if (!revTarget || !redactGoal(trimmed)) {
       return { kind: 'unclear', readOnly: true, unclearIntent: true }
@@ -148,14 +152,21 @@ export class QwenRealtime {
       this.turnReadOnly = true
       this.readOnlyHold = true
       const prev = this.paused
+      // An unfinished correction withdraws the old target, including the panel's
+      // resume action. Only a fresh instruction can establish a new goal.
+      const withdrawn = intent.unclearIntent && typeof text === 'string' && isRevision(text.trim())
+      if (withdrawn) {
+        this.lastGoal = ''
+        this.requiredTarget = ''
+      }
       this.paused = {
         active: true,
         reason: prev?.uncertain ? prev.reason : intent.unclearIntent ? 'unclear_intent' : 'followup_question',
         wasSpeaking: Boolean(prev?.wasSpeaking),
-        goal: prev?.goal || redactGoal(this.lastGoal),
+        goal: withdrawn ? '' : prev?.goal || redactGoal(this.lastGoal),
         pendingAction: prev?.pendingAction ?? null,
         uncertain: Boolean(prev?.uncertain),
-        unclearIntent: Boolean(intent.unclearIntent),
+        unclearIntent: Boolean(intent.unclearIntent || (prev?.unclearIntent && !this.lastGoal)),
       }
       return intent
     }
