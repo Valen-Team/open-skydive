@@ -3329,7 +3329,7 @@ test('late risk votes trigger a strict watch check before fast decision can ask 
   await checkLateRisk('unknown', true)
 })
 
-test('exhausted planning retries explain the cause and preserve the live outcome', async () => {
+test('exhausted planning retries explain the cause and live proposals fail immediately without retrying StalePlan', async () => {
   for (const [reason, pattern] of [
     ['capture_timeout', /屏幕画面读取超时/],
     ['capture', /无法读取屏幕画面/],
@@ -3337,7 +3337,29 @@ test('exhausted planning retries explain the cause and preserve the live outcome
     ['display', /显示器状态持续变化/],
     ['body', /界面持续变化/],
   ]) {
-    let attempts = 0
+    // Non-live tasks still retry up to 2 times (3 total attempts) before failing with the cause.
+    let regularAttempts = 0
+    const regular = harness(
+      {
+        watchPlanning({ invalidate }) {
+          return { stop() {}, check: () => invalidate(reason) }
+        },
+        async plan(task) {
+          regularAttempts++
+          task.watchFrame('screen')
+          return [done]
+        },
+      },
+      { desktop: true, mode: 'vision', quick: false },
+    )
+    await regular.session.submit('Click target')
+    assert.equal(regularAttempts, 3)
+    assert.deepEqual(regular.actions, [])
+    assert.equal(regular.session.state.phase, 'error')
+    assert.match(regular.session.state.text, pattern)
+
+    // Live proposals do not retry StalePlan so round 1 never falls through to a false post-action done.
+    let liveAttempts = 0
     const outcomes = []
     const { session, actions } = harness(
       {
@@ -3345,7 +3367,7 @@ test('exhausted planning retries explain the cause and preserve the live outcome
           return { stop() {}, check: () => invalidate(reason) }
         },
         async plan(task) {
-          attempts++
+          liveAttempts++
           task.watchFrame('screen')
           return [done]
         },
@@ -3353,9 +3375,10 @@ test('exhausted planning retries explain the cause and preserve the live outcome
       { desktop: true, mode: 'vision', quick: false },
     )
     await session.submit('Click target', { live: { settle: (result) => outcomes.push(result) } })
-    assert.equal(attempts, 3)
+    assert.equal(liveAttempts, 1)
     assert.deepEqual(actions, [])
     assert.equal(outcomes.length, 1)
+    assert.equal(outcomes[0].status, 'failed')
     assert.equal(outcomes[0].reason, 'target_changed')
     assert.equal(outcomes[0].executed, false)
     assert.equal(session.state.phase, 'error')
@@ -3947,4 +3970,92 @@ test('issue #176: revisions cannot reset hard round/step limits or inherit group
     await r2
     assert.equal(state.phase, 'done')
   }
+})
+
+test('Live proposal StalePlan fails terminally as target_changed instead of retrying into round 2 done', async () => {
+  for (const proposed of [[click], [{ name: 'mark', x: 100, y: 100 }]]) {
+    let roundsSeen = []
+    const outcomes = []
+    const { session, actions } = harness(
+      {
+        watchPlanning({ invalidate }) {
+          return { stop() {}, check: () => invalidate('target') }
+        },
+        async plan(task) {
+          roundsSeen.push(task.rounds)
+          if (task.rounds === 1) {
+            task.watchFrame('screen')
+            return proposed
+          }
+          // Mirrors planLiveProposal's post-action round: must never be reached after round 1 StalePlan.
+          return [{ name: 'done', text: '已完成实时语音操作' }]
+        },
+      },
+      { desktop: true, mode: 'vision', quick: false },
+    )
+    await session.submit('Live action', {
+      live: { actions: proposed, settle: (result) => outcomes.push(result) },
+    })
+    assert.deepEqual(roundsSeen, [1])
+    assert.deepEqual(actions, [])
+    assert.equal(session.state.phase, 'error')
+    assert.equal(outcomes.length, 1)
+    assert.equal(outcomes[0].status, 'failed')
+    assert.equal(outcomes[0].reason, 'target_changed')
+    assert.equal(outcomes[0].executed, false)
+    assert.deepEqual(outcomes[0].executedActions, [])
+  }
+})
+
+test('transient voice hold released while perform() unwinds its abort still pauses and preserves inputProgress', async () => {
+  const unwind = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let abortReason
+  const { session } = harness(
+    {
+      focusToken: () => 'editor',
+      perform: async (_action, _config, signal, _focus, _press, _ax, progress) => {
+        progress({ dispatched: 3 })
+        signal.addEventListener('abort', () => {
+          abortReason = signal.reason
+        }, { once: true })
+        entered.resolve()
+        await unwind.promise
+        throw abortReason ?? Error('aborted')
+      },
+    },
+    { desktop: true, mode: 'local', askPolicy: 'always' },
+  )
+  const run = session.submit('type "0123456789"')
+  await tick()
+  assert.equal(session.state.phase, 'review')
+  session.review(session.state.id, true)
+  await entered.promise
+
+  // Voice onset aborts the in-flight dispatch, then releases as a transient BEFORE perform() finishes unwinding.
+  const release = session.holdVoiceInput()
+  assert.ok(abortReason)
+  release()
+  assert.equal(session.voiceHold, null)
+
+  unwind.resolve()
+  await run
+
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(session.state.text, '输入已中断，请确认后重新下令')
+  assert.ok(session.task)
+  assert.equal(session.task.inputInFlight, 'type')
+  assert.deepEqual(session.task.inputProgress, {
+    dispatched: 3,
+    total: 10,
+    uncertain: false,
+    complete: false,
+  })
+  assert.equal(session.task.interruptedInput?.settled, true)
+  assert.deepEqual(session.task.interruptedInput?.progress, {
+    dispatched: 3,
+    total: 10,
+    uncertain: false,
+    complete: false,
+  })
 })

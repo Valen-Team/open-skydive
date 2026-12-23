@@ -1859,6 +1859,9 @@ async function planLiveProposal(task, signal) {
     }
     return out
   }
+  if (!task.history?.length) {
+    throw Error('目标已变化，请重新下令')
+  }
   // Post-action observation round: let Session verify screen change before done.
   if (control) {
     await observeFrame(task, signal, true)
