@@ -198,6 +198,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     env: *windows-env
+    outputs:
+      installer_sha256: ${{ steps.verify-windows.outputs.installer_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,11 +214,15 @@ jobs:
           name: windows-installer
           path: out/installers
       - name: Install as the current user, launch, and uninstall
+        id: verify-windows
         shell: pwsh
         run: |
-          $installer = Get-Item out/installers/Open-Skydive-*-windows-x64.exe
-          $hash = (Get-Content ($installer.FullName + '.sha256') -Raw).Split(' ')[0]
-          if ((Get-FileHash $installer.FullName -Algorithm SHA256).Hash -ne $hash) { throw 'Checksum mismatch' }
+          $installers = @(Get-Item out/installers/Open-Skydive-*-windows-x64.exe)
+          if ($installers.Count -ne 1) { throw "Expected 1 Windows installer, found $($installers.Count)" }
+          $installer = $installers[0]
+          $hash = (Get-Content ($installer.FullName + '.sha256') -Raw).Trim().Split()[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $hash) { throw 'Checksum mismatch' }
           if ($env:SIGN_POLICY) {
             $sig = Get-AuthenticodeSignature $installer.FullName
             Write-Host "Authenticode signature: $($sig.Status) ($($sig.SignerCertificate.Subject))"
@@ -225,6 +231,7 @@ jobs:
             }
             if (-not $sig.SignerCertificate) { throw 'Missing Authenticode signature' }
           }
+          "installer_sha256=$actualHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           $result = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer exit code $($result.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA 'Programs/Open Skydive'
@@ -430,12 +437,16 @@ jobs:
           name: mac-installers
           path: out
       - name: Build release manifest, standalone HTML and checksums
+        env:
+          VERIFIED_WINDOWS_SHA256: ${{ needs.windows.outputs.installer_sha256 }}
         run: |
           version="$(node -p "require('./package.json').version")"
           test "v${version}" = "$GITHUB_REF_NAME"
           test -s "out/Open-Skydive-${version}-windows-x64.exe.sha256"
+          test -n "$VERIFIED_WINDOWS_SHA256"
           npm run build:demo
-          node tools/release-manifest.mjs out --version "$version" --repo "$GITHUB_REPOSITORY"
+          node tools/release-manifest.mjs out --version "$version" --repo "$GITHUB_REPOSITORY" \
+            --require-sidecars --expected-sha256 "win32-x64-exe=${VERIFIED_WINDOWS_SHA256}"
           (cd out && sha256sum -c SHA256SUMS.txt)
       - name: Upload assets to GitHub Release
         env:

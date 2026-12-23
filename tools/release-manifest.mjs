@@ -64,6 +64,8 @@ export async function buildReleaseManifest({
   version = manifest.version,
   repo = 'Valen-Team/open-skydive',
   caskPath,
+  requireSidecars = false,
+  expectedSha256 = {},
 } = {}) {
   if (!VERSION_RE.test(version)) throw Error('Invalid release version: ' + version)
   if (!REPO_RE.test(repo)) throw Error('Invalid repository: ' + repo)
@@ -71,6 +73,16 @@ export async function buildReleaseManifest({
   const tag = 'v' + version
   const downloadBase = `https://github.com/${repo}/releases/download/${tag}`
   const required = releaseAssetNames(version)
+  const normalizedExpected = {}
+  for (const [key, rawDigest] of Object.entries(expectedSha256 || {})) {
+    if (key !== 'standalone-html' && !Object.hasOwn(required, key)) {
+      throw Error('Unknown expected SHA-256 asset key: ' + key)
+    }
+    if (typeof rawDigest !== 'string' || !DIGEST_RE.test(rawDigest.toLowerCase())) {
+      throw Error(`Invalid expected SHA-256 for ${key}: ${rawDigest}`)
+    }
+    normalizedExpected[key] = rawDigest.toLowerCase()
+  }
   const assets = {}
 
   for (const [key, name] of Object.entries(required)) {
@@ -79,7 +91,11 @@ export async function buildReleaseManifest({
     const digest = await sha256(file)
     const sidecar = file + '.sha256'
     if (existsSync(sidecar)) verifySidecar(sidecar, digest, name)
+    else if (requireSidecars) throw Error(`Missing required checksum sidecar for ${name}`)
     else writeFileSync(sidecar, `${digest}  ${name}\n`)
+    if (normalizedExpected[key] && digest !== normalizedExpected[key]) {
+      throw Error(`Expected SHA-256 mismatch for ${name}: got ${digest}, expected ${normalizedExpected[key]}`)
+    }
     assets[key] = {
       name,
       url: `${downloadBase}/${name}`,
@@ -94,12 +110,19 @@ export async function buildReleaseManifest({
     const sidecar = htmlFile + '.sha256'
     if (existsSync(sidecar)) verifySidecar(sidecar, digest, 'open-skydive.html')
     else writeFileSync(sidecar, `${digest}  open-skydive.html\n`)
+    if (normalizedExpected['standalone-html'] && digest !== normalizedExpected['standalone-html']) {
+      throw Error(
+        `Expected SHA-256 mismatch for open-skydive.html: got ${digest}, expected ${normalizedExpected['standalone-html']}`,
+      )
+    }
     assets['standalone-html'] = {
       name: 'open-skydive.html',
       url: `${downloadBase}/open-skydive.html`,
       sha256: digest,
       size: statSync(htmlFile).size,
     }
+  } else if (normalizedExpected['standalone-html']) {
+    throw Error('Missing release asset: open-skydive.html')
   }
 
   const latest = {
@@ -154,19 +177,32 @@ function isMain() {
 if (isMain()) {
   const args = process.argv.slice(2)
   const dir = args[0]
-  if (!dir) throw Error('Usage: node tools/release-manifest.mjs <dir> [--version X.Y.Z] [--repo owner/repo] [--cask path]')
+  if (!dir)
+    throw Error(
+      'Usage: node tools/release-manifest.mjs <dir> [--version X.Y.Z] [--repo owner/repo] [--cask path] [--require-sidecars] [--expected-sha256 key=sha256]',
+    )
   let version = manifest.version
   let repo = 'Valen-Team/open-skydive'
   let caskPath
-  for (let i = 1; i < args.length; i += 2) {
+  let requireSidecars = false
+  const expectedSha256 = {}
+  for (let i = 1; i < args.length; i++) {
     const flag = args[i]
-    const value = args[i + 1]
+    if (flag === '--require-sidecars') {
+      requireSidecars = true
+      continue
+    }
+    const value = args[++i]
     if (!value) throw Error('Missing value for ' + flag)
     if (flag === '--version') version = value
     else if (flag === '--repo') repo = value
     else if (flag === '--cask') caskPath = value
-    else throw Error('Unknown flag: ' + flag)
+    else if (flag === '--expected-sha256') {
+      const eq = value.indexOf('=')
+      if (eq <= 0) throw Error('Invalid --expected-sha256 value (expected key=sha256): ' + value)
+      expectedSha256[value.slice(0, eq)] = value.slice(eq + 1)
+    } else throw Error('Unknown flag: ' + flag)
   }
-  const latest = await buildReleaseManifest({ dir, version, repo, caskPath })
+  const latest = await buildReleaseManifest({ dir, version, repo, caskPath, requireSidecars, expectedSha256 })
   console.log(`Wrote release manifest for ${latest.tag} (${Object.keys(latest.assets).length} assets)`)
 }

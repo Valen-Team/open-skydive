@@ -58,6 +58,161 @@ test('buildReleaseManifest generates latest.json, SHA256SUMS.txt and Homebrew ca
   }
 })
 
+test('installers.yml isolates final release artifacts from unsigned Windows intermediates with identical filenames', async () => {
+  const workflowPath = join(root, '.github', 'workflows', 'installers.yml')
+  const yaml = readFileSync(workflowPath, 'utf8').replaceAll('\r\n', '\n')
+
+  const jobSection = (jobName) => {
+    const startRe = new RegExp(`^  ${jobName}:\\n`, 'm')
+    const startMatch = startRe.exec(yaml)
+    assert.ok(startMatch, `Missing ${jobName} job in installers.yml`)
+    const rest = yaml.slice(startMatch.index + startMatch[0].length)
+    const nextJob = /^  [a-z0-9-]+:\n/m.exec(rest)
+    return nextJob ? rest.slice(0, nextJob.index) : rest
+  }
+
+  const releaseJob = jobSection('release')
+  const windowsJob = jobSection('windows')
+  const windowsBuildJob = jobSection('windows-build')
+
+  // Confirm windows-build still uploads the unsigned SignPath input and the final installer.
+  assert.match(windowsBuildJob, /name:\s*windows-installer-unsigned/)
+  assert.match(windowsBuildJob, /name:\s*windows-installer\b/)
+
+  // Parse every actions/download-artifact step in the release job.
+  const downloadBlocks = [...releaseJob.matchAll(/^      - uses:\s*actions\/download-artifact@[^\n]+\n((?:        [^\n]*\n)*)/gm)]
+  assert.equal((releaseJob.match(/actions\/download-artifact@/g) || []).length, downloadBlocks.length)
+  assert.equal(downloadBlocks.length, 3, 'release job must download exactly the 3 final installer artifacts')
+
+  const downloadedNames = []
+  for (const [, block] of downloadBlocks) {
+    assert.doesNotMatch(block, /\bmerge-multiple\s*:/, 'release job must not use merge-multiple')
+    assert.doesNotMatch(block, /\bpattern\s*:/, 'release job must not use wildcard artifact patterns')
+    const nameMatch = /\bname:\s*([a-z0-9-]+)/.exec(block)
+    assert.ok(nameMatch, 'every download-artifact step in release job must specify an explicit artifact name')
+    downloadedNames.push(nameMatch[1])
+  }
+  assert.deepEqual(downloadedNames.sort(), ['linux-installers', 'mac-installers', 'windows-installer'])
+  assert.equal(downloadedNames.includes('windows-installer-unsigned'), false)
+
+  // Confirm windows job exports installer_sha256 after Authenticode verification and release job enforces it.
+  assert.match(windowsJob, /outputs:\n\s+installer_sha256:\s*\$\{\{\s*steps\.verify-windows\.outputs\.installer_sha256\s*\}\}/)
+  const authIdx = windowsJob.indexOf('Get-AuthenticodeSignature')
+  const outputIdx = windowsJob.indexOf('installer_sha256=$actualHash')
+  assert.ok(authIdx > 0 && outputIdx > authIdx, 'windows job must emit installer_sha256 only after Authenticode check')
+  assert.match(releaseJob, /VERIFIED_WINDOWS_SHA256:\s*\$\{\{\s*needs\.windows\.outputs\.installer_sha256\s*\}\}/)
+  assert.match(releaseJob, /--require-sidecars/)
+  assert.match(releaseJob, /--expected-sha256\s+"win32-x64-exe=\$\{VERIFIED_WINDOWS_SHA256\}"/)
+
+  // Simulate downloading from an artifact store where unsigned and signed Windows artifacts share the exact EXE filename.
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-release-isolation-'))
+  try {
+    const names = releaseAssetNames('0.7.0')
+    const winExeName = names['win32-x64-exe']
+    const unsignedBytes = Buffer.from('unsigned-intermediate-windows-installer')
+    const signedBytes = Buffer.from('authenticode-signed-windows-installer')
+    const unsignedSha = hexSha(unsignedBytes)
+    const signedSha = hexSha(signedBytes)
+
+    const artifactStore = {
+      'windows-installer-unsigned': {
+        [winExeName]: unsignedBytes,
+      },
+      'windows-installer': {
+        [winExeName]: signedBytes,
+        [`${winExeName}.sha256`]: Buffer.from(`${signedSha}  ${winExeName}\n`),
+      },
+      'linux-installers': {
+        [names['linux-x64-deb']]: Buffer.from('deb-payload'),
+        [`${names['linux-x64-deb']}.sha256`]: Buffer.from(`${hexSha('deb-payload')}  ${names['linux-x64-deb']}\n`),
+        [names['linux-x64-tar']]: Buffer.from('tar-payload'),
+        [`${names['linux-x64-tar']}.sha256`]: Buffer.from(`${hexSha('tar-payload')}  ${names['linux-x64-tar']}\n`),
+      },
+      'mac-installers': {
+        [names['darwin-arm64-dmg']]: Buffer.from('dmg-payload'),
+        [`${names['darwin-arm64-dmg']}.sha256`]: Buffer.from(`${hexSha('dmg-payload')}  ${names['darwin-arm64-dmg']}\n`),
+        [names['darwin-arm64-pkg']]: Buffer.from('pkg-payload'),
+        [`${names['darwin-arm64-pkg']}.sha256`]: Buffer.from(`${hexSha('pkg-payload')}  ${names['darwin-arm64-pkg']}\n`),
+      },
+    }
+
+    const outDir = join(dir, 'out')
+    mkdirSync(outDir, { recursive: true })
+    for (const artifactName of downloadedNames) {
+      for (const [fileName, content] of Object.entries(artifactStore[artifactName])) {
+        writeFileSync(join(outDir, fileName), content)
+      }
+    }
+
+    // 1. Clean isolated download succeeds and publishes the signed EXE matching Authenticode verification.
+    const latest = await buildReleaseManifest({
+      dir: outDir,
+      version: '0.7.0',
+      requireSidecars: true,
+      expectedSha256: { 'win32-x64-exe': signedSha },
+    })
+    assert.equal(latest.assets['win32-x64-exe'].sha256, signedSha)
+    assert.notEqual(latest.assets['win32-x64-exe'].sha256, unsignedSha)
+
+    // 2. CLI invocation with --require-sidecars and --expected-sha256 succeeds on the verified directory.
+    await runFile(
+      process.execPath,
+      [
+        join(root, 'tools', 'release-manifest.mjs'),
+        outDir,
+        '--version',
+        '0.7.0',
+        '--require-sidecars',
+        '--expected-sha256',
+        `win32-x64-exe=${signedSha}`,
+      ],
+      { encoding: 'utf8' },
+    )
+
+    // 3. If the unsigned EXE overwrites the signed EXE (same filename), sidecar check rejects it.
+    writeFileSync(join(outDir, winExeName), unsignedBytes)
+    await assert.rejects(
+      () =>
+        buildReleaseManifest({
+          dir: outDir,
+          version: '0.7.0',
+          requireSidecars: true,
+          expectedSha256: { 'win32-x64-exe': signedSha },
+        }),
+      /Checksum sidecar mismatch/,
+    )
+
+    // 4. Even if the sidecar is rewritten to match the unsigned EXE, expectedSha256 from Authenticode verification rejects it.
+    writeFileSync(join(outDir, `${winExeName}.sha256`), `${unsignedSha}  ${winExeName}\n`)
+    await assert.rejects(
+      () =>
+        buildReleaseManifest({
+          dir: outDir,
+          version: '0.7.0',
+          requireSidecars: true,
+          expectedSha256: { 'win32-x64-exe': signedSha },
+        }),
+      /Expected SHA-256 mismatch/,
+    )
+
+    // 5. If the Windows .sha256 sidecar is missing, requireSidecars refuses to synthesize one.
+    rmSync(join(outDir, `${winExeName}.sha256`))
+    writeFileSync(join(outDir, winExeName), signedBytes)
+    await assert.rejects(
+      () =>
+        buildReleaseManifest({
+          dir: outDir,
+          version: '0.7.0',
+          requireSidecars: true,
+          expectedSha256: { 'win32-x64-exe': signedSha },
+        }),
+      /Missing required checksum sidecar/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('in-repo Homebrew Cask matches canonical template structure', () => {
   const caskFile = join(root, 'Casks', 'open-skydive.rb')
   const actual = readFileSync(caskFile, 'utf8').replaceAll('\r\n', '\n')
