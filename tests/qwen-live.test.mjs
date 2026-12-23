@@ -611,6 +611,43 @@ test('#179: redacted paused state, utterance classification, and clearPaused wit
   assert.equal(socket.sent.filter((e) => e.type === 'response.create').length, beforeCreates)
 })
 
+test('#223: Stop and screen-share revocation retire the goal so a bare Continue cannot revive it', async (t) => {
+  for (const inputMode of ['text', 'microphone']) {
+    for (const retire of ['stop', 'revoke']) {
+      const key = inputMode + '-' + retire
+      const proposals = []
+      const { live, socket, start, finish, call, results } = await connect(
+        t,
+        { onProposeActions: (entry) => proposals.push(entry) },
+        inputMode,
+      )
+      // Speak an utterance in mic mode, or submit text in text mode.
+      const say = async (id, transcript) => {
+        if (inputMode === 'text') return start(id, transcript)
+        live.pushAudio(new Float32Array(1600).fill(0.1))
+        live.pushAudio(new Float32Array(12800))
+        await tick()
+        await socket.deliver('input_audio_buffer.committed', { item_id: id })
+        await socket.deliver('response.created', { response: { id } })
+        await socket.deliver('conversation.item.input_audio_transcription.completed', { item_id: id, transcript })
+      }
+      if (inputMode === 'microphone') live.setMicActive(true)
+      live.setScreenSharing(true)
+      await say('r1-' + key, 'Choose Completed.')
+      live.interrupt('user_interrupt')
+      if (retire === 'stop') live.dismissPaused()
+      else {
+        live.setScreenSharing(false)
+        live.setScreenSharing(true)
+      }
+      await say('r2-' + key, 'Continue.')
+      await finish('r2-' + key, [call('call-stale-' + key)])
+      assert.equal(results().at(-1).reason, 'read_only_followup', key + ': bare Continue must stay read-only')
+      assert.equal(proposals.length, 0, 'stale proposal reached the callback after ' + key)
+    }
+  }
+})
+
 test('#179: mandatory human confirmation is preserved for voice sends (messageReview)', async (t) => {
   const clicks = []
   const session = new Session(

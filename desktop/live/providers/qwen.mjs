@@ -93,6 +93,8 @@ export class QwenRealtime {
     this.paused = null
     this.readOnlyHold = false
     this.turnReadOnly = false
+    // Stop and screen-share revocation retire the goal, so a bare Continue cannot revive it.
+    this.lastGoal = ''
   }
 
   #applyUserUtterance(text) {
