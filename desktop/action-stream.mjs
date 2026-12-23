@@ -14,18 +14,19 @@ function invalid(options) {
 
 const openPlain = /^\s*\{\s*"actions"\s*:\s*\[\s*$/
 const openFenced = /^\s*```(?:json(?=\s))?\s*\{\s*"actions"\s*:\s*\[\s*$/i
-// Models may append scalar top-level fields after the actions array ({"actions":[...],"note":"..."}) — valid JSON.
-const closePlain = new RegExp(String.raw`^\s*\]\s*(?:,\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?))*\s*\}\s*(?:<\/tool_call>)?\s*$`)
-const closeFenced = new RegExp(String.raw`^\s*\]\s*(?:,\s*"(?:[^"\\]|\\.)*"\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?))*\s*\}\s*\x60\x60\x60\s*(?:<\/tool_call>)?\s*$`)
+// A few providers add a note after the array. Keep the allowlist small,
+// require JSON strings and never permit a second actions key or tool call.
+const closePlain = /^\s*\]\s*(?:,\s*"(?:note|expectedEffect)"\s*:\s*"(?:[^"\\]|\\.)*"\s*)*\}\s*$/
 
 // Scan the canonical {"actions":[...]} envelope once, allowing an optional
 // matching markdown JSON fence. Only a closed object is a preview candidate.
 // parseResult still validates the entire final plan.
-function candidates(signal, notify, controls, ax) {
+function candidates(signal, notify, controls, ax, mapCanvas) {
   let text = '',
     start = 0,
     end = 0,
     depth = 0,
+    objects = 0,
     count = 0
   let quoted = false,
     escaped = false,
@@ -50,8 +51,8 @@ function candidates(signal, notify, controls, ax) {
           depth++
           if (depth !== 2) continue
           const prefix = text.slice(end, i)
-          if (finished || count >= 8) invalid()
-          if (count) {
+          if (objects >= 8) invalid()
+          if (objects) {
             if (!/^\s*,\s*$/.test(prefix)) invalid()
           } else if (openPlain.test(prefix)) {
             fenced = false
@@ -60,6 +61,7 @@ function candidates(signal, notify, controls, ax) {
           } else {
             invalid()
           }
+          objects++
           start = i
         }
         if (c !== '}') continue
@@ -72,14 +74,11 @@ function candidates(signal, notify, controls, ax) {
         } catch {
           invalid()
         }
-        // Commentary objects such as {"name":"note","text":"..."} are not gestures; skip them.
-        if (isMetadataAction(raw)) {
-          end = i + 1
-          continue
-        }
+        if (isMetadataAction(raw)) continue
+        if (finished) invalid()
         let candidate
         try {
-          candidate = modelAction(raw, controls, ax)
+          candidate = modelAction(raw, controls, ax, mapCanvas)
         } catch (e) {
           throw new StreamError(e?.message || '模型流式响应无效')
         }
@@ -99,7 +98,8 @@ function candidates(signal, notify, controls, ax) {
       }
     },
     complete() {
-      if (!count || !(fenced ? closeFenced : closePlain).test(text.slice(end))) invalid()
+      const tail = text.slice(end).trimEnd()
+      if (!count || (fenced && !tail.endsWith('```')) || !closePlain.test(fenced ? tail.slice(0, -3) : tail)) invalid()
       return text
     },
   }
@@ -302,8 +302,8 @@ function gemini(plan) {
   }
 }
 
-function completion(signal, notify, { protocol, resolveTag, controls, ax }) {
-  const plan = resolveTag ? singleTag(signal, notify, resolveTag) : candidates(signal, notify, controls, ax)
+function completion(signal, notify, { protocol, resolveTag, controls, ax, mapCanvas }) {
+  const plan = resolveTag ? singleTag(signal, notify, resolveTag) : candidates(signal, notify, controls, ax, mapCanvas)
   const handle =
     protocol === 'responses'
       ? responses(plan)
@@ -495,7 +495,7 @@ export async function requestPlan(
   task,
   signal,
   send,
-  { protocol, resolveTag, prepare, buffered, optionalParams } = {},
+  { protocol, resolveTag, prepare, buffered, optionalParams, mapCanvas } = {},
 ) {
   // A short ID is meaningful only in the observation that started this request.
   // Keep it across streaming, transport fallback and final JSON parsing.
@@ -572,7 +572,7 @@ export async function requestPlan(
         return { res }
       }
       const data = stream
-        ? await readCompletion(res, signal, notify, { protocol, resolveTag, controls: task.controls, ax: axContext })
+        ? await readCompletion(res, signal, notify, { protocol, resolveTag, controls: task.controls, ax: axContext, mapCanvas })
         : await res.json()
       signal.throwIfAborted()
       finish(data?.usage ?? geminiUsage(data?.usageMetadata))

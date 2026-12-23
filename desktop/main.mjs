@@ -2145,10 +2145,6 @@ async function chooseRegion(options) {
   }
 }
 
-// The floating panel keeps ONE size for the whole task: resizing it on every status update
-// changed which screen pixels the panel covered and made the planner's coordinates look unstable.
-const PANEL_FIXED_HEIGHT = 245
-
 function positionPanel(height, display = control?.display ?? screen.getPrimaryDisplay()) {
   const { workArea } = display
   const width = Math.min(510, workArea.width)
@@ -2162,7 +2158,7 @@ function positionPanel(height, display = control?.display ?? screen.getPrimaryDi
         : Math.max(0, workArea.width - width - 16)),
       y: workArea.y + 14,
       width,
-      height: Math.min(PANEL_FIXED_HEIGHT, workArea.height),
+      height: Math.min(height, workArea.height),
     },
     { initial: true },
   )
@@ -2920,7 +2916,19 @@ function register() {
         case 'selectRegion':
           return await chooseRegion(data)
         case 'layout':
-          // Never resize the panel while controlling — the dock keeps its fixed 510x245 window.
+          if ((control || standby) && Number.isFinite(data)) {
+            const area = (control?.display ?? screen.getPrimaryDisplay()).workArea
+            const bounds = win.getBounds()
+            const height = Math.min(area.height, Math.max(82, Math.ceil(data)))
+            if (height !== bounds.height) {
+              applyPanelBounds(win, {
+                ...bounds,
+                height,
+                y: Math.min(bounds.y, area.y + area.height - height),
+              })
+              refreshPanelOrder()
+            }
+          }
           break
         case 'anchors':
           geometry = data

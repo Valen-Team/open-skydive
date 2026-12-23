@@ -362,71 +362,38 @@ export function sameAction(a, b) {
   )
 }
 
+// Only model replies may contain commentary. Never swallow a gesture, review
+// request or target binding by treating an object with extra keys as a note.
 const metadataActionNames = new Set(['note', 'reason', 'commentary', 'thought'])
-const metadataPayloadKeys = [
-  'x', 'y', 'x2', 'y2', 'points', 'key', 'ms', 'dx', 'dy', 'corner',
-  'width', 'height', 'target', 'ocrTarget', 'axTarget', 'label',
-]
-// Commentary objects a model may put inside the actions array (e.g. {"name":"note","text":"..."}).
-// `text` is commentary, not a gesture, so it is ignored when checking for action payload keys.
 export function isMetadataAction(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
-  if (!metadataActionNames.has(input.name)) return false
-  return metadataPayloadKeys.every((key) => input[key] == null)
+  return metadataActionNames.has(input?.name) && typeof input.text === 'string' &&
+    Object.keys(input).every((key) => key === 'name' || key === 'text')
 }
-const knownActionNames = new Set(['move', 'click', 'doubleClick', 'rightClick', 'drag', 'mark', 'arrow', 'draw', 'clear', 'scroll', 'type', 'key', 'wait', 'movePanel', 'done'])
-function aliasNum(...vals) {
-  for (const v of vals) if (Number.isFinite(v)) return v
-  return null
-}
-// Normalize invented drawing verbs (ellipse/circle/rectangle/line/curve/dot/undo...) to supported actions.
-export function actionAlias(raw) {
-  const name = String(raw.name || '').trim().toLowerCase()
-  const pts = Array.isArray(raw.points) ? raw.points : null
-  const hasPts = Boolean(pts && pts.length >= 2)
-  const x = aliasNum(raw.x, raw.cx), y = aliasNum(raw.y, raw.cy)
-  const x2 = aliasNum(raw.x2), y2 = aliasNum(raw.y2)
-  if (name === 'undo' || name === 'redo') return { ...raw, name: 'key', key: name === 'undo' ? 'primary+z' : 'primary+shift+z' }
-  if (['line', 'polyline', 'curve', 'path', 'stroke', 'freehand', 'pencil', 'pen', 'brush', 'arc', 'scribble', 'segment', 'polygon', 'drawline'].includes(name)) {
-    if (hasPts) return { ...raw, name: 'draw' }
-    if (x != null && y != null && x2 != null && y2 != null) return { ...raw, name: 'draw', points: [[x, y], [x2, y2]] }
-    return raw
+
+// Accept common shape names in model replies as overlays only. The public
+// action validator stays strict, and no alias can generate desktop input.
+function drawingAlias(raw) {
+  const { name, x, y, x2, y2 } = raw
+  const draw = (points) => ({ ...raw, name: 'draw', points })
+  if (['line', 'polyline', 'curve', 'stroke', 'path', 'segment'].includes(name))
+    return draw(raw.points ?? [[x, y], [x2, y2]])
+  if (['rectangle', 'rect', 'box'].includes(name))
+    return draw([[x, y], [x2, y], [x2, y2], [x, y2], [x, y]])
+  if (['ellipse', 'circle', 'oval'].includes(name)) {
+    const cx = number(raw.cx ?? x), cy = number(raw.cy ?? y)
+    const rx = number(raw.rx ?? raw.radius ?? raw.r, 1)
+    const ry = number(raw.ry ?? raw.radius ?? raw.r, 1)
+    return draw(Array.from({ length: 25 }, (_, i) => {
+      const angle = (i / 24) * Math.PI * 2
+      return [Math.round(cx + rx * Math.cos(angle)), Math.round(cy + ry * Math.sin(angle))]
+    }))
   }
-  if (['ellipse', 'circle', 'oval', 'drawcircle', 'drawellipse'].includes(name)) {
-    if (hasPts) return { ...raw, name: 'draw' }
-    let cx = x, cy = y, rx = aliasNum(raw.rx), ry = aliasNum(raw.ry)
-    const r = aliasNum(raw.r, raw.radius)
-    if (cx != null && cy != null && r != null && rx == null && ry == null) { rx = r; ry = r }
-    if (rx == null) { const w = aliasNum(raw.w, raw.width); if (w != null) rx = w / 2 }
-    if (ry == null) { const h = aliasNum(raw.h, raw.height); if (h != null) ry = h / 2 }
-    if (rx != null && ry == null) ry = rx
-    if (ry != null && rx == null) rx = ry
-    if (x != null && y != null && x2 != null && y2 != null) { cx = (x + x2) / 2; cy = (y + y2) / 2; rx = Math.abs(x2 - x) / 2; ry = Math.abs(y2 - y) / 2 }
-    if (cx != null && cy != null && rx != null && ry != null && rx > 0 && ry > 0) {
-      const out = []
-      for (let i = 0; i <= 24; i++) { const t = (i / 24) * Math.PI * 2; out.push([Math.round(cx + rx * Math.cos(t)), Math.round(cy + ry * Math.sin(t))]) }
-      return { ...raw, name: 'draw', points: out }
-    }
-    return raw
-  }
-  if (['rectangle', 'rect', 'box', 'square', 'drawrect', 'drawrectangle'].includes(name)) {
-    if (hasPts) return { ...raw, name: 'draw' }
-    let l = aliasNum(raw.x1, raw.left), t = aliasNum(raw.y1, raw.top), rr = aliasNum(raw.x2, raw.right), bb = aliasNum(raw.y2, raw.bottom)
-    if (l == null) l = x
-    if (t == null) t = y
-    const w = aliasNum(raw.w, raw.width), h = aliasNum(raw.h, raw.height)
-    if (l != null && t != null && rr == null && w != null) rr = l + w
-    if (l != null && t != null && bb == null && h != null) bb = t + h
-    if (l != null && t != null && rr != null && bb != null) return { ...raw, name: 'draw', points: [[l, t], [rr, t], [rr, bb], [l, bb], [l, t]] }
-    return raw
-  }
-  if (['dot', 'point'].includes(name) && x != null && y != null) return { ...raw, name: 'draw', points: [[x, y], [Math.min(1000, x + 2), y]] }
   return raw
 }
 
 export function action(input) {
   if (!input || typeof input !== 'object' || typeof input.name !== 'string') throw Error('动作格式无效')
-  if (!knownActionNames.has(input.name)) input = actionAlias(input)
+  if (input.space !== undefined) throw Error('动作格式无效')
   if (input.target !== undefined || input.observationId !== undefined) throw Error('动作包含未解析的目标标识')
   if (input[axTarget] !== undefined && !axRefs.has(input[axTarget])) throw Error('动作目标绑定无效')
   const a = { name: input.name }
@@ -494,7 +461,6 @@ export function action(input) {
     default:
       throw Error('未知的动作类型')
   }
-  if (input.space === 'canvas' && (a.name === 'draw' || a.name === 'drag' || a.name === 'arrow')) a.space = 'canvas'
   if (['mark', 'arrow', 'draw'].includes(a.name)) {
     a.color = colors.has(input.color) ? input.color : 'blue'
     if (input.label) a.label = string(input.label, 100)
@@ -520,12 +486,19 @@ export function action(input) {
 
 // Resolve both the streamed proposal and the final plan against the same
 // local observation. Canvas `controls` and desktop `axContext` stay isolated.
-export function modelAction(input, controls, axContext) {
+export function modelAction(input, controls, axContext, mapCanvas) {
   if (!input || typeof input !== 'object' || typeof input.name !== 'string') throw Error('动作格式无效')
   if (axContext != null && !isAxContext(axContext)) throw Error('无效的无障碍观测上下文')
   const ax = axContext ?? (isAxContext(controls) ? controls : null)
   const canvasControls = ax === controls ? null : controls
 
+  input = drawingAlias(input)
+  if (input.space === 'canvas') {
+    if (!mapCanvas || !['drag', 'arrow', 'draw'].includes(input.name)) throw Error('动作格式无效')
+    const { space, ...stroke } = input
+    // Validate both the local input and its projection before review.
+    return action(mapCanvas(action(stroke)))
+  }
   if (input.target != null) {
     if (ax) {
       if (!axSupportedGestures.has(input.name)) throw Error('当前动作不支持无障碍目标标识')
@@ -575,7 +548,7 @@ export function modelAction(input, controls, axContext) {
   return action(input)
 }
 
-export function parseResult(response, controls, axContext) {
+export function parseResult(response, controls, axContext, mapCanvas) {
   const raw = String(response)
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -586,11 +559,12 @@ export function parseResult(response, controls, axContext) {
   } catch {
     throw Error('模型没有返回有效的 JSON 动作，已停止')
   }
-  if (Array.isArray(data?.actions)) data.actions = data.actions.filter((input) => !isMetadataAction(input))
   if (!Array.isArray(data?.actions) || !data.actions.length || data.actions.length > 8) {
     throw Error('每次必须返回 1 到 8 个动作')
   }
-  const list = data.actions.map((input) => modelAction(input, controls, axContext))
+  const items = data.actions.filter((input) => !isMetadataAction(input))
+  if (!items.length) throw Error('每次必须返回 1 到 8 个动作')
+  const list = items.map((input) => modelAction(input, controls, axContext, mapCanvas))
   if (list.slice(0, -1).some((a) => a.name === 'done')) throw Error('结束动作必须排在最后')
   return list
 }
