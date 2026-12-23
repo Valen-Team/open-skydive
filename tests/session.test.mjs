@@ -1545,6 +1545,358 @@ test('a manual edit in the editor fixture keeps recovery paused without another 
   assert.equal(calls, 1)
 })
 
+test('read-only question followed by spoken correction verifies completed input just like resume and never duplicates it', async () => {
+  for (const pathKind of ['resume', 'spoken-correction', 'two-step-revise']) {
+    const editor = createRecoveryEditor()
+    const verifier = editor.createVerifier()
+    let checkCalls = 0
+    const offeredTexts = []
+    let heldAck = null
+    const { session } = harness(
+      {
+        focusToken: () => editor.getFocusToken(),
+        plan: ({ rounds, observe, validationFeedback }) => {
+          observe({ hash: String(rounds) })
+          if (validationFeedback) return [done]
+          // Mock planner proposes the original text again after recovery.
+          return [{ name: 'type', text: '项目计划' }, done]
+        },
+        perform: editor.createPerformHandler((handle) => {
+          if (editor.getRecord().typePerformCount === 1) {
+            handle.applyAll()
+            session.takeOver()
+            heldAck = handle
+            return
+          }
+          handle.applyAll()
+          handle.resolve()
+        }),
+        captureInputRecovery: ({ action, focus, authorization, signal }) =>
+          verifier.capture({
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: focus },
+            scope: { shared: true },
+            expectedText: action.text,
+            signal,
+          }),
+        checkInputRecovery: ({ token, authorization }, signal) => {
+          checkCalls++
+          return verifier.check({
+            token,
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: editor.getFocusToken() },
+            scope: { shared: true },
+            signal,
+          })
+        },
+        releaseInputRecovery: (token) => verifier.release(token),
+      },
+      { mode: 'vision', desktop: true, reviseGoal: true },
+    )
+
+    const work = session.submit('输入项目计划')
+    await tick()
+    assert.equal(session.state.phase, 'review', pathKind)
+    session.review(session.state.id, true, { verifyInput: true })
+    await tick()
+    assert.ok(heldAck, pathKind)
+    heldAck.resolve()
+    await work
+    assert.equal(session.state.phase, 'paused', pathKind)
+    assert.equal(editor.getText(), '项目计划', pathKind)
+
+    // Ask a read-only question while paused.
+    await session.submit('What did you just do?', { voice: true })
+    assert.equal(session.state.phase, 'paused', pathKind)
+
+    const origAsk = session.ask.bind(session)
+    session.ask = (action, ...rest) => {
+      if (action?.name === 'type') offeredTexts.push(action.text)
+      return origAsk(action, ...rest)
+    }
+
+    if (pathKind === 'resume') {
+      await session.resume()
+    } else if (pathKind === 'spoken-correction') {
+      await session.submit('改口：保留原文，补充备注，不要发送', { voice: true })
+    } else {
+      await session.submit('改口', { voice: true })
+      assert.equal(session.state.phase, 'paused', pathKind)
+      await session.submit('保留原文，补充备注，不要发送', { voice: true })
+    }
+
+    assert.equal(checkCalls, 1, `${pathKind}: expected 1 field check before planning`)
+    assert.deepEqual(offeredTexts, [], `${pathKind}: known complete text must never be proposed again`)
+    assert.equal(editor.getText(), '项目计划', `${pathKind}: editor must contain one copy`)
+    assert.equal(editor.getRecord().typePerformCount, 1, `${pathKind}: no second type perform`)
+    assert.equal(editor.getRecord().sendCount, 0, `${pathKind}: never sends`)
+    verifier.dispose()
+  }
+})
+
+test('spoken correction after partial prefix offers only the missing suffix, and manual edit or expired evidence stays paused', async () => {
+  // 1. Partial prefix: offer only the unambiguous missing suffix for fresh approval.
+  {
+    const editor = createRecoveryEditor()
+    const verifier = editor.createVerifier()
+    let heldAck = null
+    const { session } = harness(
+      {
+        focusToken: () => editor.getFocusToken(),
+        plan: ({ rounds, observe }) => {
+          observe({ hash: String(rounds) })
+          return rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done]
+        },
+        perform: editor.createPerformHandler((handle) => {
+          if (editor.getRecord().typePerformCount === 1) {
+            handle.applyPrefix(2)
+            session.takeOver()
+            heldAck = handle
+            return
+          }
+          handle.applyAll()
+          handle.resolve()
+        }),
+        captureInputRecovery: ({ action, focus, authorization, signal }) =>
+          verifier.capture({
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: focus },
+            scope: { shared: true },
+            expectedText: action.text,
+            signal,
+          }),
+        checkInputRecovery: ({ token, authorization }, signal) =>
+          verifier.check({
+            token,
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: editor.getFocusToken() },
+            scope: { shared: true },
+            signal,
+          }),
+        releaseInputRecovery: (token) => verifier.release(token),
+      },
+      { mode: 'vision', desktop: true, reviseGoal: true },
+    )
+
+    const work = session.submit('输入项目计划')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await tick()
+    heldAck.resolve()
+    await work
+    assert.equal(editor.getText(), '项目')
+
+    await session.submit('What did you just do?', { voice: true })
+    const revised = session.submit('改口：保留原文，补充备注，不要发送', { voice: true })
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    assert.match(session.state.text, /计划/)
+    assert.doesNotMatch(session.state.text, /项目计划/)
+    assert.equal(session.state.review, '只补输经核验缺少的文字')
+    session.review(session.state.id, true)
+    await revised
+    assert.equal(editor.getText(), '项目计划')
+    assert.equal(editor.getRecord().typePerformCount, 2)
+    assert.equal(editor.getRecord().sendCount, 0)
+    verifier.dispose()
+  }
+
+  // 2. Manual edit or expired evidence: preserve edit and stay paused with zero new inputs.
+  for (const mode of ['manual-edit', 'expired-evidence']) {
+    const editor = createRecoveryEditor()
+    const verifier = editor.createVerifier()
+    let heldAck = null
+    let capturedToken = null
+    const { session } = harness(
+      {
+        focusToken: () => editor.getFocusToken(),
+        plan: ({ rounds, observe }) => {
+          observe({ hash: String(rounds) })
+          return [{ name: 'type', text: '项目计划' }, done]
+        },
+        perform: editor.createPerformHandler((handle) => {
+          handle.applyPrefix(2)
+          session.takeOver()
+          heldAck = handle
+        }),
+        captureInputRecovery: async ({ action, focus, authorization, signal }) => {
+          const cap = await verifier.capture({
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: focus },
+            scope: { shared: true },
+            expectedText: action.text,
+            signal,
+          })
+          capturedToken = cap.token
+          return cap
+        },
+        checkInputRecovery: ({ token, authorization }, signal) =>
+          verifier.check({
+            token,
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: editor.getFocusToken() },
+            scope: { shared: true },
+            signal,
+          }),
+        releaseInputRecovery: (token) => verifier.release(token),
+      },
+      { mode: 'vision', desktop: true, reviseGoal: true },
+    )
+
+    const work = session.submit('输入项目计划')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await tick()
+    heldAck.resolve()
+    await work
+    editor.replaceText('手动改过的标题')
+    if (mode === 'expired-evidence') verifier.release(capturedToken)
+
+    await session.submit('What did you just do?', { voice: true })
+    await session.submit('改口：保留原文，补充备注，不要发送', { voice: true })
+    assert.equal(session.state.phase, 'paused', mode)
+    assert.equal(session.state.recovery?.status, 'uncertain', mode)
+    assert.equal(editor.getText(), '手动改过的标题', mode)
+    assert.equal(editor.getRecord().typePerformCount, 1, mode)
+    assert.equal(editor.getRecord().sendCount, 0, mode)
+    verifier.dispose()
+  }
+})
+
+test('new instruction never inherits previous approval and Stop cancels pending verification during spoken correction', async () => {
+  // 1. New instruction releases old recovery token and requires fresh approval.
+  {
+    const editor = createRecoveryEditor()
+    const verifier = editor.createVerifier()
+    let heldAck = null
+    let checkCalls = 0
+    let releaseCalls = 0
+    const { session } = harness(
+      {
+        focusToken: () => editor.getFocusToken(),
+        plan: ({ goal, rounds, observe }) => {
+          observe({ hash: `${goal}-${rounds}` })
+          if (rounds > 1) return [done]
+          return [{ name: 'type', text: goal.includes('周报') ? '本周总结' : '项目计划' }, done]
+        },
+        perform: editor.createPerformHandler((handle) => {
+          if (editor.getRecord().typePerformCount === 1) {
+            handle.applyAll()
+            session.takeOver()
+            heldAck = handle
+            return
+          }
+          handle.applyAll()
+          handle.resolve()
+        }),
+        captureInputRecovery: ({ action, focus, authorization, signal }) =>
+          verifier.capture({
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: focus },
+            scope: { shared: true },
+            expectedText: action.text,
+            signal,
+          }),
+        checkInputRecovery: ({ token, authorization }, signal) => {
+          checkCalls++
+          return verifier.check({
+            token,
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: editor.getFocusToken() },
+            scope: { shared: true },
+            signal,
+          })
+        },
+        releaseInputRecovery: (token) => {
+          releaseCalls++
+          return verifier.release(token)
+        },
+      },
+      { mode: 'vision', desktop: true, reviseGoal: true },
+    )
+
+    const work = session.submit('输入项目计划')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await tick()
+    heldAck.resolve()
+    await work
+
+    const next = session.submit('新任务：写周报')
+    await tick()
+    assert.equal(releaseCalls, 1)
+    assert.equal(checkCalls, 0)
+    assert.equal(session.state.phase, 'review')
+    assert.match(session.state.text, /本周总结/)
+    session.stop()
+    await next
+    assert.equal(editor.getRecord().typePerformCount, 1)
+    verifier.dispose()
+  }
+
+  // 2. Stop remains effective while verification is pending during spoken correction.
+  {
+    const editor = createRecoveryEditor()
+    const verifier = editor.createVerifier()
+    let heldAck = null
+    const pendingCheck = Promise.withResolvers()
+    let checkSignal = null
+    let releaseCalls = 0
+    const { session } = harness(
+      {
+        focusToken: () => editor.getFocusToken(),
+        plan: ({ rounds, observe }) => {
+          observe({ hash: String(rounds) })
+          return [{ name: 'type', text: '项目计划' }, done]
+        },
+        perform: editor.createPerformHandler((handle) => {
+          handle.applyPrefix(2)
+          session.takeOver()
+          heldAck = handle
+        }),
+        captureInputRecovery: ({ action, focus, authorization, signal }) =>
+          verifier.capture({
+            authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+            window: { focusToken: focus },
+            scope: { shared: true },
+            expectedText: action.text,
+            signal,
+          }),
+        checkInputRecovery: (_, signal) => {
+          checkSignal = signal
+          return pendingCheck.promise
+        },
+        releaseInputRecovery: (token) => {
+          releaseCalls++
+          return verifier.release(token)
+        },
+      },
+      { mode: 'vision', desktop: true, reviseGoal: true },
+    )
+
+    const work = session.submit('输入项目计划')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await tick()
+    heldAck.resolve()
+    await work
+
+    const revised = session.submit('改口：保留原文，补充备注，不要发送', { voice: true })
+    await tick()
+    assert.ok(checkSignal && !checkSignal.aborted)
+    session.stop()
+    assert.equal(checkSignal.aborted, true)
+    assert.equal(releaseCalls, 1)
+    assert.equal(session.state.phase, 'idle')
+    assert.equal(session.task, null)
+    pendingCheck.resolve({ status: 'prefix', prefixLength: 2 })
+    await revised
+    assert.equal(session.state.phase, 'idle')
+    assert.equal(editor.getRecord().typePerformCount, 1)
+    verifier.dispose()
+  }
+})
+
 test('takeover while re-observing cannot turn a stale confirmation into a second click', async () => {
   const hold = Promise.withResolvers(),
     started = Promise.withResolvers()

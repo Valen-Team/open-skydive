@@ -886,15 +886,18 @@ export class Session {
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
-      if (reason !== 'takeover' || !this.task.inputInFlight) {
+      const keepRecovery =
+        (reason === 'takeover' || reason === 'revise' || reason === 'revise-wait') &&
+        Boolean(this.task.inputInFlight || this.task.interruptedInput)
+      if (!keepRecovery) {
         const token = this.task.interruptedInput?.token ?? this.task.inputRecoveryToken
         if (token != null) this.host.releaseInputRecovery?.(token)
         this.task.interruptedInput = null
         this.task.inputRecoveryToken = null
         this.task.inputRecoveryAuth = null
       }
-      if (reason === 'takeover' && this.task.inputInFlight &&
-          this.task.dispatchedAction && !this.task.interruptedInput) {
+      if ((reason === 'takeover' || reason === 'revise' || reason === 'revise-wait') &&
+          this.task.inputInFlight && this.task.dispatchedAction && !this.task.interruptedInput) {
         this.task.interruptedInput = {
           action: this.task.dispatchedAction,
           progress: this.task.inputProgress ? { ...this.task.inputProgress } : null,
@@ -1091,9 +1094,9 @@ export class Session {
     return this.advance()
   }
 
-  async recoverInterruptedInput() {
+  async recoverInterruptedInput({ allowActive = false } = {}) {
     const task = this.task
-    if (!task || this.state.phase !== 'paused' || task.recovering) return
+    if (!task || (!allowActive && this.state.phase !== 'paused') || task.recovering) return
     const interrupted = task.interruptedInput
     if (!interrupted?.settled || !interrupted.action) {
       this.update('paused', '原操作结果尚未确认，请检查后继续', { recovery: { status: 'uncertain' } })
@@ -1112,7 +1115,7 @@ export class Session {
         controller.signal,
       )
       controller.signal.throwIfAborted()
-      if (this.task !== task || this.state.phase !== 'paused') return
+      if (this.task !== task || (!allowActive && this.state.phase !== 'paused')) return
       if (evidence?.status === 'prefix' && Number.isInteger(evidence.prefixLength)) {
         const chars = Array.from(interrupted.action.text)
         const prefixLength = evidence.prefixLength
@@ -1175,6 +1178,7 @@ export class Session {
       task.sensitiveDraft ||= needsDraftReview(interrupted.action.text) || needsDraftReview(justTypedDraft(task.history, true))
       task.inputInFlight = null
       task.inputProgress = null
+      task.unresolvedInput = null
       if (interrupted.token != null) this.host.releaseInputRecovery?.(interrupted.token)
       task.inputRecoveryToken = null
       task.inputRecoveryAuth = null
@@ -1510,7 +1514,7 @@ export class Session {
       if (JSON.stringify(modelGoal(goal, revisions)).length > 2500)
         return this.stop('改口后的任务太长，请重新输入完整要求')
     }
-    this.interrupt('superseded')
+    this.interrupt(revisions ? 'revise' : 'superseded')
     if (prev && !revisions) this.remember(prev, '已被新指令打断')
     const previous = this.scroll
     this.scroll = null
@@ -1543,6 +1547,11 @@ export class Session {
     const unresolvedInput = revisions
       ? (prev.inputInFlight ? String(prev.inputInFlight) : prev.unresolvedInput)
       : undefined
+    const carriedInterrupted = revisions && prev.interruptedInput ? prev.interruptedInput : null
+    const carriedInputInFlight = revisions ? (prev.inputInFlight ?? null) : null
+    const carriedInputProgress = revisions && prev.inputProgress ? { ...prev.inputProgress } : null
+    const carriedRecoveryToken = revisions ? (prev.inputRecoveryToken ?? carriedInterrupted?.token ?? null) : null
+    const carriedRecoveryAuth = revisions ? (prev.inputRecoveryAuth ?? carriedInterrupted?.authorization ?? null) : null
     this.task = {
       activity: (voice && !revisions && !navigation && voiceActivity) || new Activity(),
       goal,
@@ -1551,6 +1560,11 @@ export class Session {
       ...(revisions && { revisionTargetVerified: false }),
       ...(revisions && prev.axLabels?.size ? { axLabels: new Set(prev.axLabels) } : {}),
       ...(unresolvedInput && { unresolvedInput }),
+      ...(carriedInterrupted && { interruptedInput: carriedInterrupted }),
+      ...(carriedInputInFlight && { inputInFlight: carriedInputInFlight }),
+      ...(carriedInputProgress && { inputProgress: carriedInputProgress }),
+      ...(carriedRecoveryToken != null && { inputRecoveryToken: carriedRecoveryToken }),
+      ...(carriedRecoveryAuth && { inputRecoveryAuth: carriedRecoveryAuth }),
       voice: Boolean(voice || live),
       flow: revisions || navigation || live || walkthrough ? undefined : flow,
       ...(walkthrough && { walkthrough: true, completedSteps: [] }),
@@ -1581,6 +1595,9 @@ export class Session {
     if (revisions) {
       prev.activity.interruptStep()
       this.task.activity.timeline = prev.activity.report().timeline
+      if (this.task.interruptedInput || this.task.inputInFlight) {
+        return this.recoverInterruptedInput({ allowActive: true })
+      }
     }
     return this.advance(previous)
   }
