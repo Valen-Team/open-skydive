@@ -795,7 +795,9 @@ const messageReview = { recipient: 'Alex', text: draft.text }
 const sendClick = { name: 'click', x: 910, y: 920, messageReview }
 const sendEnter = { name: 'key', key: 'enter', messageReview }
 
-async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = false, flow = undefined, label = 'Send' } = {}) {
+async function runDualTurbo(steps, {
+  vote = () => 'low', veto = false, voice = false, goal = 'Reply Hello to Alex and send', flow, label = 'Send',
+} = {}) {
   const performed = [], reviews = [], checked = [], requests = []
   const decide = async ({ input, questions }) => {
     requests.push({ input, question: questions[0] })
@@ -838,7 +840,7 @@ async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = f
     false,
     true,
   )
-  await session.submit('Reply Hello to Alex and send', { voice, flow })
+  await session.submit(goal, { voice, flow })
   return { performed, reviews, checked, requests, state: session.state }
 }
 
@@ -859,11 +861,29 @@ test('Dual Turbo checks each gesture and uses a fresh risk vote for a matching t
   }
 })
 
+test('Dual Turbo verifies a completed spoken send without disclosing the transcript or draft', async () => {
+  for (const send of [sendClick, sendEnter]) {
+    const options = { voice: true, goal: 'Send Hello to Alex' }
+    const { performed, reviews, checked, requests } = await runDualTurbo([draft, send], options)
+    assert.deepEqual(performed, ['type', send.name])
+    assert.deepEqual(reviews, [])
+    assert.deepEqual(checked, send === sendClick ? ['click'] : [])
+    assert.match(requests.at(-1).question.instructions, /Turbo mode/i)
+    assert.doesNotMatch(JSON.stringify(requests), /Hello|Alex/)
+    const denied = await runDualTurbo([draft, send], { ...options, vote: (a) => a.type === 'type' ? 'low' : 'needs_review' })
+    assert.deepEqual(denied.performed, ['type'])
+    assert.equal(denied.reviews.length, 1)
+  }
+})
+
 test('Dual Turbo keeps sends local when the draft or target fails the safety checks', async () => {
   for (const [steps, options] of [
     [[sendClick]],
     [[{ ...draft, text: 'Different' }, sendClick]],
-    [[draft, sendEnter], { voice: true, flow: {} }],
+    [[draft, sendEnter], { voice: true }],
+    [[draft, sendClick], { voice: true }],
+    [[draft, sendEnter], { voice: true, goal: 'Send Hello to Alex', flow: {} }],
+    [[draft, { ...sendClick, review: 'Please confirm sending this message.' }], { voice: true, goal: 'Send Hello to Alex' }],
     [[draft, sendClick], { label: 'Delete' }],
     [[draft, { name: 'click', x: sendClick.x, y: sendClick.y }]],
     [[draft, { ...sendClick, messageReview: { ...messageReview, recipient: 'All staff' } }]],

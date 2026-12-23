@@ -27,6 +27,7 @@ import {
   isSensitiveLabel,
   isSensitiveRole,
   isValidAskPolicy,
+  matchesVoiceSendRequest,
   needsDraftReview,
 } from './safety-floor.mjs'
 import { containsSecretOrSensitive, isSameFocusOwner, suggestWorkflow } from './workflows.mjs'
@@ -877,6 +878,7 @@ export class Session {
     const prev = this.task.lastObservedFocus !== undefined ? this.task.lastObservedFocus : this.task.focus
     if (prev !== undefined && focus !== prev) {
       this.task.focusEpoch = (this.task.focusEpoch ?? 0) + 1
+      if (this.task.voiceSendEligible && justTypedDraft(this.task.history)) this.task.voiceSendEligible = false
       this.task.verifiedTarget = null
     }
     this.task.lastObservedFocus = focus
@@ -944,6 +946,7 @@ export class Session {
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
+      this.task.voiceSendEligible = false
       const keepRecovery =
         (reason === 'takeover' || reason === 'revise' || reason === 'revise-wait') &&
         Boolean(this.task.inputInFlight || this.task.interruptedInput)
@@ -1652,6 +1655,8 @@ export class Session {
       ...(carriedRecoveryToken != null && { inputRecoveryToken: carriedRecoveryToken }),
       ...(carriedRecoveryAuth && { inputRecoveryAuth: carriedRecoveryAuth }),
       voice: Boolean(voice || live),
+      // Streaming tasks can lose their flow on resume. Never infer completion from !task.flow.
+      voiceSendEligible: Boolean(voice && !live && !flow && !revisions && !navigation && !walkthrough),
       flow: revisions || navigation || live || walkthrough ? undefined : flow,
       ...(walkthrough && { walkthrough: true, completedSteps: [] }),
       ...(live && { live, liveSource: live.provider || 'gemini-live' }),
@@ -2490,8 +2495,13 @@ export class Session {
           task.axContext.hitsProtected(toPoint(act, axArea))
         )
       }
+      const draft = explicitPolicy === 'turbo' && a.messageReview ? justTypedDraft(task.history, true) : ''
       const sendContext = {
-        draft: explicitPolicy === 'turbo' && a.messageReview ? justTypedDraft(task.history, true) : '',
+        draft,
+        voiceSend: Boolean(
+          task.voiceSendEligible && draft && task.history.findLast(isInput)?.[actionFocus] === focus &&
+          justTypedDraft(task.history) === draft && matchesVoiceSendRequest(task.goal, a.messageReview),
+        ),
         previousSend: task.previousSend,
         sensitiveDraft: task.sensitiveDraft,
         multilineDraft: task.multilineDraft,
@@ -3055,6 +3065,7 @@ export class Session {
         } else if (a.name === 'key' && a.key === 'shift+enter') {
           task.multilineDraft = true
         } else if (isSendAction(a, approvalContext)) {
+          task.voiceSendEligible = false
           task.previousSend = true
           task.sensitiveDraft = false
           task.multilineDraft = false

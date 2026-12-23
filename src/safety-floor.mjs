@@ -190,10 +190,6 @@ const isPlainSend = (s) =>
   /^(?:send(?: message)?|发送(?:消息)?)(?:\s*[(（]\s*(?:enter|return|回车|⌘\+?↵|ctrl\+?↵)\s*[)）])?$/i.test(s.trim())
 const RISKY_PROSE_SEND_RE =
   /\bsend\s+(?:money|funds|payment|to\s+(?:all|everyone))\b|发送红包|发送给(?:所有人|全体成员|全员)|发给(?:所有人|全体成员|全员)/i
-// Purely redundant boilerplate "confirm sending this message" attached alongside
-// messageReview on an ordinary chat send (never matches real warnings/risks).
-const GENERIC_MESSAGE_SEND_REVIEW_RE =
-  /^(?:(?:请)?(?:先)?(?:确认|核对)(?:一下)?(?:发送|发出)(?:这条|此|该|当前)?消息|(?:发送|发出)(?:这条|此|该)?消息前(?:请)?确认|(?:please\s+)?confirm\s+send(?:ing)?(?:\s+(?:this|the)\s+message)?)[。.!！]*$/i
 const mentionsEveryone = (s) => /@(?:everyone\b|here\b|channel\b|all\b|所有人|全体成员|全员)/i.test(s)
 const bulkRecipient = (s) => mentionsEveryone(s) || /^(?:everyone|all (?:staff|members|employees)|所有人|全体成员|全员)$/i.test(s.trim())
 const sensitiveText = (s) => looksLikeSecretText(s) || isSensitiveLabel(s)
@@ -202,6 +198,18 @@ function isRiskySendProse(text) {
   if (RISKY_PROSE_SEND_RE.test(text) || /\btransfer\b/i.test(text) || mentionsEveryone(text)) return true
   const stripped = text.replace(/\bsend(?:ing)?\b/gi, ' ').replace(/发送/g, ' ')
   return isHighRiskText(stripped)
+}
+
+// Parse the spoken command independently of the planner. Preserve the exact
+// draft (including case-sensitive URLs) and fall back to review on ambiguity.
+export function matchesVoiceSendRequest(goal, { recipient, text }) {
+  const request = goal.replace(/^(?:please\s+|请(?:帮我)?|帮我)/i, '').trim()
+  const command = /^给(?<recipient>.+?)发送(?<text>.+)$/.exec(request) ??
+    /^send (?<text>.+?) to (?<recipient>.+?)\.?$/i.exec(request) ??
+    /^envía (?<text>.+?) a (?<recipient>.+?)\.?$/i.exec(request)
+  if (!command || command.groups.recipient !== recipient || command.groups.text !== text) return false
+  if (isRiskySendProse(request) || request.match(/\b(?:send|envía)\b|发送/gi)?.length !== 1) return false
+  return !/\b(?:and|or|to|y|o|todos|todas)\b| a |[和与及或、,，;；&+\/]/i.test(recipient)
 }
 
 // Benign chat composer placeholders (e.g. Feishu "发送给 丁晟元", Slack/Discord
@@ -347,7 +355,10 @@ export function assessSafetyFloor(a, ctx = {}) {
   if (!a || typeof a !== 'object') return { blocked: true, reason: 'risk-unknown', message: FLOOR_MESSAGES['risk-unknown'] }
   const isFlow = Boolean(ctx.flow || ctx.workflow)
   const submit = a.name === 'key' && isSubmitKey(a.key)
-  const turboSession = Boolean(ctx.allowTurboSend && !isFlow && !ctx.live && !ctx.local && !ctx.external)
+  const voiceMatch = ctx.voiceSend === true && ctx.draft && ctx.draft === a.messageReview?.text
+  const turboSession = Boolean(
+    ctx.allowTurboSend && (!ctx.voice || voiceMatch) && !isFlow && !ctx.live && !ctx.local && !ctx.external,
+  )
   const turboSend = turboSession && (a.name === 'click' || submit)
   if (a.messageReview) {
     const { recipient, text } = a.messageReview
@@ -359,9 +370,7 @@ export function assessSafetyFloor(a, ctx = {}) {
       return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
     }
   }
-  if (a.review && !(turboSend && a.messageReview && GENERIC_MESSAGE_SEND_REVIEW_RE.test(a.review.trim()))) {
-    return { blocked: true, reason: 'explicit-review', message: a.review }
-  }
+  if (a.review) return { blocked: true, reason: 'explicit-review', message: a.review }
   if (ctx.protectedHit) return { blocked: true, reason: 'protected-rect', message: FLOOR_MESSAGES['protected-rect'] }
   if (ctx.nearProtected) {
     return {
@@ -517,6 +526,7 @@ export function canUseTurboSend(config, ctx = {}, { ignoreRisk = false } = {}) {
       (ignoreRisk || ctx.risk !== 'unknown') &&
       !ctx.local &&
       !ctx.external &&
+      (!ctx.voice || (config.turboAutoSend === true && ctx.voiceSend === true && !!ctx.draft)) &&
       !ctx.live &&
       !isFlow,
   )
@@ -552,7 +562,7 @@ export function evaluateApproval(a, config, ctx = {}) {
   // Stage ②: Unwaivable safety floor across all three policies.
   // Session-only Turbo permits ordinary message sends while still enforcing
   // password/secret, terminal, protected, destructive, payment, publish and auth gates.
-  // Workflow replays / streaming voice flows (flow: true) and live sessions NEVER receive Turbo auto-send.
+  // Only a completed voice command bound to this exact draft can qualify.
   const floor = assessSafetyFloor(a, { ...ctx, flow: isFlow, allowTurboSend })
   if (floor.blocked) {
     return {
@@ -701,7 +711,7 @@ export function evaluateApproval(a, config, ctx = {}) {
   }
 
   // Turbo policy (session-only, Single or Dual desktop vision):
-  // Runs ordinary interactions, message sends, and Enter/Shift+Enter automatically.
+  // Bare submit keys outside a verified search field stay gated for voice commands.
   // In Dual mode, clicks still require independent reviewer cross-check, and when
   // fastDecision is enabled every action still requires a verified low-risk verdict.
   // Hard safety floor still blocks flagged reviews, protectedRects, sensitive/secret

@@ -3770,7 +3770,9 @@ test('exhausted planning retries explain the cause and live proposals fail immed
 const sendMessage = (text) => ({ name: 'click', x: 967, y: 967, messageReview: { recipient: 'Team', text } })
 const typeDraft = (text) => ({ name: 'type', text })
 
-async function runClickSequence(steps, { recover, approve = () => true, askPolicy = 'turbo' } = {}) {
+async function runClickSequence(steps, {
+  recover, approve = () => true, askPolicy = 'turbo', voice = false, goal = 'Reply to messages',
+} = {}) {
   const reviews = []
   const feedback = []
   const { session, actions } = harness({
@@ -3783,15 +3785,76 @@ async function runClickSequence(steps, { recover, approve = () => true, askPolic
       }
       return [steps[task.history.length] ?? done]
     },
-  }, { desktop: true, mode: 'vision', askPolicy, quick: false })
+  }, { desktop: true, mode: 'vision', askPolicy, turboAutoSend: askPolicy === 'turbo', quick: false })
   session.publish = (state) => {
     if (state.phase !== 'review') return
     reviews.push(state)
     queueMicrotask(() => session.review(state.id, approve(state)))
   }
-  await session.submit('Reply to messages')
+  await session.submit(goal, { voice })
   return { actions, reviews, feedback, state: session.state }
 }
+
+test('Turbo sends once for an explicit completed voice request with a matching local draft', async () => {
+  for (const [goal, recipient, text] of [
+    ['请给小李发送晚上好。', '小李', '晚上好。'],
+    ['Please send Hello to Alex.', 'Alex', 'Hello'],
+    ['Envía Hola a Ana', 'Ana', 'Hola'],
+  ]) {
+    const messageReview = { recipient, text }
+    const enter = { name: 'key', key: 'enter', messageReview }
+    const send = { ...sendMessage(text), messageReview }
+    for (const action of [enter, send]) {
+      const { actions, reviews } = await runClickSequence(
+        [typeDraft(text), action, typeDraft(text), enter],
+        { voice: true, goal, approve: () => false },
+      )
+      assert.deepEqual(actions.map((a) => a.name), ['type', action.name, 'type'], goal)
+      assert.deepEqual(reviews.map((r) => r.messageReview), [messageReview])
+    }
+  }
+})
+
+test('Turbo never reconstructs voice consent from altered text or multiple recipients', async () => {
+  for (const [goal, recipient, text] of [
+    ['Send https://example.org/A to Alex', 'Alex', 'https://example.org/a'],
+    ['Send Hi to Alex and send Bye to Bob', 'Bob', 'Hi to Alex and send Bye'],
+    ['给小李发送你好再给小王发送晚安', '小李', '你好再给小王发送晚安'],
+    ['给小李和小王发送你好', '小李和小王', '你好'],
+    ['Send Hi to Alex and Bob', 'Alex and Bob', 'Hi'],
+    ['Envía Hola a Ana y Luis', 'Ana y Luis', 'Hola'],
+  ]) {
+    const send = { name: 'key', key: 'enter', messageReview: { recipient, text } }
+    const { actions, reviews } = await runClickSequence(
+      [typeDraft(text), send], { voice: true, goal, approve: () => false },
+    )
+    assert.deepEqual(actions.map((a) => a.name), ['type'], goal)
+    assert.deepEqual(reviews.map((r) => r.messageReview), [send.messageReview], goal)
+  }
+})
+
+test('Turbo waits for confirmation on ambiguous, stale, edited or explicitly flagged voice sends', async () => {
+  const goal = 'Send Hello to Team'
+  const draft = typeDraft('Hello')
+  const send = sendMessage('Hello')
+  for (const [request, steps] of [
+    ['Draft Hello to Team', [draft, send]],
+    ['Do not send Hello to Team', [draft, send]],
+    ['Send Hello to Alex', [draft, send]],
+    ['Send Goodbye to Team', [draft, send]],
+    [goal, [send]],
+    [goal, [typeDraft('Other'), send]],
+    [goal, [draft, { name: 'key', key: 'left' }, send]],
+    [goal, [draft, { ...send, review: '请确认发送这条消息。' }]],
+    [goal, [draft, { name: 'key', key: 'enter' }]],
+    [goal, [draft, { name: 'click', x: 967, y: 967, note: 'Send' }]],
+  ]) {
+    const { actions, reviews } = await runClickSequence(steps, { voice: true, goal: request, approve: () => false })
+    assert.deepEqual(actions.map((a) => a.name), steps.slice(0, -1).map((a) => a.name), request)
+    assert.equal(reviews.length, 1, request)
+    assert.equal(reviews[0].countdownMs, 0)
+  }
+})
 
 test('Smart reviews each new draft at the same Send button, including multiline replies', async () => {
   const first = sendMessage('Reply 1')
@@ -4501,7 +4564,7 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
   )
   const reviews = approveEachReview(session)
   await session.submit('打开飞书和京me分别给张智雄发送晚上好', { voice: true })
-  assert.equal(reviews.length, 0)
+  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['晚上好', '晚上好'])
   assert.equal(session.state.phase, 'done')
   assert.deepEqual(performed, [
     ['Feishu', 'click'],
@@ -4514,7 +4577,7 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
   ])
 })
 
-test('completed offline voice tasks can re-focus the composer, auto-send multiple messages, and compose 3-line drafts in Turbo', async () => {
+test('offline voice tasks can re-focus the composer, confirm each send and compose multiline drafts in Turbo', async () => {
   const performed = []
   const steps = [
     [{ name: 'scroll', dy: -400, note: '上翻查看历史，尚未发送' }],
@@ -4550,7 +4613,8 @@ test('completed offline voice tasks can re-focus the composer, auto-send multipl
   const reviews = approveEachReview(session)
   await session.submit('在飞书发两条消息然后输入三行草稿', { voice: true })
   assert.equal(session.state.phase, 'done')
-  assert.equal(reviews.length, 0)
+  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['消息一', '消息二'])
+  assert.ok(reviews.every((s) => !s.countdownMs && !s.taskReview))
   assert.deepEqual(performed, [
     'scroll', 'scroll', 'scroll',
     'click', 'type', 'click',
