@@ -2,6 +2,7 @@ import { CONTINUATION_POLICY, LiveGoal } from './live/interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
+import { LiveFollowUpGuard } from './live/follow-up.mjs'
 import {
   LIVE_TOOL_NAME,
   formatToolOutcome,
@@ -351,6 +352,13 @@ export class OpenAiRealtimeSession {
   }
 
   #apiKey
+  #followUp = new LiveFollowUpGuard()
+  #seenInputIds = new Set()
+  #speechItemId = null
+  #pendingInput = null
+  #heldCall = null
+  #followUpRequestId = null
+  #readOnlyResponse = false
 
   status() {
     return {
@@ -366,8 +374,32 @@ export class OpenAiRealtimeSession {
       speaking: this.speaking,
       hasFrame: Boolean(this.frameContext?.reliable),
       pendingCalls: this.pendingCalls.size,
+      paused: this.pendingCalls.size ? null : this.liveGoal.pausedState(),
       ...(this.liveGoal.paused && { pausedTask: this.liveGoal.snapshot() }),
     }
+  }
+
+  async continuePaused(options) {
+    if (this.#pendingInput || this.#speechItemId) throw Error('请等待当前语音识别结束')
+    await this.liveGoal.continueFromPanel(this, options, (text) => {
+      if (this.#pendingInput || this.#speechItemId || this.responseActive) return false
+      if (!this.#sendJson({
+        type: 'conversation.item.create',
+        item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      })) return false
+      this.#followUp = new LiveFollowUpGuard()
+      this.#readOnlyResponse = false
+      this.awaitingUserInput = false
+      return this.#requestFollowUpResponse()
+    })
+    this.#emitState()
+  }
+
+  dismissPaused() {
+    if (!this.status().paused) return
+    this.interrupt('cancelled')
+    this.liveGoal.clear()
+    this.#emitState()
   }
 
   #emitState() {
@@ -462,6 +494,12 @@ export class OpenAiRealtimeSession {
     this.carrySample = null
     this.phase = 0
     this.needsToolResponseCreate = false
+    this.#followUp = new LiveFollowUpGuard()
+    this.#seenInputIds.clear()
+    this.#speechItemId = null
+    this.#pendingInput = null
+    this.#followUpRequestId = null
+    this.#readOnlyResponse = false
     this.awaitingUserInput = false
     this.responseBlocked = false
     this.transcriptBuffers.clear()
@@ -734,6 +772,9 @@ export class OpenAiRealtimeSession {
   }
 
   interrupt(reason = 'barge_in', options = {}) {
+    this.#followUp.interrupt()
+    this.#pendingInput = null
+    this.#followUpRequestId = null
     const hadResponse = this.responseActive || Boolean(this.activeResponseId)
     const activeResponseId = this.activeResponseId
     const audioItemId = this.activeAudioItemId
@@ -751,9 +792,10 @@ export class OpenAiRealtimeSession {
     this.activeResponseId = null
     this.needsToolResponseCreate = false
 
+    const active = this.pendingCalls.values().next().value
+    this.liveGoal?.pause(active?.frameContext ?? this.frameContext, this.speaking, active)
     const stopped = this.stopAudio(reason, playback)
     if (hadResponse && reason !== 'server_vad_barge_in') this.#sendJson({ type: 'response.cancel' })
-    this.liveGoal.pause(this.pendingCalls.values().next().value?.frameContext ?? this.frameContext)
     this.#advanceTurn()
     this.cancelPendingCalls(reason)
     this.#emitState()
@@ -803,6 +845,7 @@ export class OpenAiRealtimeSession {
   }
 
   cancelPendingCalls(reason = 'cancelled') {
+    this.#clearHeldCall()
     const shouldReport = reason !== 'disconnected' && reason !== 'reconnecting'
     for (const [id, entry] of [...this.pendingCalls.entries()]) {
       this.pendingCalls.delete(id)
@@ -856,40 +899,67 @@ export class OpenAiRealtimeSession {
       return
     }
 
-    if (type === 'input_audio_buffer.committed') {
-      this.awaitingUserInput = false
-      if (this.screenSharing) {
-        // A response already in progress belongs to the preceding utterance.
-        if (this.liveGoal.paused && this.responseActive) this.responseBlocked = true
-        if (!this.liveGoal.paused && !this.pendingCalls.size) this.liveGoal.clear()
-        this.liveGoal.readyToContinue = false
-        this.liveGoal.inputId = event.item_id
-      }
-      return
-    }
-
     if (type === 'input_audio_buffer.speech_started') {
-      this.liveGoal.inputId = null
+      // Speech can start between response.create and response.created.
+      // Retire the old transcript even if there is nothing to cancel yet.
+      if (this.#seenInputIds.has(event.item_id)) return
+      this.#speechItemId = event.item_id || null
+      if (this.#speechItemId) this.#seenInputIds.add(this.#speechItemId)
       this.liveGoal.readyToContinue = false
       if (this.speaking || this.responseActive || this.pendingCalls.size > 0) {
         this.interrupt('server_vad_barge_in')
+      } else {
+        if (this.#followUpRequestId || this.#pendingInput) this.#followUp.waitForInput()
+        else this.#followUp.waitForTranscript()
+        this.#followUpRequestId = null
+        this.#pendingInput = null
       }
       return
     }
 
-    if (type === 'conversation.item.input_audio_transcription.completed') {
-      const text = typeof event.transcript === 'string' ? event.transcript.trim() : ''
-      if (text) {
-        if (this.screenSharing && event.item_id && event.item_id === this.liveGoal.inputId) {
-          this.liveGoal.inputId = null
-          if (!this.liveGoal.paused || this.micActive) {
-            if (this.liveGoal.hear(text, this.handlers)) {
-              this.#advanceTurn()
-              this.handlers.onFreshFrame?.()
-            }
-            this.#emitState()
+    if (type === 'input_audio_buffer.committed') {
+      // A recording can be committed once, with or without a VAD start.
+      // A superseded recording cannot take ownership of the next response.
+      const id = event.item_id
+      if (!this.#speechItemId && this.#seenInputIds.has(id)) return
+      if (id) this.#seenInputIds.add(id)
+      if (this.#speechItemId && id !== this.#speechItemId) return
+      this.#speechItemId = null
+      if (this.screenSharing) {
+        if (!this.liveGoal.paused && !this.pendingCalls.size) this.liveGoal.clear()
+        this.liveGoal.readyToContinue = false
+      }
+      // A later utterance cannot release a response to the previous one.
+      if (this.responseActive) this.#readOnlyResponse = true
+      if (this.#followUpRequestId || this.responseActive || this.#pendingInput) this.#followUp.waitForInput()
+      this.#followUpRequestId = null
+      this.#finishHeldCall(false)
+      this.#pendingInput = id ? {
+        id,
+        canWait: !this.#followUp.interrupted && !this.responseActive && !this.awaitingUserInput,
+      } : null
+      this.#followUp.beginInput()
+      this.awaitingUserInput = false
+      return
+    }
+
+    if (type === 'conversation.item.input_audio_transcription.completed' ||
+        type === 'conversation.item.input_audio_transcription.failed') {
+      const text = type.endsWith('.completed') && typeof event.transcript === 'string' ? event.transcript.trim() : ''
+      if (event.item_id && event.item_id === this.#pendingInput?.id) {
+        this.#pendingInput = null
+        if (text) this.#followUp.transcript(text)
+        if (text && this.screenSharing && this.micActive) {
+          if (this.liveGoal.hear(text, this.handlers)) {
+            this.#followUp = new LiveFollowUpGuard()
+            this.#advanceTurn()
+            this.handlers.onFreshFrame?.()
           }
+          this.#emitState()
         }
+        this.#finishHeldCall(!this.#followUp.readOnly)
+      }
+      if (text) {
         this.handlers.onTranscript?.({
           role: 'user',
           text,
@@ -902,8 +972,11 @@ export class OpenAiRealtimeSession {
 
     if (type === 'response.created') {
       const responseId = event.response?.id || null
-      if (responseId && this.cancelledResponseIds.has(responseId)) return
+      if (responseId && (responseId === this.activeResponseId || this.cancelledResponseIds.has(responseId))) return
       this.activeResponseId = responseId
+      // Transcription may finish after response.created. Only the matching
+      // committed input can release a proposal for this response.
+      this.#readOnlyResponse = this.#staleFollowUp(event.response) || (this.#followUp.readOnly && !this.#pendingInput)
       this.responseBlocked = this.awaitingUserInput
       this.responseActive = true
       return
@@ -1020,6 +1093,9 @@ export class OpenAiRealtimeSession {
   #handleResponseDone(event, sessionId) {
     const response = event.response
     if (!response?.id || response.id !== this.activeResponseId || this.cancelledResponseIds.has(response.id)) return
+    this.#readOnlyResponse ||= this.#staleFollowUp(response)
+    // A late reply to a superseded request must not consume its successor.
+    if (response.metadata?.skydive_follow_up === this.#followUpRequestId) this.#followUpRequestId = null
 
     // arguments.done also fires for cancelled or incomplete generations.
     // Only the matching final response can authorize an action.
@@ -1047,23 +1123,40 @@ export class OpenAiRealtimeSession {
     // If a synchronous tool rejection queued a follow-up response, trigger it now.
     if (this.needsToolResponseCreate) {
       this.needsToolResponseCreate = false
-      this.#sendJson({ type: 'response.create' })
+      this.#requestFollowUpResponse()
       this.#emitState()
       return
     }
 
+    this.#completeTurn(sessionId)
+  }
+
+  #completeTurn(sessionId) {
     this.handlers.onTurnComplete?.({ sessionId, turnId: this.turnId })
     this.#advanceTurn()
     this.#emitState()
   }
 
+  // A client-requested tool follow-up can arrive after the next recording
+  // commits. The server's automatic VAD response has no such request ID.
+  #staleFollowUp(response) {
+    const id = response?.metadata?.skydive_follow_up
+    return id != null && id !== this.#followUpRequestId
+  }
+
   #requestFollowUpResponse() {
+    // Do not start an automatic tool retry loop while answering a question.
+    if (this.#readOnlyResponse || this.#followUp.readOnly) return
     if (this.closed || !this.ready || this.awaitingUserInput || this.pendingCalls.size > 0) return
     if (this.responseActive) {
       this.needsToolResponseCreate = true
       return
     }
-    this.#sendJson({ type: 'response.create' })
+    const id = randomUUID()
+    if (this.#sendJson({ type: 'response.create', response: { metadata: { skydive_follow_up: id } } })) {
+      this.#followUpRequestId = id
+      return true
+    }
   }
 
   #handleFunctionCallEvent(event, sessionId) {
@@ -1188,6 +1281,14 @@ export class OpenAiRealtimeSession {
       return
     }
 
+    // Only ordinary speech can wait for a late transcript. Barge-in and
+    // uncertain outcomes still reject immediately, with no automatic retry.
+    const wait = this.#pendingInput?.canWait
+    if (this.#readOnlyResponse || (this.#followUp.readOnly && !wait)) {
+      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'read_only_follow_up', executed: false })
+      return
+    }
+
     const goal =
       typeof args.goal === 'string' && args.goal.trim()
         ? args.goal.trim().slice(0, 400)
@@ -1214,11 +1315,45 @@ export class OpenAiRealtimeSession {
       this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'new_user_input_required' })
       return
     }
-    this.liveGoal.propose(entry)
+    if (this.micActive || this.liveGoal.goal) this.liveGoal.propose(entry)
     this.pendingCalls.set(callId, entry)
+    if (wait) {
+      const remaining = this.maxFrameAgeMs - (now - frame.capturedAt)
+      const timer = setTimeout(() => this.#finishHeldCall(false), remaining)
+      timer.unref?.()
+      this.#heldCall = { entry, timer }
+      return
+    }
+    this.#propose(entry)
+  }
 
+  #clearHeldCall() {
+    if (!this.#heldCall) return
+    clearTimeout(this.#heldCall.timer)
+    this.#heldCall = null
+  }
+
+  #finishHeldCall(allowed) {
+    if (!this.#heldCall) return
+    const { entry } = this.#heldCall
+    this.#clearHeldCall()
+    if (!allowed) {
+      this.#settleCall(entry, { status: 'rejected', reason: 'read_only_follow_up', executed: false })
+      if (!this.responseActive && entry.turnId === this.turnId) this.#completeTurn(entry.sessionId)
+      return
+    }
+    const frame = entry.frameContext
+    if (!this.screenSharing || this.frameContext?.frameId !== frame.frameId ||
+        this.now() - frame.capturedAt > this.maxFrameAgeMs) {
+      this.#settleCall(entry, { status: 'rejected', reason: 'frame_binding_unavailable', executed: false })
+      return
+    }
+    this.#propose(entry)
+  }
+
+  #propose(entry) {
     Promise.resolve()
-      .then(() => this.handlers.onProposeActions?.(entry))
+      .then(() => this.isCallCurrent(entry) && this.handlers.onProposeActions?.(entry))
       .then(
         (outcome) => this.#settleCall(entry, outcome),
         (err) =>

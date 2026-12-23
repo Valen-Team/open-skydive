@@ -88,6 +88,79 @@ test('parseBackgroundSearchRequest parses Chinese and English commands and rejec
   assert.deepEqual(loopback.allowedPorts, ['8123'])
 })
 
+test('normalizeBackgroundSearchRequest accepts scheme-less host:port and [::1] while blocking external schemes', () => {
+  const customPort = normalizeBackgroundSearchRequest({
+    domain: 'docs.example.com:8443/search',
+    query: 'release notes',
+  })
+  assert.equal(customPort.error, undefined)
+  assert.equal(customPort.entryUrl, 'https://docs.example.com:8443/search')
+  assert.equal(customPort.domain, 'docs.example.com:8443')
+  assert.deepEqual(customPort.allowedHosts, ['docs.example.com'])
+  assert.deepEqual(customPort.allowedPorts, ['8443'])
+  assert.equal(isBackgroundUrlAllowed('https://docs.example.com:8443/api', customPort.policy).allowed, true)
+  assert.equal(isBackgroundUrlAllowed('https://docs.example.com/api', customPort.policy).allowed, false)
+
+  const parsedEn = parseBackgroundSearchRequest('background search docs.example.com:8443 for sandbox')
+  assert.equal(parsedEn.error, undefined)
+  assert.equal(parsedEn.entryUrl, 'https://docs.example.com:8443/')
+  assert.deepEqual(parsedEn.allowedPorts, ['8443'])
+  assert.equal(parsedEn.query, 'sandbox')
+
+  const parsedZh = parseBackgroundSearchRequest('在 docs.example.com:8443 后台查 沙箱隔离')
+  assert.equal(parsedZh.error, undefined)
+  assert.equal(parsedZh.entryUrl, 'https://docs.example.com:8443/')
+  assert.deepEqual(parsedZh.allowedPorts, ['8443'])
+  assert.equal(parsedZh.query, '沙箱隔离')
+
+  const loopbackHost = normalizeBackgroundSearchRequest(
+    { url: 'localhost:8080/search', query: 'alpha' },
+    { allowLoopbackHttp: true },
+  )
+  assert.equal(loopbackHost.error, undefined)
+  assert.equal(loopbackHost.entryUrl, 'http://localhost:8080/search')
+  assert.deepEqual(loopbackHost.allowedHosts, ['localhost'])
+  assert.deepEqual(loopbackHost.allowedPorts, ['8080'])
+
+  const loopbackIpv6Port = normalizeBackgroundSearchRequest(
+    { url: '[::1]:8080/search', query: 'alpha' },
+    { allowLoopbackHttp: true },
+  )
+  assert.equal(loopbackIpv6Port.error, undefined)
+  assert.equal(loopbackIpv6Port.entryUrl, 'http://[::1]:8080/search')
+  assert.deepEqual(loopbackIpv6Port.allowedHosts, ['[::1]'])
+  assert.deepEqual(loopbackIpv6Port.allowedPorts, ['8080'])
+
+  const loopbackIpv6DefaultPort = normalizeBackgroundSearchRequest(
+    { url: '[::1]/search', query: 'alpha' },
+    { allowLoopbackHttp: true },
+  )
+  assert.equal(loopbackIpv6DefaultPort.error, undefined)
+  assert.equal(loopbackIpv6DefaultPort.entryUrl, 'http://[::1]/search')
+  assert.deepEqual(loopbackIpv6DefaultPort.allowedHosts, ['[::1]'])
+  assert.deepEqual(loopbackIpv6DefaultPort.allowedPorts, ['80'])
+
+  // Without allowLoopbackHttp, scheme-less loopback hosts with or without ports must still fail closed.
+  assert.match(normalizeBackgroundSearchRequest({ url: 'localhost:8080/search', query: 'alpha' }).error, /回环|内网|保留/)
+  assert.match(normalizeBackgroundSearchRequest({ url: '[::1]:8080/search', query: 'alpha' }).error, /回环|内网|保留/)
+
+  // Non-HTTP(S) schemes, non-numeric ports, credentials, and out-of-range ports must still fail closed.
+  for (const bad of [
+    'mailto:user@example.com',
+    'javascript:alert(1)',
+    'data:text/html,hi',
+    'tel:12345',
+    'about:blank',
+    'http:docs.example.com',
+    'docs.example.com:notaport',
+    'user:pass@docs.example.com',
+  ]) {
+    const res = normalizeBackgroundSearchRequest({ url: bad, query: 'alpha' })
+    assert.match(res.error || '', /非常规协议/, `expected protocol rejection for ${bad}`)
+  }
+  assert.ok(normalizeBackgroundSearchRequest({ url: 'docs.example.com:99999/search', query: 'alpha' }).error)
+})
+
 test('URL scope policy and method checks enforce strict read-only approved-host boundaries', () => {
   const httpsPolicy = createScopePolicy({ entryUrl: 'https://docs.example.com/guide' })
   assert.equal(isBackgroundUrlAllowed('https://docs.example.com/api', httpsPolicy).allowed, true)

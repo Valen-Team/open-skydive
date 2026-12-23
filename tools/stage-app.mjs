@@ -30,7 +30,7 @@ export const manifest = read(join(root, 'package.json'))
 const lock = read(join(root, 'package-lock.json')).packages
 const modules = join(root, 'node_modules')
 const sources = {
-  'desktop/live': ['config.mjs', 'index.mjs', 'interruption.mjs', 'session.mjs', 'tools.mjs'],
+  'desktop/live': ['config.mjs', 'follow-up.mjs', 'index.mjs', 'interruption.mjs', 'session.mjs', 'tools.mjs'],
   'desktop/live/providers': ['qwen.mjs', 'gemini.mjs'],
   'desktop/live/streams': ['synthetic.mjs'],
   desktop: [
@@ -39,6 +39,7 @@ const sources = {
     'ax-linux.mjs',
     'ax-macos.mjs',
     'ax-windows.mjs',
+    'windows-input-verifier.mjs',
     'ax-worker.mjs',
     'ax.mjs',
     'background-browser.mjs',

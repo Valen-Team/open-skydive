@@ -132,6 +132,33 @@ export function openWindowsFocus() {
   return { foreground: () => windowToken(api, api.current()) }
 }
 
+let setWindowPos
+let getWindowLong
+function hasTopmostStyle(hwnd) {
+  getWindowLong ??= createRequire(import.meta.url)('koffi').load('user32.dll')
+    .func('int32_t GetWindowLongW(uintptr_t, int)')
+  return Boolean(getWindowLong(hwnd, -20) & 0x0008) // GWL_EXSTYLE, WS_EX_TOPMOST
+}
+function positionWindow(...args) {
+  setWindowPos ??= createRequire(import.meta.url)('koffi').load('user32.dll')
+    .func('int SetWindowPos(uintptr_t, intptr_t, int, int, int, int, uint32_t)')
+  return setWindowPos(...args)
+}
+
+// Reassert only the live panel's z-order. Never show, restore, or activate it:
+// the next keyboard event must still go to the verified external window.
+export function raiseWindowsPanel(panel, position = positionWindow, alreadyRaised = null) {
+  if (!panel || panel.isDestroyed() || panel.isMinimized() || !panel.isVisible()) return false
+  const hwnd = panel.getNativeWindowHandle().readBigUInt64LE()
+  if (hwnd && alreadyRaised?.(hwnd)) return true
+  const flags = 0x0001 | 0x0002 | 0x0010 | 0x0200 // NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+  return Boolean(hwnd && position(hwnd, -1, 0, 0, 0, 0, flags)) // HWND_TOPMOST
+}
+
+export function maintainWindowsPanel(panel) {
+  return raiseWindowsPanel(panel, positionWindow, hasTopmostStyle)
+}
+
 function user32() {
   if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))
     throw Error('此系统暂不支持控制桌面')
@@ -142,6 +169,8 @@ function user32() {
   const image = kernel.func('int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)')
   const close = kernel.func('int CloseHandle(void *)')
   const lastInput = lib.func('int GetLastInputInfo(void *)')
+  const physicalCursor = lib.func('int GetPhysicalCursorPos(void *)')
+  const cursorPoint = Buffer.alloc(8)
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
   const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
   const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
@@ -169,6 +198,10 @@ function user32() {
     activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
+    physicalPosition() {
+      if (!physicalCursor(cursorPoint)) return null
+      return { x: cursorPoint.readInt32LE(0), y: cursorPoint.readInt32LE(4) }
+    },
     metric: lib.func('int GetSystemMetrics(int)'),
     send: lib.func('uint32_t SendInput(uint32_t, const void *, int)'),
     processName(pid) {
@@ -253,6 +286,7 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
   let held = null
   let closed = false
   let previous
+  let previousPhysical
   let last = api.lastInput()
   let pendingSynthetic = false
   let syntheticUntil = 0
@@ -328,6 +362,13 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
 
   return {
     foreground,
+    // Use a single native snapshot. Electron can still report the old focus
+    // while Windows is dispatching activation messages to the approval panel.
+    focusState(panelHandle) {
+      const hwnd = closed ? null : api.current()
+      const panel = !!hwnd && BigInt(hwnd) === panelHandle.readBigUInt64LE()
+      return { panel, external: panel || !hwnd ? null : windowId(hwnd) }
+    },
     trialWindowAt(pos, id) {
       if (closed) return null
       const hit = windowId(api.rootAt(screen.dipToScreenPoint(pos)))
@@ -373,6 +414,9 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
     sample() {
       if (closed) throw Error(inputError)
       const pos = screen.getCursorScreenPoint()
+      // A one-pixel move at 200% scaling can leave the Electron DIP unchanged.
+      // Compare physical positions too, falling back to the old check on failure.
+      const physical = api.physicalPosition?.()
       const esc = down(vk.escape)
       const buttons = Number(down(1)) | (Number(down(2)) << 1) | (Number(down(4)) << 2)
       // Only sample aggregate interaction time, Esc, and pointer buttons.
@@ -386,7 +430,9 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
         !previous.esc &&
         previous.x === pos.x &&
         previous.y === pos.y &&
+        (!previousPhysical || !physical || (previousPhysical.x === physical.x && previousPhysical.y === physical.y)) &&
         previous.buttons === buttons
+      previousPhysical = physical
       previous = { ...pos, esc, buttons }
       last = tick
       return { ...previous, typing }

@@ -223,7 +223,7 @@ test('takeover during a local click never replays it or sends it to the model on
   hold.resolve()
   await pending
   await session.resume()
-  assert.equal(session.state.phase, 'idle')
+  assert.equal(session.state.phase, 'paused')
   assert.equal(clicks, 1)
   assert.deepEqual(plans, [])
 })
@@ -395,7 +395,7 @@ test('interrupted find shortcut cannot resume typing into an uncertain field', a
   hold.resolve()
   await job
   await session.resume()
-  assert.equal(session.state.phase, 'idle')
+  assert.equal(session.state.phase, 'paused')
   assert.deepEqual(sent, [findKey])
   assert.deepEqual(plans, [])
 })

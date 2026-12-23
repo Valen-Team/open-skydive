@@ -2,6 +2,7 @@ import { goalCorrection, newTask } from '../../src/session.mjs'
 import { questionKind } from '../../src/paused-questions.mjs'
 import { isSensitiveLabel } from '../../src/safety-floor.mjs'
 import { containsSecretOrSensitive } from '../../src/workflows.mjs'
+import { LiveFollowUpGuard } from './follow-up.mjs'
 import { isLiveInput } from './tools.mjs'
 
 export const CONTINUATION_POLICY =
@@ -22,6 +23,23 @@ function target(text) {
     .replace(/\s+instead$/, '').replace(/^["“]|["”]$/g, '').trim()
 }
 
+function explicitRequest(text) {
+  const guard = new LiveFollowUpGuard()
+  guard.waitForInput()
+  guard.transcript(text)
+  return !guard.readOnly
+}
+
+// The panel provides text only. Never accept proposed actions, frame IDs,
+// approval settings or a previous goal from the renderer.
+export function panelRevision(options) {
+  if (options?.revision === undefined) return ''
+  const text = typeof options.revision === 'string' ? options.revision.trim() : ''
+  if (!text || text.length > 200 || summary(text) === '[redacted]' || !explicitRequest(text))
+    throw Error('请重新说明要执行的操作和目标')
+  return text
+}
+
 // Keep a description of the request, never the live entry, frame or approval.
 // One spoken request may produce several single-interaction tool calls.
 export class LiveGoal {
@@ -32,9 +50,11 @@ export class LiveGoal {
   clear() {
     this.goal = ''
     this.effects = []
+    this.uncertain = false
+    this.wasSpeaking = false
+    this.pendingAction = null
     this.paused = false
     this.pendingSpeech = null
-    this.inputId = null
     this.turnEnded = false
     this.revision = ''
     this.scope = null
@@ -49,7 +69,7 @@ export class LiveGoal {
     if (this.paused) {
       this.readyToContinue = false
       const replacement = newTask.exec(text)
-      if (replacement && !questionKind(replacement[1])) {
+      if (replacement && explicitRequest(replacement[1])) {
         this.clear()
         this.goal = summary(replacement[1])
         return true
@@ -61,7 +81,7 @@ export class LiveGoal {
         }
         return false
       }
-      if (this.effects.some((effect) => effect.status === 'uncertain')) {
+      if (this.uncertain) {
         handlers.onError?.('上次输入结果不确定，请先核对，再下达新指令')
         return false
       }
@@ -91,7 +111,7 @@ export class LiveGoal {
     const expected = this.revision || this.goal
     const label = target(expected)
     if (!label || label === '[redacted]' || target(entry.goal) !== label) return false
-    if (this.revision && entry.actions.some((a) => a.name === 'type' && a.text.trim().toLowerCase() !== label))
+    if (entry.actions.some((a) => a.name === 'type' && a.text.trim().toLowerCase() !== label))
       return false
     this.readyToContinue = false
     entry.continuation = true
@@ -117,6 +137,8 @@ export class LiveGoal {
     const attempted = outcome?.dryRun ? 0 : dispatched + (inFlight ? 1 : 0)
     for (const [i, action] of inputs.entries()) {
       const status = i < confirmedCount ? 'confirmed' : i < attempted ? 'uncertain' : 'cancelled'
+      // Retain the safety decision even after the bounded effect log rolls over.
+      if (status === 'uncertain') this.uncertain = true
       this.effects.push({ name: action.name, status })
     }
     this.effects = this.effects.slice(-8)
@@ -131,9 +153,11 @@ export class LiveGoal {
     }
   }
 
-  pause(frame) {
+  pause(frame, wasSpeaking, entry) {
+    this.wasSpeaking = Boolean(wasSpeaking || (this.paused && this.wasSpeaking))
+    const action = entry?.actions.find(isLiveInput)
+    this.pendingAction = action ? (action.messageReview ? 'send' : action.name) : null
     this.pendingSpeech = null
-    this.inputId = null
     this.readyToContinue = false
     if (!this.goal) return
     this.awaitingSpeech = true
@@ -143,6 +167,40 @@ export class LiveGoal {
     }
     this.paused = true
     this.completed = false
+  }
+
+  pausedState() {
+    if (!this.paused || this.readyToContinue) return null
+    const label = this.revision || this.goal
+    return {
+      active: true,
+      reason: this.uncertain ? 'interrupted_in_flight' : 'interrupted',
+      goal: label === '[redacted]' ? '' : label,
+      pendingAction: this.pendingAction,
+      wasSpeaking: this.wasSpeaking,
+      uncertain: this.uncertain,
+      unclearIntent: label === '[redacted]',
+    }
+  }
+
+  async continueFromPanel(live, options, send) {
+    if (!this.paused || this.readyToContinue || live.pendingCalls.size || !live.screenSharing || !live.ready)
+      throw Error('没有可继续的暂停任务')
+    if (this.uncertain) throw Error('上次输入结果不确定，请先核对，再下达新指令')
+    const revision = panelRevision(options)
+    live.interrupt('continue')
+    const { sessionId, turnId } = live
+    await live.handlers.onFreshFrame?.()
+    if (!live.ready || !live.screenSharing || live.sessionId !== sessionId || live.turnId !== turnId ||
+        !live.frameContext?.reliable || !this.paused || live.pendingCalls.size || this.pendingSpeech)
+      throw Error('画面或任务已变化，请重新下令')
+    if (revision) this.revision = revision
+    if (!this.hear('Continue', live.handlers)) throw Error('无法继续，请重新说明目标')
+    this.awaitingSpeech = false
+    if (!send(revision || 'Continue')) {
+      this.readyToContinue = false
+      throw Error('实时语音连接已断开')
+    }
   }
 
   snapshot() {

@@ -8,6 +8,7 @@ import {
   SM_XVIRTUALSCREEN,
   SM_YVIRTUALSCREEN,
   openWindows,
+  raiseWindowsPanel,
   readGuiFocus,
   readVirtualScreen,
   virtualMousePoint,
@@ -58,6 +59,43 @@ test('Windows keeps a completed batch when input-state synchronization fails aft
     { dispatched: 5, uncertain: true },
   ])
   driver.close()
+})
+
+test('panel refresh never activates, moves, resizes or unhides a window', () => {
+  const calls = []
+  const position = (...args) => calls.push(args)
+  const handle = Buffer.alloc(8)
+  handle.writeBigUInt64LE(0x123456789n)
+  const panel = {
+    getNativeWindowHandle: () => handle,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isDestroyed: () => false,
+  }
+  assert.equal(raiseWindowsPanel(panel, position), true)
+  assert.equal(raiseWindowsPanel(panel, position, () => true), true)
+  assert.equal(calls.length, 1)
+  assert.equal(raiseWindowsPanel(panel, position, () => false), true)
+  assert.deepEqual(calls.pop(), [0x123456789n, -1, 0, 0, 0, 0, 0x213])
+  for (const flags of [{ isVisible: () => false }, { isMinimized: () => true }, { isDestroyed: () => true }]) {
+    assert.equal(raiseWindowsPanel({ ...panel, ...flags }, position), false)
+  }
+  assert.deepEqual(calls, [[0x123456789n, -1, 0, 0, 0, 0, 0x213]])
+})
+
+test('sub-DIP movement is not typing, but the next stationary input is detected', () => {
+  const { api, env, driver } = fixture()
+  let x = 40
+  api.physicalPosition = () => ({ x, y: 84 })
+  driver.sample()
+  x++
+  env.tick++
+  assert.equal(driver.sample().typing, false)
+  env.tick++
+  assert.equal(driver.sample().typing, true)
+  api.physicalPosition = () => null
+  env.tick++
+  assert.equal(driver.sample().typing, true)
 })
 
 function fixture({
@@ -174,6 +212,24 @@ test('Win64 mouse coordinates use SendInput virtual-desktop normalization, inclu
   assert.deepEqual(env.batches.at(-1), [[4, 0]])
   assert.throws(() => driver.sample(), /Windows/)
   assert.throws(() => driver.move({ x: 5, y: 5 }))
+})
+
+test('one native sample distinguishes the panel, an unknown window, and the external target', () => {
+  const { env, driver, api } = fixture()
+  const panel = Buffer.alloc(8)
+  panel.writeBigUInt64LE(20n)
+  const target = driver.foreground()
+  let reads = 0
+  api.current = () => {
+    reads++
+    return env.active
+  }
+  assert.deepEqual(driver.focusState(panel), { panel: false, external: target })
+  env.active = 20n
+  assert.deepEqual(driver.focusState(panel), { panel: true, external: null })
+  env.active = 0n
+  assert.deepEqual(driver.focusState(panel), { panel: false, external: null })
+  assert.equal(reads, 3)
 })
 
 test('Windows checks ownership before restoring focus and rejects its own windows', async () => {

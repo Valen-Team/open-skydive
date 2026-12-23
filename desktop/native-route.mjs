@@ -112,7 +112,7 @@ export function executionSettings(options, config, textVerifier = false, fastDec
   const axEligible = axPlatform && desktop && native && !dual && !dryRun && AX_VISION_SLOTS.has(modelSlot)
   const axTree = axEligible && options.axTree === true
   const canSmart = desktop && vision && !options.guide && !dryRun
-  const canTurbo = canSmart && !dual
+  const canTurbo = canSmart && (!dual || fastDecision)
   const explicitPolicy = options.askPolicy != null
   const legacyApproval = !explicitPolicy && (options.taskReview === true || options.fastClicks === true)
   const resolvedPolicy = resolveAskPolicy(options, { canSmart, canTurbo, defaultPolicy: 'smart' })

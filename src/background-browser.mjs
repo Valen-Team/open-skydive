@@ -282,13 +282,16 @@ export function normalizeBackgroundSearchRequest(input, options = {}) {
   }
   let candidate = rawTarget
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
-      return { error: '后台浏览器仅允许访问已批准的 HTTPS 域名，已拦截非常规协议。' }
-    }
     if (!DOMAIN_LIKE.test(candidate)) {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+        return { error: '后台浏览器仅允许访问已批准的 HTTPS 域名，已拦截非常规协议。' }
+      }
       return { error: '目标域名格式无效，请指定明确的 HTTPS 域名或网址，已停止。' }
     }
-    const bareHost = candidate.split('/')[0].split(':')[0]
+    const authority = candidate.split('/', 1)[0]
+    const bareHost = authority.startsWith('[')
+      ? authority.slice(0, authority.indexOf(']') + 1)
+      : authority.split(':', 1)[0]
     candidate = (allowLoopbackHttp && isLoopbackHost(bareHost) ? 'http://' : 'https://') + candidate
   }
   const parsed = URL.parse(candidate)
