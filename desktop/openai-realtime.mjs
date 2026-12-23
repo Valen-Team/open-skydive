@@ -375,7 +375,6 @@ export class OpenAiRealtimeSession {
       hasFrame: Boolean(this.frameContext?.reliable),
       pendingCalls: this.pendingCalls.size,
       paused: this.pendingCalls.size ? null : this.liveGoal.pausedState(),
-      ...(this.liveGoal.paused && { pausedTask: this.liveGoal.snapshot() }),
     }
   }
 

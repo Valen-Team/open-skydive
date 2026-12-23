@@ -102,7 +102,8 @@ for (const [first, last] of [[false, true], [undefined, true], [undefined, undef
       await socket.deliver({ serverContent: { inputTranscription: { text: end, finished: last } } })
       await speak()
       live.interrupt()
-      assert.deepEqual(live.status().pausedTask, { goal, effects: [] })
+      assert.equal('pausedTask' in live.status(), false)
+      assert.deepEqual(live.liveGoal.snapshot(), { goal, effects: [] })
     }
   })
 }
@@ -117,7 +118,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await propose('calendar', 'Open calendar')
     assert.equal(session.state.phase, 'review')
     live.interrupt()
-    assert.deepEqual(live.status().pausedTask, {
+    assert.deepEqual(live.liveGoal.snapshot(), {
       goal: 'Open calendar', effects: [{ name: 'click', status: 'cancelled' }],
     })
   })
@@ -127,7 +128,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await say('Type the private draft into the note')
     await speak()
     live.interrupt()
-    assert.deepEqual(live.status().pausedTask, { goal: '[redacted]', effects: [] })
+    assert.deepEqual(live.liveGoal.snapshot(), { goal: '[redacted]', effects: [] })
   })
 
   test(provider + ' retains the spoken request across playback and review cancellation', async (t) => {
@@ -136,12 +137,12 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await speak()
     live.pushAudio(new Float32Array(1600).fill(0.25))
     assert.deepEqual(events, ['audio', 'silence'])
-    assert.equal(live.status().pausedTask?.goal, 'Choose Completed')
+    assert.equal(live.liveGoal.snapshot()?.goal, 'Choose Completed')
     if (provider === 'Gemini') await socket.deliver({ serverContent: { turnComplete: true } })
     await say('Wait. What did you just click?')
-    assert.equal(live.status().pausedTask.goal, 'Choose Completed')
+    assert.equal(live.liveGoal.snapshot().goal, 'Choose Completed')
     live.setScreenSharing(false)
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
     live.setScreenSharing(true)
     if (provider === 'Gemini') await socket.deliver({ serverContent: { turnComplete: true } })
     await say('Choose Active')
@@ -150,7 +151,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     const approval = session.state.id
     live.interrupt()
     session.review(approval, true)
-    assert.deepEqual(live.status().pausedTask, {
+    assert.deepEqual(live.liveGoal.snapshot(), {
       goal: 'Choose Active', effects: [{ name: 'click', status: 'cancelled' }],
     })
     assert.equal(events.includes('click'), false)
@@ -172,7 +173,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await speak()
     await say('Choose Completed', id)
     live.interrupt()
-    assert.deepEqual(live.status().pausedTask, {
+    assert.deepEqual(live.liveGoal.snapshot(), {
       goal: 'Choose Completed', effects: [{ name: 'click', status: 'confirmed' }],
     })
     await say('Continue')
@@ -192,7 +193,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await sent.promise
     await tick()
     live.interrupt()
-    assert.deepEqual(live.status().pausedTask?.effects, [
+    assert.deepEqual(live.liveGoal.snapshot()?.effects, [
       { name: 'click', status: 'uncertain' }, { name: 'type', status: 'cancelled' },
     ])
     assert.deepEqual(events, ['proposal batch', 'click', 'silence'])
@@ -206,7 +207,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await tick()
     assert.ok(events.includes('preview'))
     live.interrupt()
-    assert.deepEqual(live.status().pausedTask?.effects, [{ name: 'click', status: 'cancelled' }])
+    assert.deepEqual(live.liveGoal.snapshot()?.effects, [{ name: 'click', status: 'cancelled' }])
     assert.equal(events.includes('click'), false)
   })
 
@@ -226,11 +227,11 @@ for (const provider of ['Gemini', 'OpenAI']) {
     live.interrupt()
     release.resolve()
     await tick()
-    assert.deepEqual(live.status().pausedTask, {
+    assert.deepEqual(live.liveGoal.snapshot(), {
       goal: '[redacted]', effects: [{ name: 'type', status: 'uncertain' }],
     })
     live.close()
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
   })
 
   test(provider + ' continues only the corrected goal with fresh evidence, ID and approval', async (t) => {
@@ -273,7 +274,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await propose('fresh', 'Click Active')
     await propose('again', 'Click Active')
     assert.deepEqual(events, ['proposal old', 'interrupt', 'silence', 'proposal fresh', 'click'])
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
   })
 
   test(provider + ' can continue after confirming only an intermediate step', async (t) => {
@@ -328,7 +329,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     assert.deepEqual(events, ['audio', 'silence'])
     await say('Continue')
     live.setScreenSharing(false)
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
     await propose('late', 'Click Active', undefined, '12345678')
     const ready = live.reconnect()
     live.socket.emit('open')
@@ -340,7 +341,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     await speak()
     assert.equal(live.status().screenSharing, false)
     assert.equal(live.status().micActive, false)
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
     assert.deepEqual(events, ['audio', 'silence', 'silence'])
   })
 
@@ -359,7 +360,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     live.interrupt()
     await say('Continue')
     await propose('retry', 'Choose Completed')
-    assert.equal(live.status().pausedTask.effects[0].status, 'uncertain')
+    assert.equal(live.liveGoal.snapshot().effects[0].status, 'uncertain')
     assert.deepEqual(events.slice(0, 3), ['proposal first', 'click', 'silence'])
     assert.equal(events.length, 4)
     assert.match(events.at(-1), /核对/)
@@ -386,7 +387,7 @@ for (const provider of ['Gemini', 'OpenAI']) {
     session.review(approval, true)
     await tick()
     assert.deepEqual(events, ['proposal old', 'silence', 'proposal send', 'silence'])
-    assert.equal(live.status().pausedTask, undefined)
+    assert.equal(live.liveGoal.snapshot(), undefined)
   })
 }
 
@@ -411,7 +412,7 @@ for (const finished of [true, undefined]) {
     await socket.deliver({ serverContent: { interrupted: true } })
     await socket.deliver({ serverContent: { inputTranscription: { text: 'Use ' } } })
     await socket.deliver({ serverContent: { inputTranscription: { text: 'Active instead.', finished } } })
-    assert.equal(live.status().pausedTask.revision, 'Use Active instead.')
+    assert.equal(live.liveGoal.snapshot().revision, 'Use Active instead.')
     await say('Continue')
     await propose('obsolete', 'Click Completed')
     await propose('corrected', 'Click Active')
@@ -434,7 +435,7 @@ for (const phase of ['review', 'playback']) {
     // Cross the 80 ms barge-in threshold repeatedly without a quiet block.
     for (const n of [1279, 1, 1280, 1600]) live.pushAudio(new Float32Array(n).fill(0.25))
     await socket.deliver({ serverContent: { inputTranscription: { text: 'Active instead.' } } })
-    assert.equal(live.status().pausedTask.revision, 'Use Active instead.')
+    assert.equal(live.liveGoal.snapshot().revision, 'Use Active instead.')
     live.pushAudio(new Float32Array(1600))
     await say('Continue')
     await propose('obsolete', 'Click Completed')
@@ -497,7 +498,7 @@ for (const phase of ['review', 'playback']) {
     else await speak()
 
     const correction = await commit()
-    assert.equal(live.status().pausedTask.goal, 'Choose Completed')
+    assert.equal(live.liveGoal.snapshot().goal, 'Choose Completed')
     await socket.deliver({ serverContent: { interrupted: true } })
     if (phase === 'playback') await socket.deliver({ serverContent: { turnComplete: true } })
     await say('Use Active instead.', correction)

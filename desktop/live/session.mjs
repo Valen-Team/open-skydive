@@ -167,7 +167,6 @@ export class LiveSession {
       paused: this.screenSharing && !this.pendingCalls.size
         ? this.protocol?.pausedState?.() ?? this.liveGoal?.pausedState() ?? null
         : null,
-      ...(this.liveGoal?.paused && { pausedTask: this.liveGoal.snapshot() }),
     }
   }
 
