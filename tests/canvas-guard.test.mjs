@@ -175,7 +175,17 @@ for (const stream of [false, true]) {
       return reply(JSON.stringify({ actions: [note, drag, note], expectedEffect: 'painted', note: 'ok' }), stream)
     })
     assert.equal(!!payload.stream, stream)
-    assert.doesNotMatch(JSON.stringify(payload), /private-control|private-window|铅笔/)
+    if (stream) {
+      // The main streaming path also projects listed controls (documented
+      // fields only) so the planner can answer by control id.
+      const user = JSON.parse(payload.messages[1].content[0].text)
+      assert.deepEqual(user.uiControls, [
+        { id: 'private-control', name: '在画布上使用 铅笔 工具', role: 'Group', x: 500, y: 500, w: 800, h: 600 },
+      ])
+      assert.doesNotMatch(JSON.stringify(payload), /private-window|displayId/)
+    } else {
+      assert.doesNotMatch(JSON.stringify(payload), /private-control|private-window|铅笔/)
+    }
     assert.deepEqual(JSON.parse(payload.messages[1].content[0].text).drawingArea, bounds)
     assert.deepEqual(items, [projected])
     assert.deepEqual(previews, stream ? [[projected, 0]] : [])
