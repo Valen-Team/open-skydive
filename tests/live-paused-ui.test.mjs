@@ -2,18 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-function extractMainHelpers() {
-  const src = readFileSync(new URL('../desktop/main.mjs', import.meta.url), 'utf8')
-  const startIdx = src.indexOf('function redactLivePausedText(')
-  const endIdx = src.indexOf('function stopLive(', startIdx)
-  assert.ok(startIdx >= 0 && endIdx > startIdx, 'Live paused helpers must exist in desktop/main.mjs')
-  const snippet = src.slice(startIdx, endIdx)
-  return new Function(`${snippet}\nreturn { redactLivePausedText, sanitizeLivePaused, formatLiveState }`)()
-}
+import { applyPausedChoice, formatLiveState, sanitizeLivePaused } from '../src/live-paused.mjs'
 
 function extractUiHelpers() {
   const src = readFileSync(new URL('../ui/app.mjs', import.meta.url), 'utf8')
-  const startIdx = src.indexOf('function redactLivePausedText(')
+  const startIdx = src.indexOf('function isLivePaused(')
   const endIdx = src.indexOf('function refreshTray(', startIdx)
   assert.ok(startIdx >= 0 && endIdx > startIdx, 'Live paused UI helpers must exist in ui/app.mjs')
   return src.slice(startIdx, endIdx)
@@ -86,7 +79,7 @@ function createMockUiHarness(tFn) {
     'deps',
     `
     let { liveState, phase, hideTimer } = deps
-    const { $, t, refresh, clearTimeout } = deps
+    const { $, t, refresh, clearTimeout, sanitizeLivePaused, pick } = deps
     ${snippet}
     return {
       setLiveState(next) { liveState = next ? { ...next, paused: sanitizeLivePaused(next.paused) } : { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false, paused: null } },
@@ -103,6 +96,8 @@ function createMockUiHarness(tFn) {
     hideTimer,
     $,
     t: tFn,
+    pick: (en) => en,
+    sanitizeLivePaused,
     refresh: () => {
       refreshCount++
     },
@@ -112,8 +107,6 @@ function createMockUiHarness(tFn) {
 }
 
 test('desktop/main.mjs liveState.paused contract redacts secrets, bounds text, and stays backward-compatible', () => {
-  const { sanitizeLivePaused, formatLiveState } = extractMainHelpers()
-
   // Backward-compatible: when provider omits `paused`, formatLiveState does not invent one.
   const plain = formatLiveState('gemini', { state: 'ready', ready: true, speaking: false })
   assert.equal('paused' in plain, false)
@@ -162,14 +155,51 @@ test('desktop/main.mjs liveState.paused contract redacts secrets, bounds text, a
   assert.ok(bounded.pendingAction.length <= 72)
 })
 
-test('desktop/main.mjs wires liveContinue and liveDismissPaused defensively and clears paused on stopLive', () => {
-  const src = readFileSync(new URL('../desktop/main.mjs', import.meta.url), 'utf8')
-  assert.match(src, /case 'liveContinue':/)
-  assert.match(src, /case 'liveDismissPaused':/)
-  assert.match(src, /typeof live\.continuePaused === 'function'/)
-  assert.match(src, /typeof live\.dismissPaused === 'function'/)
-  assert.match(src, /paused:\s*null/)
-  assert.match(src, /'liveContinue'/)
+test('Live IPC omits snapshots, unknown fields and private text from paused summaries', () => {
+  const state = formatLiveState('gemini', {
+    ready: true, provider: 'fake', rawScreenText: 'hidden', pausedTask: { goal: 'hidden' },
+    paused: { active: true, reason: 'secret_hidden', goal: '验证码 4567，密码为 hidden', pendingAction: 'PIN 1234' },
+  })
+  assert.deepEqual(Object.keys(state).sort(), ['paused', 'provider', 'ready'])
+  assert.equal(state.provider, 'gemini')
+  assert.equal(state.paused.reason, 'paused')
+  assert.doesNotMatch(JSON.stringify(state), /4567|1234|hidden/)
+})
+
+test('Live choices require the current paused turn, forward only the revision and never fall back to resume', async () => {
+  const scope = { sessionId: 'rt-1', turnId: 't2' }
+  const status = { ...scope, ready: true, screenSharing: true, paused: { active: true } }
+  const calls = []
+  const live = {
+    status: () => status,
+    continuePaused: (input) => calls.push(input),
+    dismissPaused: () => calls.push('stop'),
+    resume: () => calls.push('unsafe'),
+  }
+  const choose = (data = scope) => applyPausedChoice(live, 'liveContinue', data)
+  await assert.rejects(choose({}))
+  await assert.rejects(choose({ ...scope, sessionId: 'rt-0' }))
+  await assert.rejects(applyPausedChoice(live, 'liveDismissPaused', { ...scope, turnId: 't1' }))
+  await assert.rejects(choose({ ...scope, revision: '' }))
+  await assert.rejects(choose({ ...scope, revision: 'x'.repeat(201) }))
+  await choose({ ...scope, revision: ' Choose Active ', approved: true, click: [1, 2] })
+  await choose()
+  status.paused.uncertain = true
+  await assert.rejects(choose())
+  await applyPausedChoice(live, 'liveDismissPaused', scope)
+  status.paused.uncertain = false
+  status.screenSharing = false
+  await assert.rejects(choose())
+  status.screenSharing = true
+  status.inputMode = 'microphone'
+  status.provider = 'qwen'
+  await assert.rejects(choose())
+  status.provider = 'gemini'
+  delete live.continuePaused
+  await assert.rejects(choose())
+  status.paused = null
+  await assert.rejects(applyPausedChoice(live, 'liveDismissPaused', scope))
+  assert.deepEqual(calls, [{ revision: 'Choose Active' }, {}, 'stop'])
 })
 
 test('ui/language.mjs provides EN, ZH, and ES strings for Live paused-state UI', async () => {
@@ -188,7 +218,8 @@ test('ui/language.mjs provides EN, ZH, and ES strings for Live paused-state UI',
     '停止',
     '已在模型播报时暂停，未继续执行桌面动作。',
     '实时语音操作已暂停，等待你的选择。',
-    '上一步操作可能已部分生效，请先查看屏幕再决定继续、修改或停止。',
+    '上一步操作可能已部分生效，请先核对屏幕，再下达新指令。',
+    '请说“继续”，或直接说出修改后的指令。',
     '意图尚不明确，请在下方明确选择：继续、修改任务或停止。',
   ]
   for (const key of keys) {
@@ -293,15 +324,9 @@ test('ui/app.mjs renderLivePaused handles speaking interrupt, uncertain warning,
   })
   api.renderLivePaused()
   assert.equal($('livePaused').hidden, true)
+  assert.equal($('livePausedDetail').textContent, '')
+  assert.equal($('livePausedDetail').title, '')
   assert.equal($('feedback').hidden, true)
   assert.equal($('feedback').dataset.livePaused, '')
   assert.equal($('feedback').dataset.phase, 'idle')
-})
-
-test('ui/app.mjs guards liveTranscript and Enter key while Live is paused', () => {
-  const src = readFileSync(new URL('../ui/app.mjs', import.meta.url), 'utf8')
-  assert.match(src, /case 'liveTranscript':[\s\S]{0,160}!isLivePaused\(\)/)
-  assert.match(src, /if \(isLivePaused\(\)\) \{\s*e\.preventDefault\(\)/)
-  assert.match(src, /\$\('liveContinue'\)\.onclick = \(\) => \{[\s\S]{0,100}call\('liveContinue'\)/)
-  assert.match(src, /\$\('liveStopPaused'\)\.onclick = \(\) => \{[\s\S]{0,120}call\('liveDismissPaused'/)
 })

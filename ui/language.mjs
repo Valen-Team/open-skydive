@@ -489,8 +489,9 @@ const translations = {
   继续: 'Continue',
   '已在模型播报时暂停，未继续执行桌面动作。': 'Paused while speaking. No further desktop actions were run.',
   '实时语音操作已暂停，等待你的选择。': 'Live action paused. Choose how to proceed.',
-  '上一步操作可能已部分生效，请先查看屏幕再决定继续、修改或停止。':
-    'The previous action may have already taken effect. Check the screen before continuing, revising, or stopping.',
+  '请说“继续”，或直接说出修改后的指令。': 'Say “Continue” or give a revised instruction by voice.',
+  '上一步操作可能已部分生效，请先核对屏幕，再下达新指令。':
+    'The previous action may have already taken effect. Check the screen before giving a new instruction.',
   '意图尚不明确，请在下方明确选择：继续、修改任务或停止。':
     'Intent is unclear. Choose an option below: Continue, Revise, or Stop.',
   '请先确认 Gemini Live 数据共享说明后再开启': 'Review the Gemini Live disclosure before starting.',
@@ -2029,10 +2030,10 @@ const spanishTranslations = {
   "Goal": "Objetivo",
   "Paused action": "Acción en pausa",
   "Continue": "Continuar",
-  "Revise": "Modificar",
   "Paused while speaking. No further desktop actions were run.": "En pausa al hablar. No se ejecutaron más acciones en el escritorio.",
   "Live action paused. Choose how to proceed.": "Acción en vivo en pausa. Elige cómo continuar.",
-  "The previous action may have already taken effect. Check the screen before continuing, revising, or stopping.": "La acción anterior puede haber surtido efecto. Revisa la pantalla antes de continuar, modificar o detener.",
+  "Say “Continue” or give a revised instruction by voice.": "Di «Continue» o da una nueva instrucción por voz.",
+  "The previous action may have already taken effect. Check the screen before giving a new instruction.": "La acción anterior puede haber surtido efecto. Revisa la pantalla antes de dar otra instrucción.",
   "Intent is unclear. Choose an option below: Continue, Revise, or Stop.": "La intención no está clara. Elige una opción abajo: Continuar, Modificar o Detener.",
   "Try third-party mirrors": "Probar espejos de terceros",
   "Mirrors receive your IP address and the public download URL. The file is still verified.": "Los espejos reciben tu IP y la URL pública de descarga. El archivo igual se verifica.",

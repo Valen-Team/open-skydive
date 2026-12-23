@@ -111,6 +111,7 @@ const sources = {
     'canvas-state.mjs',
     'fast.mjs',
     'key-detect.mjs',
+    'live-paused.mjs',
     'local.mjs',
     'openai-models.mjs',
     'paused-questions.mjs',

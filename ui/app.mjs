@@ -4,6 +4,7 @@ import { inspectApiKey, isLoopbackUrl, providerHost, requiresProviderConfirmatio
 import { downloadPoster } from './poster-file.mjs'
 import { en, lang, pick, t, localize, connectionMessage, probeMessage } from './language.mjs'
 import { visibleOnly } from '../src/actions.mjs'
+import { sanitizeLivePaused } from '../src/live-paused.mjs'
 import { defaults, Session } from '../src/session.mjs'
 import {
   assertWorkflowScope,
@@ -142,6 +143,8 @@ let acting,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
   liveState = { provider: null, state: 'disconnected', ready: false, screenSharing: false, speaking: false, micActive: false, paused: null },
+  liveRevision = null,
+  liveChoicePending = false,
   liveProviderChoice = '',
   liveVoiceTouched = false,
   liveBusy = false,
@@ -325,11 +328,23 @@ function refresh() {
   $('pause').hidden = !(cfg.desktop || walkthroughState?.active) || !['running', 'thinking'].includes(phase) || currentKind === 'background-browser'
   $('stop').hidden = !active
   $('revise').disabled = field.value.length + revisionPrefix.length > field.maxLength
-  if ($('liveRevise')) $('liveRevise').disabled = field.value.length + revisionPrefix.length > field.maxLength
+  const turn = pausedLiveTurn()
+  const canEdit = turn && !liveState.paused.uncertain && !spokenLiveChoice()
+  // A revision belongs to the exact paused turn that opened the editor.
+  // Clear it on replacement or disconnect before ordinary submission can resume.
+  if (liveRevision && (!canEdit || turn.sessionId !== liveRevision.sessionId || turn.turnId !== liveRevision.turnId)) {
+    liveRevision = null
+    field.value = ''
+  }
+  $('liveContinue').disabled = !canEdit || liveChoicePending || Boolean(liveRevision && field.value.trim())
+  $('liveRevise').disabled = !canEdit || liveChoicePending ||
+    (!field.value.startsWith(revisionPrefix) && field.value.length + revisionPrefix.length > field.maxLength)
+  $('liveStopPaused').disabled = !turn
   $('stopTts').hidden = !native || !ttsState.speaking
   $('submit').hidden = active && !field.value.trim()
-  const reviseVisible = !$('revise').hidden || ($('liveRevise') && !$('livePaused')?.hidden)
-  $('submit').disabled = !field.value.trim() || (reviseVisible && field.value.trim() === revisionPrefix.trim())
+  $('submit').disabled = liveRevision
+    ? liveChoicePending || !revisionText(field.value)
+    : !field.value.trim() || (!$('revise').hidden && field.value.trim() === revisionPrefix.trim())
   const isPtt = native && voiceTriggerMode === 'ptt'
   const pttActive = pttState !== 'idle'
   const globalPttActive = globalPttState !== 'idle'
@@ -622,7 +637,7 @@ function render(state) {
   if ($('messageRecipient').hidden) $('messageRecipient').textContent = ''
   renderBackgroundApproval(review ? state.backgroundApproval || null : null)
   const canRevise = phase === 'paused' && state.canRevise === true
-  if (!$('revise').hidden && !canRevise && field.value === revisionPrefix) field.value = ''
+  if (!liveRevision && !$('revise').hidden && !canRevise && field.value === revisionPrefix) field.value = ''
   $('revise').hidden = !canRevise
   $('pausedLabel').hidden = $('stopLabel').hidden = !canRevise && !state.followUp
   if (state.followUp) $('status').scrollTop = 0
@@ -1536,8 +1551,36 @@ function closeWorkflowsPanel(restoreFocus = false) {
   if (restoreFocus) field.focus({ preventScroll: true })
 }
 
+function revisionText(value) {
+  const prefix = revisionPrefix.trim()
+  const text = value.trim()
+  return text.startsWith(prefix) ? text.slice(prefix.length).trim() : text
+}
+
+async function continueLive(turn, revision) {
+  const current = pausedLiveTurn()
+  if (!current || !turn || turn.sessionId !== current.sessionId || turn.turnId !== current.turnId ||
+      spokenLiveChoice() || liveState.paused.uncertain || liveChoicePending) return
+  const { sessionId, turnId } = turn
+  liveChoicePending = true
+  refresh()
+  try {
+    await call('liveContinue', revision ? { sessionId, turnId, revision } : { sessionId, turnId })
+  } catch (error) {
+    report(error)
+  } finally {
+    liveChoicePending = false
+    refresh()
+  }
+}
+
 async function submit(value) {
   if (!value.trim()) return
+  if (liveRevision) {
+    const revision = revisionText(value)
+    if (value === field.value && revision) await continueLive(liveRevision, revision)
+    return
+  }
   if (cfg.mode === 'qwen-live' && !liveState.ready) {
     $('panelLive').click()
     return
@@ -2603,35 +2646,18 @@ function refreshLive() {
   renderLivePaused()
 }
 
-function redactLivePausedText(value, maxLen = 96) {
-  if (typeof value !== 'string') return ''
-  let text = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
-  if (!text) return ''
-  text = text
-    .replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|nvapi-[a-zA-Z0-9_-]{8,}|gh[pousr]_[a-zA-Z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{8,})\b/gi, '[redacted]')
-    .replace(/\b(?:password|passwd|pwd|secret|token|api[_-]?key|otp|pin|passcode)\s*[:=]\s*\S+/gi, '[redacted]')
-    .replace(/\b\d{6,}\b/g, '[redacted]')
-  if (text.length > maxLen) text = text.slice(0, maxLen - 1).trimEnd() + '…'
-  return text
-}
-
-function sanitizeLivePaused(raw) {
-  if (!raw || typeof raw !== 'object' || raw.active !== true) return null
-  const reasonRaw = typeof raw.reason === 'string' ? raw.reason.trim().slice(0, 48) : ''
-  const reason = /^[a-z0-9_:-]+$/i.test(reasonRaw) ? reasonRaw : redactLivePausedText(reasonRaw, 48)
-  return {
-    active: true,
-    reason,
-    wasSpeaking: raw.wasSpeaking === true,
-    goal: redactLivePausedText(raw.goal, 96),
-    pendingAction: redactLivePausedText(raw.pendingAction, 72),
-    uncertain: raw.uncertain === true,
-    unclearIntent: raw.unclearIntent === true,
-  }
-}
-
 function isLivePaused() {
   return Boolean(liveState?.ready && liveState.paused?.active)
+}
+
+function pausedLiveTurn() {
+  const { sessionId, turnId } = liveState
+  if (!isLivePaused() || !sessionId || !turnId) return null
+  return { sessionId, turnId }
+}
+
+function spokenLiveChoice() {
+  return liveState.provider === 'qwen' && liveState.inputMode === 'microphone'
 }
 
 function renderLivePaused() {
@@ -2645,6 +2671,12 @@ function renderLivePaused() {
     box.dataset.uncertain = 'false'
     box.dataset.unclear = 'false'
     box.dataset.wasSpeaking = 'false'
+    for (const id of ['livePausedBadge', 'livePausedDetail', 'livePausedWarning', 'livePausedChoiceHint']) {
+      $(id).textContent = ''
+      $(id).title = ''
+      $(id).hidden = true
+    }
+    $('livePausedTitle').textContent = ''
     if (feedback) {
       feedback.dataset.livePaused = ''
       if (wasVisible) {
@@ -2683,13 +2715,15 @@ function renderLivePaused() {
   const warning = $('livePausedWarning')
   warning.hidden = !paused.uncertain
   warning.textContent = paused.uncertain
-    ? t('上一步操作可能已部分生效，请先查看屏幕再决定继续、修改或停止。')
+    ? t('上一步操作可能已部分生效，请先核对屏幕，再下达新指令。')
     : ''
   const choiceHint = $('livePausedChoiceHint')
-  choiceHint.hidden = !paused.unclearIntent
-  choiceHint.textContent = paused.unclearIntent
-    ? t('意图尚不明确，请在下方明确选择：继续、修改任务或停止。')
-    : ''
+  const spoken = spokenLiveChoice()
+  $('liveContinue').hidden = $('liveRevise').hidden = spoken
+  choiceHint.hidden = paused.uncertain || (!spoken && !paused.unclearIntent)
+  choiceHint.textContent = choiceHint.hidden ? '' : spoken
+    ? t('请说“继续”，或直接说出修改后的指令。')
+    : t('意图尚不明确，请在下方明确选择：继续、修改任务或停止。')
   $('liveContinue').textContent = t('继续')
   $('liveRevise').textContent = t('修改任务')
   $('liveStopPaused').textContent = t('停止')
@@ -3813,7 +3847,7 @@ if (native) {
     refreshLive()
     try {
       const next = await call('liveScreenShare', { enabled: want, consent: want })
-      if (next) liveState = { ...liveState, ...next, ...('paused' in next ? { paused: sanitizeLivePaused(next.paused) } : {}) }
+      if (next) liveState = { ...liveState, ...next, paused: sanitizeLivePaused(next.paused) }
     } catch (e) {
       $('liveScreenToggle').checked = false
       report(e)
@@ -4397,18 +4431,22 @@ $('revise').onclick = () => {
 }
 $('resume').onclick = () => call('resume')
 $('liveContinue').onclick = () => {
-  if (!isLivePaused()) return
-  call('liveContinue').catch(report)
+  if (!$('liveContinue').disabled) void continueLive(pausedLiveTurn())
 }
 $('liveRevise').onclick = () => {
+  const turn = pausedLiveTurn()
+  if (!turn || $('liveRevise').disabled || spokenLiveChoice()) return
+  liveRevision = turn
   if (!field.value.startsWith(revisionPrefix)) field.value = revisionPrefix + field.value
   field.focus()
   field.setSelectionRange(field.value.length, field.value.length)
   refresh()
 }
 $('liveStopPaused').onclick = () => {
-  if (!isLivePaused()) return
-  call('liveDismissPaused', { reason: 'user_stop' }).catch(report)
+  const turn = pausedLiveTurn()
+  if (!turn) return
+  const { sessionId, turnId } = turn
+  call('liveDismissPaused', { sessionId, turnId }).catch(report)
 }
 $('mic').onclick = () => {
   if (globalPttState === 'starting' || globalPttState === 'holding') {
