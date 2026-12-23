@@ -2757,6 +2757,9 @@ export class Session {
           )
         } catch (error) {
           if (!dispatch?.controller.signal.aborted || parent.aborted) throw error
+          // A released hold still needs recovery if text may have reached the app.
+          // Keep the pre-press failure when speech invalidated an old approval.
+          if (this.voiceHold?.task !== task && !inputProgress?.dispatched && !inputProgress?.uncertain) throw error
         } finally {
           if (task.dispatchedAction === a) task.dispatchedSettled = true
           if (task.interruptedInput?.action === a) {

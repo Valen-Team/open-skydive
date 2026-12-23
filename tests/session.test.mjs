@@ -4007,6 +4007,28 @@ test('Live proposal StalePlan fails terminally as target_changed instead of retr
   }
 })
 
+test('a released voice hold only preserves typing recovery if text may have been sent', async () => {
+  for (const uncertain of [false, true]) {
+    let attempts = 0
+    const { session } = harness({
+      focusToken: () => 'editor',
+      perform(_action, _config, signal, _focus, _press, _ax, progress) {
+        attempts++
+        progress({ dispatched: 0, uncertain })
+        session.holdVoiceInput()()
+        signal.throwIfAborted()
+      },
+    }, { desktop: true, mode: 'local', askPolicy: 'always' })
+    const run = session.submit('type "draft"')
+    await tick()
+    session.review(session.state.id, true)
+    await run
+    assert.equal(attempts, 1)
+    assert.equal(session.state.phase, uncertain ? 'paused' : 'error')
+    if (uncertain) assert.equal(session.task.interruptedInput.progress.uncertain, true)
+  }
+})
+
 test('transient voice hold released while perform() unwinds its abort still pauses and preserves inputProgress', async () => {
   const unwind = Promise.withResolvers()
   const entered = Promise.withResolvers()
