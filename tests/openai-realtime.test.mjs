@@ -82,12 +82,13 @@ async function createMockRealtimeWsServer() {
         if (this.closed) return
         socket.write(encodeWsFrame(0x1, Buffer.from(JSON.stringify(obj), 'utf8')))
       },
-      sendTool(item) {
+      sendTool(item, beforeDone, metadata) {
         const id = 'resp_' + item.call_id
-        this.sendJson({ type: 'response.created', response: { id, status: 'in_progress' } })
+        this.sendJson({ type: 'response.created', response: { id, status: 'in_progress', metadata } })
+        beforeDone?.()
         this.sendJson({
           type: 'response.done',
-          response: { id, status: 'completed', output: [{ type: 'function_call', status: 'completed', ...item }] },
+          response: { id, status: 'completed', metadata, output: [{ type: 'function_call', status: 'completed', ...item }] },
         })
       },
       drop() {
@@ -330,7 +331,7 @@ test('only completed responses may submit actions, even if the arguments arrived
   }
 })
 
-test('unknown outcomes block fresh call IDs and automatic follow-ups until a new voice input is committed', async (t) => {
+test('unknown outcomes block retries until a new voice input is committed and transcribed', async (t) => {
   let scrolls = 0
   const session = new Session({
     focusToken: () => 'win-1',
@@ -361,6 +362,9 @@ test('unknown outcomes block fresh call IDs and automatic follow-ups until a new
   assert.equal(scrolls, 1)
   assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
   conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new' })
+  assert.equal((await scroll('before-transcript')).reason, 'read_only_follow_up')
+  assert.equal(scrolls, 1)
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'new', transcript: 'Scroll down.' })
   assert.equal((await scroll('new-instruction')).status, 'unknown')
   assert.equal(scrolls, 2)
 })
@@ -851,6 +855,337 @@ test('out-of-order turns, duplicate call_id interception, and disconnect/reconne
   }
 })
 
+function transcribe(conn, item_id, transcript) {
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id })
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
+}
+
+async function followUpSession(t, pending) {
+  const proposals = []
+  const transcripts = []
+  const { live, conn } = await connectedRealtime(t, {
+    onTranscript: ({ text }) => transcripts.push(text),
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      if (pending && entry.callId === 'original') return pending.promise
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  live.setScreenSharing(true)
+  const result = (id) => waitForToolOutput(conn, id)
+  const click = (id, beforeDone, metadata) => {
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const [goal, x] = { save: ['Click Save', 400], new: ['Use Active', 700] }[id] ?? ['Choose Completed', 200]
+    const args = { frameId, goal, actions: [{ name: 'click', x, y: 500 }] }
+    conn.sendTool({ call_id: id, name: LIVE_TOOL_NAME, arguments: JSON.stringify(args) }, beforeDone, metadata)
+  }
+  return { live, conn, result, click, proposals, transcripts }
+}
+
+for (const text of [
+  '你点了啥',
+  'Which button did you just click',
+  'Tell me which one you clicked.',
+  'Completed.',
+  'Uh',
+  'Can you tell me which button you clicked?',
+]) {
+  test(`OpenAI keeps ambiguous speech and questions after interruption read-only — ${text}`, async (t) => {
+    const pending = Promise.withResolvers()
+    const { live, conn, result, click, proposals } = await followUpSession(t, pending)
+    click('original')
+    await waitUntil(() => proposals.length === 1)
+    live.interrupt('barge_in')
+    assert.equal((await result('original')).status, 'cancelled')
+    pending.resolve({ status: 'executed', executed: true, verified: true })
+    transcribe(conn, 'question', text)
+    click('fresh')
+    const out = await result('fresh')
+    assert.deepEqual(proposals, ['original'])
+    assert.equal(out.reason, 'read_only_follow_up')
+    assert.equal(out.executed, false)
+    assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
+    transcribe(conn, 'correction', 'Use Active instead.')
+    click('new')
+    assert.equal((await result('new')).reason, 'mock_review')
+    assert.deepEqual(proposals, ['original', 'new'])
+  })
+}
+
+for (const previous of ['response.create', 'pending transcription']) {
+  test(`OpenAI blocks a late reply as soon as speech starts after ${previous}`, async (t) => {
+    const { live, conn, result, click, proposals } = await followUpSession(t)
+    live.setMicActive(true)
+    if (previous === 'response.create') {
+      transcribe(conn, 'first', 'Choose Completed.')
+      click('original')
+      assert.equal((await result('original')).reason, 'mock_review')
+      await conn.waitForMessage((m) => m.type === 'response.create')
+    } else {
+      conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'first' })
+    }
+    const expected = [...proposals]
+    conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'question' })
+    conn.sendJson({
+      type: 'conversation.item.input_audio_transcription.completed', item_id: 'first', transcript: 'Choose Completed.',
+    })
+    click('late')
+    const out = await result('late')
+    assert.deepEqual(proposals, expected)
+    assert.equal(out.reason, 'read_only_follow_up')
+    assert.equal(out.executed, false)
+    conn.sendJson({ type: 'input_audio_buffer.speech_stopped', item_id: 'question' })
+    transcribe(conn, 'question', 'Wait. What did you just click?')
+    click('fresh')
+    assert.equal((await result('fresh')).reason, 'read_only_follow_up')
+    assert.deepEqual(proposals, expected)
+    assert.equal(conn.received.filter((m) => m.type === 'response.create').length, expected.length)
+    assert.equal(conn.received.some((m) => m.type === 'response.cancel' || m.type === 'conversation.item.truncate'), false)
+    transcribe(conn, 'correction', 'Use Active instead.')
+    click('new')
+    assert.equal((await result('new')).reason, 'mock_review')
+    assert.deepEqual(proposals, [...expected, 'new'])
+  })
+}
+
+async function requestedFollowUp(t) {
+  const wire = await followUpSession(t)
+  transcribe(wire.conn, 'first', 'Choose Completed.')
+  wire.click('original')
+  assert.equal((await wire.result('original')).reason, 'mock_review')
+  const request = await wire.conn.waitForMessage((m) => m.type === 'response.create')
+  return { ...wire, request }
+}
+
+for (const text of ['Completed.', 'Uh', 'Can you click Save?']) {
+  test(`OpenAI checks new speech in the response.create gap after commit — ${text}`, async (t) => {
+    const { conn, click, result, proposals } = await requestedFollowUp(t)
+    conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'next' })
+    transcribe(conn, 'next', text)
+    const command = text === 'Can you click Save?'
+    const id = command ? 'save' : 'fresh'
+    click(id)
+    assert.equal((await result(id)).reason, command ? 'mock_review' : 'read_only_follow_up')
+    assert.deepEqual(proposals, command ? ['original', 'save'] : ['original'])
+    assert.equal(conn.received.some((m) => m.type === 'response.cancel' || m.type === 'conversation.item.truncate'), false)
+  })
+}
+
+for (const timing of ['no new speech', 'before new transcript', 'after new transcript']) {
+  test(`OpenAI identifies the requested tool follow-up arriving with ${timing}`, async (t) => {
+    const { conn, click, result, proposals, request } = await requestedFollowUp(t)
+    const complete = () => conn.sendJson({
+      type: 'conversation.item.input_audio_transcription.completed', item_id: 'next', transcript: 'Can you click Save?',
+    })
+    if (timing !== 'no new speech') {
+      conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'next' })
+      conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'next' })
+    }
+    if (timing === 'after new transcript') complete()
+    // Echo the actual client request metadata, as opposed to a VAD response.
+    click('follow-up', undefined, request.response?.metadata)
+    if (timing === 'before new transcript') complete()
+    const outcome = await result('follow-up')
+    if (timing === 'no new speech') {
+      assert.equal(outcome.reason, 'mock_review')
+      assert.deepEqual(proposals, ['original', 'follow-up'])
+      return
+    }
+    assert.deepEqual(proposals, ['original'])
+    assert.equal(outcome.reason, 'read_only_follow_up')
+    assert.equal(conn.received.filter((m) => m.type === 'response.create').length, 1)
+    click('save')
+    assert.equal((await result('save')).reason, 'mock_review')
+    assert.deepEqual(proposals, ['original', 'save'])
+  })
+}
+
+test('OpenAI ignores an obsolete tool reply without retiring the current request', async (t) => {
+  const { conn, click, result, proposals, request: first } = await requestedFollowUp(t)
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'next' })
+  transcribe(conn, 'next', 'Click Save.')
+  click('save')
+  assert.equal((await result('save')).reason, 'mock_review')
+  const next = await conn.waitForMessage((m) => m.type === 'response.create' && m !== first)
+  click('obsolete', undefined, first.response.metadata)
+  assert.equal((await result('obsolete')).reason, 'read_only_follow_up')
+  assert.deepEqual(proposals, ['original', 'save'])
+  click('current', undefined, next.response.metadata)
+  assert.equal((await result('current')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'save', 'current'])
+})
+
+test('OpenAI ignores replayed recordings before and after the question is committed', async (t) => {
+  const { conn, click, result, proposals } = await followUpSession(t)
+  transcribe(conn, 'first', 'Choose Completed.')
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'abandoned' })
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'question' })
+  transcribe(conn, 'first', 'Choose Completed.')
+  transcribe(conn, 'late-commit', 'Choose Completed.')
+  click('during-speech')
+  assert.equal((await result('during-speech')).reason, 'read_only_follow_up')
+  transcribe(conn, 'question', 'What did you click?')
+  for (const id of ['first', 'abandoned', 'late-commit']) {
+    transcribe(conn, id, 'Choose Completed.')
+    click(id)
+    assert.equal((await result(id)).reason, 'read_only_follow_up')
+    assert.deepEqual(proposals, [])
+  }
+  transcribe(conn, 'correction', 'Use Active instead.')
+  click('new')
+  assert.equal((await result('new')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['new'])
+})
+
+test('OpenAI does not apply a new utterance to an already active response', async (t) => {
+  const { conn, click, result, proposals } = await followUpSession(t)
+  transcribe(conn, 'first', 'Choose Completed.')
+  click('late', () => transcribe(conn, 'correction', 'Use Active instead.'))
+  assert.equal((await result('late')).reason, 'read_only_follow_up')
+  assert.deepEqual(proposals, [])
+  click('new')
+  assert.equal((await result('new')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['new'])
+})
+
+test('OpenAI duplicate VAD events leave a late polite request eligible for review exactly once', async (t) => {
+  const { live, conn, click, result, proposals } = await followUpSession(t)
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'abandoned' })
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'save' })
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'save' })
+  click('save')
+  await waitUntil(() => live.pendingCalls.has('save') || findToolOutput(conn, 'save'))
+  assert.equal(live.pendingCalls.has('save'), true)
+  assert.deepEqual(proposals, [])
+  conn.sendJson({ type: 'input_audio_buffer.speech_started', item_id: 'save' })
+  transcribe(conn, 'save', 'Can you click Save?')
+  assert.equal((await result('save')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['save'])
+})
+
+for (const scenario of ['command', 'question', 'interruption', 'new input', 'new frame', 'failed transcription', 'timeout']) {
+  test(`OpenAI waits for ordinary input transcription after response.done — ${scenario}`, async (t) => {
+    const proposals = []
+    const { live, conn } = await connectedRealtime(t, {
+      onProposeActions(entry) {
+        proposals.push(entry.callId)
+        return { status: 'rejected', reason: 'mock_review' }
+      },
+    }, scenario === 'timeout' ? { maxFrameAgeMs: 250 } : {})
+    live.setScreenSharing(true)
+    conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'save' })
+    const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+    const args = { frameId, goal: 'Click Save', actions: [{ name: 'click', x: 700, y: 500 }] }
+    const turn = live.turnId
+    const tool = { call_id: 'first', name: LIVE_TOOL_NAME, arguments: JSON.stringify(args) }
+    conn.sendTool(tool)
+    const complete = (item_id, transcript) => conn.sendJson({
+      type: 'conversation.item.input_audio_transcription.completed', item_id, transcript,
+    })
+    complete('unrelated', 'Click Save.')
+    await waitUntil(() => live.pendingCalls.has('first') || conn.received.some((m) => m.item?.call_id === 'first'))
+    assert.equal(live.pendingCalls.has('first'), true)
+    assert.deepEqual(proposals, [])
+    if (scenario === 'interruption') live.interrupt('barge_in')
+    if (scenario === 'new input') transcribe(conn, 'next', 'Click Apply.')
+    if (scenario === 'new frame') live.sendFrame(SAMPLE_JPEG, { force: true })
+    if (scenario === 'failed transcription') {
+      conn.sendJson({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'save' })
+    }
+    if (scenario !== 'timeout') complete('save', scenario === 'question' ? 'What did you click?' : 'Click Save.')
+    const out = await waitForToolOutput(conn, 'first')
+    if (scenario === 'command') assert.equal(out.reason, 'mock_review')
+    else if (scenario === 'interruption') assert.equal(out.status, 'cancelled')
+    else if (scenario === 'new frame') assert.equal(out.reason, 'frame_binding_unavailable')
+    else {
+      assert.equal(out.reason, 'read_only_follow_up')
+      assert.notEqual(live.turnId, turn)
+      assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
+    }
+    assert.deepEqual(proposals, scenario === 'command' ? ['first'] : [])
+    assert.equal(live.pendingCalls.size, 0)
+  })
+}
+
+test('OpenAI accepts a new command whose transcript arrives after the previous question ends', async (t) => {
+  const proposals = []
+  const { live, conn } = await connectedRealtime(t, {
+    onProposeActions(entry) {
+      proposals.push(entry.callId)
+      return { status: 'rejected', reason: 'mock_review' }
+    },
+  })
+  live.setScreenSharing(true)
+  transcribe(conn, 'question', 'What did you click?')
+  const answeredTurn = live.turnId
+  conn.sendJson({ type: 'response.created', response: { id: 'answer' } })
+  conn.sendJson({ type: 'response.done', response: { id: 'answer', status: 'completed', output: [] } })
+  await waitUntil(() => live.turnId !== answeredTurn)
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'next' })
+  const { frameId } = live.sendFrame(SAMPLE_JPEG, { force: true })
+  conn.sendTool({
+    call_id: 'command',
+    name: LIVE_TOOL_NAME,
+    arguments: JSON.stringify({ frameId, goal: 'Save the file', actions: [{ name: 'click', x: 700, y: 500 }] }),
+  })
+  await waitUntil(() => live.pendingCalls.has('command'))
+  assert.deepEqual(proposals, [])
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'next', transcript: 'Save the file.' })
+  assert.equal((await waitForToolOutput(conn, 'command')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['command'])
+})
+
+test('an interrupted read-only follow-up cannot propose a click with a fresh frame and call ID', async (t) => {
+  const pending = Promise.withResolvers()
+  const { live, conn, result, click, proposals, transcripts } = await followUpSession(t, pending)
+  click('original')
+  await waitUntil(() => proposals.length === 1)
+  live.interrupt('barge_in')
+  assert.equal((await result('original')).status, 'cancelled')
+  pending.resolve({ status: 'executed', executed: true, verified: true })
+
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'question' })
+  conn.sendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'old', transcript: 'Click.' })
+  click('early')
+  const early = await result('early')
+  conn.sendJson({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'question', transcript: 'Wait. What did you just click?',
+  })
+  click('follow-up')
+  const blocked = await result('follow-up')
+  assert.deepEqual(proposals, ['original'])
+  assert.equal(early.reason, 'read_only_follow_up')
+  assert.equal(early.executed, false)
+  assert.equal(blocked.status, 'rejected')
+  assert.equal(blocked.reason, 'read_only_follow_up')
+  assert.equal(blocked.executed, false)
+  assert.equal(live.pendingCalls.size, 0)
+
+  // A different user input cannot release an answer already in progress.
+  click('late', () => {
+    transcribe(conn, 'other', 'Click Save.')
+    // A duplicate start must not reclassify the old answer using the new input.
+    conn.sendJson({ type: 'response.created', response: { id: 'resp_late' } })
+  })
+  assert.equal((await result('late')).reason, 'read_only_follow_up')
+  click('original')
+  click('follow-up')
+  // Use the next transcript as a barrier. Each response invalidates its frame.
+  transcribe(conn, 'barrier', 'What happened?')
+  await waitUntil(() => transcripts.includes('What happened?'))
+  click('direct')
+  assert.equal((await result('direct')).reason, 'read_only_follow_up')
+  assert.equal(conn.received.some((m) => m.type === 'response.create'), false)
+  conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'again' })
+  click('new', () => conn.sendJson({
+    type: 'conversation.item.input_audio_transcription.completed', item_id: 'again', transcript: 'Use Active instead.',
+  }))
+  assert.equal((await result('new')).reason, 'mock_review')
+  assert.deepEqual(proposals, ['original', 'new'])
+  assert.equal(conn.received.filter((m) => m.item?.call_id === 'original').length, 1)
+})
+
 test('interrupts at all 3 timings (playback truncate, review cancel, pre-press cancel) and reports unknown (executed: true) mid-flight without retry', async () => {
   const mock = await createMockRealtimeWsServer()
   const { FakeAudioContext, created } = createFakeAudioContext()
@@ -990,6 +1325,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(player.playing, false)
 
     // TIMING 2: Interrupt (Esc) while awaiting user confirmation dialog!
+    transcribe(conn, 'apply', 'Click Apply.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     conn.sendTool({
       call_id: 'call-review-esc',
@@ -1010,6 +1346,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(session.state.phase, 'idle')
 
     // TIMING 3: Interrupt right before dispatch (inside revalidatePlan before perform)!
+    transcribe(conn, 'confirm', 'Click Confirm.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     prePressGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1032,6 +1369,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(performCount, 0)
 
     // TIMING 4A: Mid-flight interruption after perform started -> MUST report status: 'unknown', executed: true, NO retry!
+    transcribe(conn, 'type', 'Type draft.')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     inFlightGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1053,8 +1391,11 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(outInFlight.executed, true)
     assert.equal(outInFlight.uncertain, true)
 
+    conn.sendTool({ call_id: 'unknown-retry', name: LIVE_TOOL_NAME, arguments: '{}' })
+    assert.equal((await waitForToolOutput(conn, 'unknown-retry')).reason, 'new_user_input_required')
+
     // TIMING 4B: Post-action round 2 verification failure -> MUST report status: 'unknown', executed: true, NO auto-retry!
-    conn.sendJson({ type: 'input_audio_buffer.committed', item_id: 'new_user_input' })
+    transcribe(conn, 'new_user_input', 'Click Save.')
     round2Fail = true
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     conn.sendTool({

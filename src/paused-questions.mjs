@@ -1,27 +1,37 @@
 import { declined, withdrawn } from './local.mjs'
 
+// Keep quoted labels and text values together, including their punctuation.
+export function requestClauses(text, quoted = '""') {
+  return text
+    .replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, quoted)
+    .split(/[,，。;；!！…]+|\.(?=\s|$)/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+}
+
 // Only a separate request can supply the edit in "save a draft, do not
 // send the email". Never mistake the object of a restriction for an edit.
 // This is for routing only. The planner receives the original constraints.
 export function changeIntent(text) {
   if (declined(text)) return ''
-  return text
-    .replace(/"[^"]*"|“[^”]*”|「[^」]*」/g, '""')
-    .split(/[,，。;；!！…]+|\.(?=\s|$)/)
-    .map((part) => part.trim())
+  return requestClauses(text)
     .filter((part) => {
-      if (!part) return false
       const rest = part.replace(/^请?先?(?:别|不要)(?:保存|发送)|别动$|^(?:please )?(?:do not|don['’]t) send\b/i, '')
       return rest === part || withdrawn(rest)
     })
     .join(', ')
 }
 
+// Speech recognizers can omit the punctuation of a spoken question.
+export function hasQuestionEnding(text) {
+  return /[?？]|[吗呢么没不]$|没有$/.test(text)
+}
+
 // Keep the outer question visible. Mask only a noun modifier in a target
 // or the interrogative introducing a search term or text value. Never drop
 // a second clause, a question ending, or a withdrawal from the request.
 function questionClause(text) {
-  if (/[?？]|[吗呢么没不]$|没有$/.test(text)) return text
+  if (hasQuestionEnding(text)) return text
   const clause = text.replace(/^(?:(?:请)?帮我|请(?!问)|please\b)\s*/i, '')
     .replace(/(?:进度|进展)(?=条|表|图|报告)/g, '""')
   const head = /^(?:在\S+框)?(?:搜索|查找|输入|(?:把|将)[^，,。]+?改[成为])(?:一下)?\s*/.exec(clause)?.[0]

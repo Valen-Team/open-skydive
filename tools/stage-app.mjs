@@ -30,7 +30,7 @@ export const manifest = read(join(root, 'package.json'))
 const lock = read(join(root, 'package-lock.json')).packages
 const modules = join(root, 'node_modules')
 const sources = {
-  'desktop/live': ['config.mjs', 'index.mjs', 'session.mjs', 'tools.mjs'],
+  'desktop/live': ['config.mjs', 'follow-up.mjs', 'index.mjs', 'session.mjs', 'tools.mjs'],
   'desktop/live/providers': ['qwen.mjs', 'gemini.mjs'],
   'desktop/live/streams': ['synthetic.mjs'],
   desktop: [

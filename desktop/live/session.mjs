@@ -1,5 +1,6 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { visibleOnly } from '../../src/actions.mjs'
+import { LiveFollowUpGuard } from './follow-up.mjs'
 import { DEFAULT_GEMINI_LIVE_MODEL, GEMINI_LIVE_ENDPOINT, normalizeGeminiLiveModel } from './providers/gemini.mjs'
 import {
   LIVE_SYSTEM_POLICY,
@@ -55,6 +56,11 @@ export function parseSampleRate(mimeType, fallback = LIVE_OUTPUT_SAMPLE_RATE) {
 
 function frameDigest(data) {
   return createHash('sha256').update(data).digest('hex').slice(0, 16)
+}
+
+// Gemini reports offsets as protobuf durations, relative to the audio stream.
+function audioSeconds(offset) {
+  return typeof offset === 'string' && /^\d+(?:\.\d+)?s$/.test(offset) ? Number(offset.slice(0, -1)) : null
 }
 
 async function decodeMessageData(data) {
@@ -138,6 +144,9 @@ export class LiveSession {
   }
 
   #apiKey
+  #followUp
+  #speechStart = null
+  #speechEnd = null
 
   status() {
     return {
@@ -181,6 +190,10 @@ export class LiveSession {
     this.ready = false
     this.state = 'connecting'
     this.sessionId = 'live-' + randomUUID().slice(0, 12)
+    // Qwen manages its own recording and request boundaries.
+    this.#followUp = this.protocol ? null : new LiveFollowUpGuard()
+    this.#speechStart = null
+    this.#speechEnd = null
     this.#advanceTurn()
     // Screen sharing is ALWAYS opt-in separately after voice connects.
     this.screenSharing = false
@@ -442,6 +455,12 @@ export class LiveSession {
   }
 
   interrupt(reason = 'barge_in') {
+    // Buffered audio can outlast turnComplete. An idle pause or a playback
+    // tail has no further server acknowledgement of its own.
+    const generating = this.speaking && !this.turnGenerationComplete
+    if (reason === 'server_interrupted') this.#followUp?.interrupt('server')
+    else if (generating || this.pendingCalls.size) this.#followUp?.interrupt()
+    else this.#followUp?.waitForInput()
     this.protocol?.interrupt()
     this.stopAudio(reason)
     this.#advanceTurn()
@@ -515,10 +534,21 @@ export class LiveSession {
         this.pendingCalls.delete(id)
         if (entry.settled) continue
         entry.settled = true
+        // The last cancellation can precede interrupted and an old final
+        // transcript. Retire only the named calls, without sending a reply.
+        if (!this.pendingCalls.size) this.#followUp?.interrupt()
         entry.abortController.abort(Error('tool_cancelled'))
         this.handlers.onCancelProposal?.(entry, 'tool_cancelled')
       }
       if (ids.length) this.#emitState()
+    }
+
+    if (this.#followUp && event.voiceActivity?.type === 'ACTIVITY_START') {
+      const start = audioSeconds(event.voiceActivity.audioOffset)
+      if (start === null || start >= (this.#speechStart ?? this.#speechEnd ?? 0)) {
+        this.#followUp.waitForTranscript()
+        if (start !== null) this.#speechStart = start
+      }
     }
 
     if (event.serverContent) {
@@ -530,19 +560,57 @@ export class LiveSession {
     }
   }
 
-  #handleServerContent(content, sessionId) {
-    if (content.interrupted === true) {
-      this.interrupt('server_interrupted')
+  #observeInput(input, text) {
+    const start = audioSeconds(input.startOffset)
+    const end = audioSeconds(input.endOffset)
+    // Delayed packets still go to the transcript UI. They cannot take
+    // ownership of a later utterance or move the audio clock backwards.
+    const boundary = this.#speechStart ?? this.#speechEnd ?? 0
+    const firstOffset = start ?? end
+    if (end !== null && start !== null && end < start) return
+    if (end !== null && end <= boundary) return
+    if (firstOffset !== null && firstOffset < boundary) {
+      // A revision overlapping a final interval cannot identify new speech.
+      if (end !== null) this.#followUp.waitForInput()
       return
     }
+    if (input.finished === false) {
+      this.#followUp.waitForTranscript()
+      return
+    }
+    // Both an activity start beyond the last final and a corresponding
+    // transcript are needed to separate speech before the answer finishes.
+    if (start !== null && this.#speechStart !== null && this.#speechEnd !== null && !this.#followUp.interrupted) {
+      this.#followUp.beginInput()
+    }
+    const intent = this.#followUp.transcript(text)
+    if (end !== null) this.#speechEnd = end
+    // A stray untimed fragment may belong to the preceding utterance. A
+    // question does consume the start even if its offsets are missing.
+    if (firstOffset !== null || intent) this.#speechStart = null
+  }
 
+  #handleServerContent(content, sessionId) {
+    if (content.interrupted === true) this.interrupt('server_interrupted')
+
+    // Interim prefixes like "Wait" can become a command. Standard Gemini
+    // inputTranscription messages do not require a finished flag.
+    const interim = content.interimInputTranscription?.text
+    if (typeof interim === 'string' && interim.trim()) this.#followUp?.waitForTranscript()
     if (typeof content.inputTranscription?.text === 'string' && content.inputTranscription.text.trim()) {
+      const text = content.inputTranscription.text.trim()
+      if (this.#followUp) this.#observeInput(content.inputTranscription, text)
       this.handlers.onTranscript?.({
         role: 'user',
-        text: content.inputTranscription.text.trim(),
+        text,
         sessionId,
         turnId: this.turnId,
       })
+    }
+
+    if (content.interrupted === true) {
+      if (content.turnComplete === true) this.#followUp?.finishModelTurn()
+      return
     }
 
     if (typeof content.outputTranscription?.text === 'string' && content.outputTranscription.text.trim()) {
@@ -591,6 +659,7 @@ export class LiveSession {
     }
 
     if (content.turnComplete === true) {
+      this.#followUp?.finishModelTurn()
       this.turnGenerationComplete = true
       const remainingMs = Math.max(0, this.playbackEndAt - Date.now())
       if (this.speaking && remainingMs === 0) {
@@ -736,6 +805,15 @@ export class LiveSession {
         continue
       }
 
+      if (this.#followUp?.readOnly) {
+        immediateResponses.push({
+          id: callId,
+          name,
+          response: formatToolOutcome({ status: 'rejected', reason: 'read_only_follow_up', executed: false }),
+        })
+        continue
+      }
+
       const goal = typeof args.goal === 'string' && args.goal.trim() ? args.goal.trim().slice(0, 400) : 'Live 动作建议'
 
       const entry = {
@@ -757,7 +835,7 @@ export class LiveSession {
       this.pendingCalls.set(callId, entry)
 
       Promise.resolve()
-        .then(() => this.handlers.onProposeActions?.(entry))
+        .then(() => this.isCallCurrent(entry) && this.handlers.onProposeActions?.(entry))
         .then(
           (outcome) => this.#settleCall(entry, outcome),
           (err) =>
