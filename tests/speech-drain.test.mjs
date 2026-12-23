@@ -119,3 +119,90 @@ test('a silent press and an unrecognized Whisper tail are distinguishable before
   assert.equal(await drained, true)
   assert.deepEqual(events, [['click Send', true], ['unrecognized', undefined]])
 })
+
+test('concurrent drain calls share one in-flight drain without hanging or stopping a later run', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, events, start } = fixture(t, ['click Save', 'click Next'])
+  const worker = pool.worker
+  const drainMessages = []
+  const origPost = worker.postMessage.bind(worker)
+  worker.postMessage = (message) => {
+    if (message?.type === 'drain') drainMessages.push(message)
+    origPost(message)
+  }
+
+  pool.push(voice)
+  const first = pool.drain(500)
+  const second = pool.drain(500)
+  assert.equal(drainMessages.length, 1)
+
+  worker.deliver()
+  const settled = await Promise.race([
+    Promise.all([first, second]),
+    new Promise((resolve) => setImmediate(() => resolve('hung'))),
+  ])
+  assert.deepEqual(settled, [true, true])
+  assert.deepEqual(events, [['click Save', true]])
+
+  // Starting a new run must not be killed by an orphaned timer from the first drain.
+  start()
+  assert.equal(pool.state, 'running')
+  t.mock.timers.tick(600)
+  assert.equal(pool.state, 'running')
+  pool.push(voice)
+  const nextDrain = pool.drain(500)
+  worker.deliver()
+  assert.equal(await nextDrain, true)
+  assert.deepEqual(events, [['click Save', true], ['click Next', true]])
+})
+
+test('concurrent drain calls all settle false on timeout or explicit stop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pool, start } = fixture(t, ['ignored', 'ignored'])
+
+  pool.push(voice)
+  const firstTimeout = pool.drain(200)
+  const secondTimeout = pool.drain(200)
+  t.mock.timers.tick(200)
+  const timedOut = await Promise.race([
+    Promise.all([firstTimeout, secondTimeout]),
+    new Promise((resolve) => setImmediate(() => resolve('hung'))),
+  ])
+  assert.deepEqual(timedOut, [false, false])
+  assert.notEqual(pool.state, 'running')
+
+  start()
+  pool.push(voice)
+  const firstStop = pool.drain(200)
+  const secondStop = pool.drain(200)
+  pool.stop()
+  const stopped = await Promise.race([
+    Promise.all([firstStop, secondStop]),
+    new Promise((resolve) => setImmediate(() => resolve('hung'))),
+  ])
+  assert.deepEqual(stopped, [false, false])
+})
+
+test('drain resolves cleanly when postMessage delivers drained synchronously or throws', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  class SyncDrainWorker extends EventEmitter {
+    failDrain = false
+    postMessage(message) {
+      if (message?.type !== 'drain') return
+      if (this.failDrain) throw Error('worker channel closed')
+      this.emit('message', { generation: message.generation, drained: true })
+    }
+  }
+  const pool = new SpeechPool(SyncDrainWorker)
+  t.after(() => pool.close())
+  pool.start({ path: '/fake', onText: () => {} })
+  assert.equal(await pool.drain(200), true)
+
+  pool.start({ path: '/fake', onText: () => {} })
+  t.mock.timers.tick(300)
+  assert.equal(pool.state, 'running')
+
+  pool.worker.failDrain = true
+  assert.equal(await pool.drain(200), false)
+  assert.equal(pool.state, 'idle')
+})

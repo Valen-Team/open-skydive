@@ -15,6 +15,7 @@ export class SpeechPool {
     this.warmIdleMs = warmIdleMs
     this.worker = null
     this.run = null
+    this.pendingDrain = null
     this.generation = 0
     this.warmed = false
     this.warming = false
@@ -64,7 +65,7 @@ export class SpeechPool {
       const run = this.run
       if (!run || data.generation !== run.generation) return
       if (data.drained) {
-        this.pendingDrain?.(true)
+        this.pendingDrain?.finish(true)
         this.stop()
         return
       }
@@ -174,24 +175,35 @@ export class SpeechPool {
 
   drain(timeoutMs) {
     if (!this.run || !this.worker) return Promise.resolve(false)
+    const { generation } = this.run
+    if (this.pendingDrain?.generation === generation) return this.pendingDrain.promise
+    this.pendingDrain?.finish(false)
     const effectiveTimeout =
       timeoutMs ??
       (this.pack === MULTILINGUAL_SPEECH_PACK ? DEFAULT_WHISPER_DRAIN_MS : DEFAULT_ZIPFORMER_DRAIN_MS)
-    const { generation } = this.run
-    return new Promise((resolve) => {
-      const finish = (ok) => {
-        clearTimeout(timer)
-        this.pendingDrain = null
+    const { promise, resolve } = Promise.withResolvers()
+    const pending = {
+      generation,
+      promise,
+      timer: null,
+      finish: (ok) => {
+        clearTimeout(pending.timer)
+        pending.timer = null
+        if (this.pendingDrain === pending) this.pendingDrain = null
         resolve(ok)
-      }
-      const timer = setTimeout(() => this.stop(), effectiveTimeout)
-      this.pendingDrain = finish
-      try {
-        this.worker.postMessage({ type: 'drain', generation })
-      } catch {
-        this.close()
-      }
-    })
+      },
+    }
+    pending.timer = setTimeout(() => {
+      if (this.pendingDrain === pending) this.stop()
+    }, effectiveTimeout)
+    pending.timer.unref?.()
+    this.pendingDrain = pending
+    try {
+      this.worker.postMessage({ type: 'drain', generation })
+    } catch {
+      this.close()
+    }
+    return promise
   }
 
   // Rotate the generation on the same worker. This revokes both queued PCM
@@ -201,7 +213,7 @@ export class SpeechPool {
   }
 
   stop() {
-    this.pendingDrain?.(false)
+    this.pendingDrain?.finish(false)
     if (!this.run) return
     const { generation } = this.run
     this.run = null
@@ -226,7 +238,7 @@ export class SpeechPool {
   }
 
   close() {
-    this.pendingDrain?.(false)
+    this.pendingDrain?.finish(false)
     clearTimeout(this.timer)
     this.run = null
     this.warmed = false
