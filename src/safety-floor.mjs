@@ -189,7 +189,7 @@ export function isHighRiskText(text) {
 const isPlainSend = (s) =>
   /^(?:send(?: message)?|发送(?:消息)?)(?:\s*[(（]\s*(?:enter|return|回车|⌘\+?↵|ctrl\+?↵)\s*[)）])?$/i.test(s.trim())
 const RISKY_PROSE_SEND_RE =
-  /\bconfirm\s+send\b|\bsend\s+(?:money|funds|payment|to\s+(?:all|everyone))\b|发送红包|发送给(?:所有人|全体成员|全员)|确认发送/i
+  /\bsend\s+(?:money|funds|payment|to\s+(?:all|everyone))\b|发送红包|发送给(?:所有人|全体成员|全员)|发给(?:所有人|全体成员|全员)/i
 // Purely redundant boilerplate "confirm sending this message" attached alongside
 // messageReview on an ordinary chat send (never matches real warnings/risks).
 const GENERIC_MESSAGE_SEND_REVIEW_RE =
@@ -405,8 +405,8 @@ export function assessSafetyFloor(a, ctx = {}) {
   })
   const riskyProse = proseTexts.some((text) => {
     if (turboSend && isPlainSend(text)) return false
-    if (turboSend && a.messageReview) return isRiskySendProse(text)
-    return isHighRiskText(text) || (turboSend && /\btransfer\b/i.test(text))
+    if (turboSend) return isRiskySendProse(text)
+    return isHighRiskText(text)
   })
   if (riskyControl || riskyProse) {
     return { blocked: true, reason: 'high-risk-action', message: FLOOR_MESSAGES['high-risk-action'] }

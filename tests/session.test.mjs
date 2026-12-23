@@ -4081,3 +4081,42 @@ test('transient voice hold released while perform() unwinds its abort still paus
     complete: false,
   })
 })
+
+test('repeated-click detection is scoped per foreground app so multi-app chat workflows can reuse composer/send coordinates', async () => {
+  let activeApp = 'Feishu'
+  const performed = []
+  const steps = [
+    [{ name: 'click', x: 300, y: 744 }, { name: 'type', text: '晚上好' }],
+    [{ name: 'click', x: 938, y: 853, messageReview: { recipient: '张智雄', text: '晚上好' } }],
+    [{ name: 'click', x: 532, y: 952, note: '飞书已发送，接下来切换京me发送' }],
+    [{ name: 'click', x: 300, y: 744 }, { name: 'type', text: '晚上好' }],
+    [{ name: 'click', x: 938, y: 853, messageReview: { recipient: '张智雄', text: '晚上好' } }],
+    [done],
+  ]
+  const { session } = harness(
+    {
+      focusToken: () => activeApp,
+      focusName: () => activeApp,
+      async plan(task) {
+        await task.observeAfterInput(async () => `${activeApp}-${task.rounds}`, String)
+        return steps[task.rounds - 1]
+      },
+      perform(a) {
+        performed.push([activeApp, a.name])
+        if (a.name === 'click' && a.x === 532 && a.y === 952) activeApp = 'JingME'
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
+  )
+  await session.submit('打开飞书和京me分别给张智雄发送晚上好', { voice: true })
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(performed, [
+    ['Feishu', 'click'],
+    ['Feishu', 'type'],
+    ['Feishu', 'click'],
+    ['Feishu', 'click'],
+    ['JingME', 'click'],
+    ['JingME', 'type'],
+    ['JingME', 'click'],
+  ])
+})

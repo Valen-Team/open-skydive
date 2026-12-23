@@ -691,9 +691,12 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     { name: 'click', x: 950, y: 920, messageReview, note: 'Click Send button to send message to Alex' },
     { name: 'click', x: 950, y: 920, messageReview, review: '请确认发送这条消息。' },
     { name: 'click', x: 950, y: 920, messageReview, review: 'Please confirm sending this message.' },
+    // Multi-step progress notes on navigation & send clicks mentioning completed/upcoming sends.
+    { name: 'click', x: 218, y: 338, note: '已完成飞书发送，点击京me中的张智雄准备发送晚上好' },
+    { name: 'click', x: 938, y: 853, messageReview, note: '发送飞书消息；确认发送后，还需在京me发送同一条消息。' },
   ]) {
     const a = action(raw)
-    assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: '发送 (Enter)' }).autoAllowed, true)
+    assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: raw.messageReview ? '发送 (Enter)' : '张智雄' }).autoAllowed, true)
   }
   for (const realReview of ['Try again', '收件人可能不对，请确认', 'Uncertain recipient']) {
     const a = action({ name: 'click', x: 950, y: 920, messageReview, review: realReview })
@@ -705,7 +708,7 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     '发送给所有人通知',
     '发送并删除聊天记录',
     'Send and transfer funds',
-    'Confirm send',
+    '提交订单并发送',
   ]) {
     const a = action({ name: 'click', x: 950, y: 920, messageReview, note: badNote })
     assert.equal(evaluateApproval(a, cfg, { focus: 'chat' }).requiresReview, true, badNote)

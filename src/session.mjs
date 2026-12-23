@@ -43,6 +43,8 @@ export const MAX_ROUNDS = 60
 export const STEPS_PER_CHECKPOINT = 60
 export const MAX_STEPS = 180
 
+const actionFocus = Symbol('actionFocus')
+
 export function canCountdown(a, config) {
   if (isValidAskPolicy(config.askPolicy)) return false
   if (assessSafetyFloor(a, { observedLabel: a?.[observedLabel], ocrTarget: a?.[ocrTarget] }).blocked) return false
@@ -261,13 +263,15 @@ function modelGoal(goal, revisions) {
 
 // Ignore intermediate moves/waits, including A-B-A and other short toggle loops.
 // Distinct verified OCR labels can legitimately occupy the same location.
-function repeatedInput(history, a) {
+function repeatedInput(history, a, currentFocus = null) {
   if (a.name === 'type') {
     const last = history.findLast((b) => isInput(b) && b.key !== 'primary+a')
     return last?.name === 'type' && last.text === a.text
   }
   if (!clicks.has(a.name)) return false
   return recentClicks(history).some((b) => {
+    if (currentFocus != null && b[actionFocus] != null && b[actionFocus] !== currentFocus)
+      return false
     if (a[ocrTarget] && b[ocrTarget] && a[ocrTarget].toLowerCase() !== b[ocrTarget].toLowerCase())
       return false
     return sameSpot(a, b)
@@ -319,7 +323,7 @@ function checkModelStep(task, a, config) {
       last.length === 2 &&
       last.every((old) => describe(old) === describe(a)) &&
       !canRepeatNavigation(task, a, config))
-  const repeatedClickOrType = repeatedInput(task.history, a) && !canRepeatClick(task, a, config)
+  const repeatedClickOrType = repeatedInput(task.history, a, task.focus) && !canRepeatClick(task, a, config)
   if (repeatedNonClick || repeatedClickOrType) {
     const fallbackError = Error('检测到连续重复的动作，请接管或换个说法')
     if (canRecoverValidation(task, config) && !a[ocrTarget] && !isAxClick(a)) {
@@ -613,7 +617,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
     },
     canVerifyGoal: () => before != null && frame != null && frame !== before,
     assertNextStep: (next) =>
-      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow }, next, config),
+      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow, focus: task.focus }, next, config),
     observe: ({ hash }) => {
       signal.throwIfAborted()
       if (frame != null && frame !== hash) discardObservation()
@@ -2921,6 +2925,7 @@ export class Session {
         }
       }
       task.validationFeedback = null
+      if (focus != null) Object.defineProperty(a, actionFocus, { value: focus, enumerable: false, configurable: true })
       task.history.push(a)
       task.spentSteps = (task.spentSteps ?? 0) + 1
       if (task.workflow) {
