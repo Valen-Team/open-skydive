@@ -388,7 +388,7 @@ export class WhisperSpeech {
   push(samples) {
     if (!samples?.length) return
     this.ring.push(samples)
-    if (samples.length <= 512) {
+    if (samples.length <= 4096) {
       this.vad.acceptWaveform(samples)
     } else {
       for (let offset = 0; offset < samples.length; offset += 512) {
@@ -519,7 +519,7 @@ export class Qwen3Speech {
   push(samples) {
     if (!samples?.length) return
     this.ring.push(samples)
-    if (samples.length <= 512) {
+    if (samples.length <= 4096) {
       this.vad.acceptWaveform(samples)
     } else {
       for (let offset = 0; offset < samples.length; offset += 512) {

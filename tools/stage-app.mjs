@@ -95,6 +95,7 @@ const sources = {
     'selection.mjs',
     'setup.mjs',
     'single-instance.mjs',
+    'speech-hotwords.mjs',
     'speech-packs.mjs',
     'speech-worker.mjs',
     'speech-pool.mjs',
