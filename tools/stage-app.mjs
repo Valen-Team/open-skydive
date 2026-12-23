@@ -53,6 +53,7 @@ const sources = {
     'control.mjs',
     'control-index.mjs',
     'control-numbers.mjs',
+    'demonstration.mjs',
     'deepseek-vision.mjs',
     'decision-answer.mjs',
     'decision-provider.mjs',
