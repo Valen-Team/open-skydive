@@ -4,7 +4,7 @@ import { start } from './demo.mjs'
 
 const server = start(0)
 await new Promise((resolve) => server.once('listening', resolve))
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
 try {
   const page = await browser.newPage()
   const errors = []
@@ -42,6 +42,14 @@ try {
   await page.locator('#allow').click()
   assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), {
     id: 102, accept: true, verifyInput: false,
+  })
+  await page.evaluate(() => window.receive('state', {
+    phase: 'review', id: 103, text: '再次输入', verifyInputAvailable: true,
+  }))
+  await page.locator('#verifyInput').check()
+  await page.locator('#prompt').press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), {
+    id: 103, accept: true, verifyInput: true,
   })
   assert.deepEqual(errors, [])
   console.log('Recovery approval UI passed')

@@ -876,7 +876,7 @@ export class Session {
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
-      if (reason !== 'takeover') {
+      if (reason !== 'takeover' || !this.task.inputInFlight) {
         const token = this.task.interruptedInput?.token ?? this.task.inputRecoveryToken
         if (token != null) this.host.releaseInputRecovery?.(token)
         this.task.interruptedInput = null
@@ -891,7 +891,7 @@ export class Session {
           focus: this.task.dispatchedFocus,
           token: this.task.inputRecoveryToken,
           authorization: this.task.inputRecoveryAuth,
-          settled: false,
+          settled: this.task.dispatchedSettled === true,
         }
       }
       if (this.task.localControlAction) this.host.invalidateControlNumbers?.(reason)
@@ -986,6 +986,8 @@ export class Session {
 
   holdVoiceInput(owner) {
     if (!this.controller || !this.task) return
+    // A new utterance invalidates a verified prefix, including a pending approval.
+    if (this.task.recovering) return this.takeOver('语音已中断输入恢复，请检查后继续')
     this.task.voiceEpoch = (this.task.voiceEpoch ?? 0) + 1
     const release = new AbortController()
     const previous = this.voiceHold
@@ -1062,8 +1064,9 @@ export class Session {
       this.update('paused', '原操作结果尚未确认，请检查后继续', { recovery: { status: 'uncertain' } })
       return
     }
-    if (typeof this.host.checkInputRecovery !== 'function') {
-      this.update('paused', '当前环境无法核验原操作，请检查或接管', { recovery: { status: 'uncertain' } })
+    if (interrupted.action.name !== 'type' || !interrupted.token ||
+        interrupted.authorization?.granted !== true || typeof this.host.checkInputRecovery !== 'function') {
+      this.update('paused', '无法核验原操作，请检查后停止并重新下令', { recovery: { status: 'uncertain' } })
       return
     }
     task.recovering = true
@@ -1075,8 +1078,7 @@ export class Session {
       )
       controller.signal.throwIfAborted()
       if (this.task !== task || this.state.phase !== 'paused') return
-      if (evidence?.status === 'prefix' && interrupted.action.name === 'type' &&
-          interrupted.token != null && Number.isInteger(evidence.prefixLength)) {
+      if (evidence?.status === 'prefix' && Number.isInteger(evidence.prefixLength)) {
         const chars = Array.from(interrupted.action.text)
         const prefixLength = evidence.prefixLength
         if (prefixLength <= 0 || prefixLength >= chars.length) {
@@ -1128,6 +1130,8 @@ export class Session {
       task.history.push(interrupted.action)
       task.spentSteps = (task.spentSteps ?? 0) + 1
       task.recoveredVerified = true
+      task.previousSend = false
+      task.sensitiveDraft ||= needsDraftReview(interrupted.action.text) || needsDraftReview(justTypedDraft(task.history, true))
       task.inputInFlight = null
       task.inputProgress = null
       if (interrupted.token != null) this.host.releaseInputRecovery?.(interrupted.token)
@@ -1136,7 +1140,11 @@ export class Session {
       task.interruptedInput = null
       task.dispatchedAction = null
       task.dispatchedFocus = null
-      task.pending = []
+      // A fresh local plan would parse the original command and type it again.
+      // Never replay pending shortcuts or send actions after a takeover.
+      if (task.local && task.pending.some((step) => step.name !== 'done'))
+        return this.stop('输入已核验，后续操作请重新下令')
+      task.pending = task.local ? [{ name: 'done', text: '输入已核验' }] : []
       task.turn?.abort()
       task.turn = null
       task.priorEvidence = null
@@ -1184,8 +1192,10 @@ export class Session {
     return new Promise((resolve, reject) => {
       const id = ++this.seq
       const verifyInputAvailable = a.name === 'type' && this.config.desktop &&
-        !this.config.dryRun && !this.config.guide &&
-        !grouped && !recoveryApproval && typeof this.host.captureInputRecovery === 'function'
+        !this.config.dryRun && !this.config.guide && !grouped && !recoveryApproval &&
+        !this.task?.live && !this.task?.external && !this.task?.workflow && !this.task?.flow &&
+        !messageReview && !this.task?.axContext?.sensitiveFocused && !containsSecretOrSensitive(a.text) && !needsDraftReview(a.text) &&
+        typeof this.host.captureInputRecovery === 'function'
       const countdownMs = !verifyInputAvailable && !required && !backgroundApproval && countdownAllowed && canCountdown(a, this.config) ? this.countdownMs : 0
       let timer = null
       const clear = () => {
@@ -2536,14 +2546,21 @@ export class Session {
           taskId: String(task.recoveryTaskId ??= ++this.seq),
           approvalId: inputReview.approvalId,
         }
-        const capture = await untilAbort(
-          this.host.captureInputRecovery({ action: a, focus, authorization: task.inputRecoveryAuth, signal }),
-          signal,
-        )
+        const captureEpoch = task.voiceEpoch
+        const capture = this.host.captureInputRecovery({ action: a, focus, authorization: task.inputRecoveryAuth, signal })
+        await untilAbort(Promise.resolve(capture).then((result) => {
+          if (result?.status !== 'captured') {
+            if (!signal.aborted) task.inputRecoveryAuth = null
+          } else if (signal.aborted || this.task !== task) {
+            this.host.releaseInputRecovery?.(result.token)
+          } else {
+            task.inputRecoveryToken = result.token
+          }
+        }), signal)
         signal.throwIfAborted()
+        if (captureEpoch !== task.voiceEpoch || this.voiceHold?.task === task)
+          return this.takeOver('指令已变化，请检查后继续')
         assertFocus()
-        if (capture?.status === 'captured') task.inputRecoveryToken = capture.token
-        else task.inputRecoveryAuth = null
       }
       if (axClick && !resolveAxBinding(a, task.axContext)) throw new StalePlan('ax')
       if (startApproval && review) {
@@ -2560,6 +2577,7 @@ export class Session {
       task.inputInFlight = !cfg.dryRun && isInput(a) ? a.name : null
       if (task.inputInFlight) {
         task.dispatchedAction = a
+        task.dispatchedSettled = false
         task.dispatchedFocus = focus
       }
       const inputProgress = task.inputInFlight === 'type'
@@ -2686,6 +2704,7 @@ export class Session {
         } catch (error) {
           if (!dispatch?.controller.signal.aborted || this.voiceHold?.task !== task) throw error
         } finally {
+          if (task.dispatchedAction === a) task.dispatchedSettled = true
           if (task.interruptedInput?.action === a) {
             task.interruptedInput.settled = true
             task.interruptedInput.progress = inputProgress ? { ...inputProgress } : null

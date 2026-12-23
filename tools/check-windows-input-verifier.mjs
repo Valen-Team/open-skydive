@@ -1,19 +1,5 @@
-// Dedicated real-Windows capability probe for desktop/windows-input-verifier.mjs (#178).
-// Modes:
-//   --observe         Pure passive read-only inspection of the currently focused control (0 writes).
-//   --probe-winforms  Opens a temporary WinForms window with blank TextBox controls, prepares
-//                     states via the WinForms harness itself (never via the verifier), and checks
-//                     every verifier outcome via real koffi COM UIA.
-//   --probe-notepad       Opens a temporary empty .txt in Windows Notepad, inspects UIA patterns,
-//                         raw DocumentRange text/caret/selection on blank document, and runs capture().
-//   --probe-edge-cases    Opens real WPF target, ApprovalDialog, and non-activating TopMost occluder
-//                         to verify target switch, sharing revocation, approval focus roundtrip,
-//                         HiDPI 125% coordinate space mismatch, and repeated resource release cycles.
-//   --probe-notepad-edges Opens two scratch tabs + real ApprovalDialog against Windows 11 Notepad.
-//
-// Run with existing node_modules if not installed in this worktree:
-//   $env:NODE_PATH='<repo>\node_modules'; node tools/check-windows-input-verifier.mjs --probe-edge-cases
-import { execFileSync, spawn } from 'node:child_process'
+// Optional Windows-only UIA probe. Only inspect controls in the fixture process we launched.
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -23,8 +9,6 @@ import { createWindowsInputVerifier } from '../desktop/windows-input-verifier.mj
 
 const args = new Set(process.argv.slice(2))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const SCRATCH_NOTEPAD_TITLE_RE = /^(approval-blank\.txt|tab1-blank\.txt|tab2-blank\.txt|open-skydive-178-)/i
-
 function enablePerMonitorDpi() {
   try {
     const koffi = createRequire(import.meta.url)('koffi')
@@ -77,69 +61,7 @@ function wrapApiWithReadCounter(rawApi) {
   return proxy
 }
 
-function listNotepadProcesses() {
-  try {
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-Command',
-        "Get-Process -Name Notepad -ErrorAction SilentlyContinue | Select-Object Id, MainWindowTitle | ConvertTo-Json -Compress",
-      ],
-      { encoding: 'utf8', timeout: 5000 },
-    ).trim()
-    if (!out) return []
-    const parsed = JSON.parse(out)
-    return Array.isArray(parsed) ? parsed : [parsed]
-  } catch {
-    return []
-  }
-}
-
-function closeScratchNotepadByTitle(allowedPids = null) {
-  const closed = []
-  for (const proc of listNotepadProcesses()) {
-    const id = Number(proc?.Id)
-    const title = String(proc?.MainWindowTitle || '')
-    if (!id) continue
-    if (allowedPids && !allowedPids.has(id)) continue
-    if (SCRATCH_NOTEPAD_TITLE_RE.test(title)) {
-      try {
-        execFileSync('powershell.exe', ['-NoProfile', '-Command', `Stop-Process -Id ${id} -Force -ErrorAction SilentlyContinue`], {
-          timeout: 3000,
-        })
-        closed.push({ id, title })
-      } catch {}
-    }
-  }
-  return closed
-}
-
-function getProcName(pid) {
-  try {
-    return execFileSync(
-      'powershell.exe',
-      ['-NoProfile', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).ProcessName`],
-      { encoding: 'utf8', timeout: 3000 },
-    ).trim()
-  } catch {
-    return ''
-  }
-}
-
-function restoreWindowForeground(hwndStr) {
-  execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-Command',
-      `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class RFg { [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f); [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool fAltTab); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool f); [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId(); public static void Force(IntPtr h) { ShowWindow(h, 9); SetWindowPos(h, (IntPtr)(-1), 0, 0, 0, 0, 3); SetWindowPos(h, (IntPtr)(-2), 0, 0, 0, 0, 3); BringWindowToTop(h); IntPtr fg = GetForegroundWindow(); if (fg == h) return; uint d; uint fgT = GetWindowThreadProcessId(fg, out d); uint curT = GetCurrentThreadId(); if (fgT != 0 && fgT != curT) AttachThreadInput(fgT, curT, true); SetForegroundWindow(h); if (fgT != 0 && fgT != curT) AttachThreadInput(fgT, curT, false); if (GetForegroundWindow() != h) SwitchToThisWindow(h, true); } }'; [RFg]::Force([IntPtr]::new(${hwndStr}))`,
-    ],
-    { timeout: 3000 },
-  )
-}
-
-function inspectFocusedRaw(api) {
+function inspectFocusedRaw(api, fixturePid) {
   const hwnd = api.getForegroundWindow()
   const focused = api.getFocusedElement()
   if (!focused?.ref) {
@@ -148,6 +70,8 @@ function inspectFocusedRaw(api) {
   const ref = focused.ref
   try {
     const info = api.getElementInfo(ref)
+    if (!fixturePid || info?.processId !== fixturePid || info.isPassword !== false ||
+        info.hasKeyboardFocus !== true) throw Error('The fixture does not own the focused control')
     const runtimeId = api.getRuntimeId(ref)
     const automationId = api.getAutomationId(ref)
     const frameworkId = api.getFrameworkId(ref)
@@ -161,7 +85,6 @@ function inspectFocusedRaw(api) {
           isReadOnly: textState.isReadOnly,
           textUtf16Len: textState.text.length,
           textCodePoints: Array.from(textState.text).length,
-          textCharCodesTail: Array.from(textState.text.slice(-4)).map((c) => c.charCodeAt(0)),
           selectionCount: textState.selectionCount,
           selectionEmpty: textState.selectionEmpty,
           selectionStartUtf16: textState.selectionStartUtf16,
@@ -198,31 +121,6 @@ function inspectFocusedRaw(api) {
     }
   } finally {
     api.release(ref)
-  }
-}
-
-async function runObserve() {
-  const api = winAxApi()
-  if (!api.isSupported() || !api.isAvailable()) {
-    console.log(JSON.stringify({ mode: 'observe', ok: false, reason: 'uia_unavailable' }, null, 2))
-    return
-  }
-  try {
-    console.log(
-      JSON.stringify(
-        {
-          mode: 'observe',
-          platform: process.platform,
-          arch: process.arch,
-          osVersion: process.env.OS,
-          focused: inspectFocusedRaw(api),
-        },
-        null,
-        2,
-      ),
-    )
-  } finally {
-    api.close()
   }
 }
 
@@ -322,7 +220,7 @@ $timer.Start()
 `
   writeFileSync(psPath, '\ufeff' + psScriptFixed, 'utf8')
   const { readFileSync, existsSync } = await import('node:fs')
-  const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psPath], {
+  const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-File', psPath], {
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
@@ -353,11 +251,12 @@ $timer.Start()
   try {
     const ready = await waitAck(0, 12000)
     const [, pidStr, hwndStr] = ready.split(':')
+    if (!child.pid || Number(pidStr) !== child.pid) throw Error('Unexpected fixture process')
     const windowId = `${pidStr}:${hwndStr}`
     await sleep(250)
     await send('FOCUS_FG')
     results.targetWindow = windowId
-    results.initialMetadata = inspectFocusedRaw(api)
+    results.initialMetadata = inspectFocusedRaw(api, child.pid)
 
     // 1. Empty capture for Chinese text
     const authZh = { granted: true, taskId: 'probe-zh', approvalId: 'a1' }
@@ -480,82 +379,6 @@ $timer.Start()
     try {
       child.kill()
     } catch {}
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-async function runNotepadProbe() {
-  const { execFileSync } = await import('node:child_process')
-  const dir = mkdtempSync(join(tmpdir(), 'skydive-178-np-'))
-  const file = join(dir, 'open-skydive-178-blank.txt')
-  writeFileSync(file, '', 'utf8')
-  const child = spawn('notepad.exe', [file], { stdio: 'ignore' })
-  const api = winAxApi()
-  const verifier = createWindowsInputVerifier({ api })
-  const getProcName = (pid) => {
-    try {
-      return execFileSync(
-        'powershell.exe',
-        ['-NoProfile', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue).ProcessName`],
-        { encoding: 'utf8', timeout: 3000 },
-      ).trim()
-    } catch {
-      return ''
-    }
-  }
-  try {
-    // Poll briefly for actual Notepad window (not an IDE/browser tab) to take foreground.
-    let hwnd = null
-    let pid = null
-    let procName = ''
-    const deadline = Date.now() + 6000
-    let lastFocused = null
-    while (Date.now() < deadline) {
-      await sleep(250)
-      const wins = api.onScreenWindows()
-      const fg = api.getForegroundWindow()
-      const fgWin = wins.find((w) => w.hwnd === fg)
-      if (!fgWin) continue
-      const pName = getProcName(fgWin.pid)
-      if (!/^notepad$/i.test(pName)) continue
-      lastFocused = inspectFocusedRaw(api)
-      if (lastFocused.hasFocused && [50030, 50004].includes(lastFocused.info?.controlType)) {
-        hwnd = fgWin.hwnd
-        pid = fgWin.pid
-        procName = pName
-        break
-      }
-    }
-    const windowId = pid && hwnd ? `${pid}:${hwnd}` : null
-    const captureRes = windowId
-      ? await verifier.capture({
-          authorization: { granted: true, taskId: 'probe-np', approvalId: 'np1' },
-          window: { windowId },
-          scope: { shared: true },
-          expectedText: '项目计划',
-        })
-      : { status: 'unknown', reason: 'notepad_not_foreground' }
-    if (captureRes.status === 'captured') verifier.release(captureRes.token)
-    console.log(
-      JSON.stringify(
-        {
-          mode: 'notepad',
-          spawnedPid: child.pid,
-          foregroundProcess: procName || null,
-          detectedWindowId: windowId,
-          focused: lastFocused,
-          captureEmptyResult: captureRes,
-        },
-        null,
-        2,
-      ),
-    )
-  } finally {
-    verifier.dispose()
-    try {
-      child.kill()
-    } catch {}
-    await sleep(200)
     rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -759,7 +582,7 @@ $app.ShutdownMode = [System.Windows.ShutdownMode]::OnMainWindowClose
 $app.Run($win) | Out-Null
 `
   writeFileSync(psPath, '\ufeff' + psScript, 'utf8')
-  const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psPath], {
+  const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-File', psPath], {
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
@@ -808,11 +631,12 @@ $app.Run($win) | Out-Null
   try {
     const ready = await waitAck(0, 15000)
     const [, pidStr, hwndStr] = ready.split(':')
+    if (!child.pid || Number(pidStr) !== child.pid) throw Error('Unexpected fixture process')
     const windowId = `${pidStr}:${hwndStr}`
     await sleep(200)
     await send('FOCUS|A')
 
-    const meta = inspectFocusedRaw(rawApi)
+    const meta = inspectFocusedRaw(rawApi, child.pid)
     const elemRef = rawApi.getFocusedElement()
     let elemRectPhys = null
     if (elemRef?.ref) {
@@ -1121,329 +945,15 @@ $app.Run($win) | Out-Null
   }
 }
 
-async function runNotepadEdgesProbe() {
-  const dpiInfo = enablePerMonitorDpi()
-  const preCleaned = closeScratchNotepadByTitle()
-  if (preCleaned.length > 0) await sleep(300)
-  const beforePids = new Set(listNotepadProcesses().map((p) => Number(p.Id)).filter(Boolean))
-
-  const dir = mkdtempSync(join(tmpdir(), 'skydive-178-npedge-'))
-  const f1 = join(dir, 'tab1-blank.txt')
-  const f2 = join(dir, 'tab2-blank.txt')
-  writeFileSync(f1, '', 'utf8')
-  writeFileSync(f2, '', 'utf8')
-
-  const popupPs = join(dir, 'np-approval.ps1')
-  const popupCmd = join(dir, 'np-cmd.txt')
-  const popupAck = join(dir, 'np-ack.txt')
-  writeFileSync(
-    popupPs,
-    '\ufeff' +
-      `
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public static class NpWin32 {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-  public static void ForceForeground(IntPtr hWnd) {
-    ShowWindow(hWnd, 5);
-    IntPtr fg = GetForegroundWindow();
-    if (fg == hWnd) return;
-    uint dummy;
-    uint fgTid = GetWindowThreadProcessId(fg, out dummy);
-    uint curTid = GetCurrentThreadId();
-    if (fgTid != 0 && fgTid != curTid) AttachThreadInput(fgTid, curTid, true);
-    SetForegroundWindow(hWnd);
-    if (fgTid != 0 && fgTid != curTid) AttachThreadInput(fgTid, curTid, false);
-  }
-}
-"@
-Add-Type -AssemblyName PresentationFramework
-$win = New-Object System.Windows.Window
-$win.Title = "OpenSkydive178NotepadApproval"
-$win.Width = 360; $win.Height = 140
-$win.Left = 600; $win.Top = 200
-$win.Topmost = $true
-$btn = New-Object System.Windows.Controls.Button
-$btn.Content = "Approve"; $btn.Width = 100; $btn.Height = 32
-$win.Content = $btn
-$cmdPath = '${popupCmd.replaceAll("'", "''")}'
-$ackPath = '${popupAck.replaceAll("'", "''")}'
-$win.Add_ContentRendered({
-  $h = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
-  [NpWin32]::ForceForeground($h)
-  $win.Activate() | Out-Null
-  $btn.Focus() | Out-Null
-  [System.IO.File]::WriteAllText($ackPath, "READY:" + $h.ToInt64() + ":" + [NpWin32]::GetForegroundWindow().ToInt64(), [System.Text.Encoding]::UTF8)
-})
-$t = New-Object System.Windows.Threading.DispatcherTimer
-$t.Interval = [TimeSpan]::FromMilliseconds(25)
-$t.Add_Tick({
-  if (-not (Test-Path $cmdPath)) { return }
-  $raw = [System.IO.File]::ReadAllText($cmdPath, [System.Text.Encoding]::UTF8).Trim()
-  if ($raw -eq "CLOSE") {
-    $t.Stop()
-    [System.IO.File]::WriteAllText($ackPath, "CLOSED", [System.Text.Encoding]::UTF8)
-    $win.Close()
-  }
-})
-$t.Start()
-$app = New-Object System.Windows.Application
-$app.ShutdownMode = [System.Windows.ShutdownMode]::OnMainWindowClose
-$app.Run($win) | Out-Null
-`,
-    'utf8',
-  )
-
-  const rawApi = winAxApi()
-  const spyApi = wrapApiWithReadCounter(rawApi)
-  const verifier = createWindowsInputVerifier({ api: spyApi })
-  const display = dpiInfo.display
-  const scopeDip = {
-    shared: true,
-    area: display ? { ...display.bounds } : { x: 0, y: 0, width: 1536, height: 960 },
-    ...(display ? { display, displays: [display] } : {}),
-  }
-
-  let c1 = null
-  let c2 = null
-  let popup = null
-  const snapNotepad = () => {
-    const fg = rawApi.getForegroundWindow()
-    const wins = rawApi.onScreenWindows()
-    const w = wins.find((x) => x.hwnd === fg)
-    if (!w || !/^notepad$/i.test(getProcName(w.pid))) return null
-    const f = rawApi.getFocusedElement()
-    if (!f?.ref) return null
-    try {
-      const info = rawApi.getElementInfo(f.ref)
-      if (!info || ![50030, 50004].includes(info.controlType)) return null
-      const rid = rawApi.getRuntimeId(f.ref)
-      const ts = rawApi.readTextState(f.ref, { authorized: true })
-      return {
-        windowId: `${w.pid}:${w.hwnd}`,
-        pid: w.pid,
-        hwnd: w.hwnd,
-        fgWinRectPhys: w.rect,
-        elemRectPhys: info.rect,
-        dipElemRect: info.rect && display ? physicalRectToDip(info.rect, { display }) : null,
-        controlType: info.controlType,
-        className: info.className,
-        controlHwnd: info.nativeWindowHandle,
-        runtimeId: rid,
-        hasFocus: info.hasKeyboardFocus,
-        textState: ts.ok
-          ? {
-              ok: true,
-              len: ts.text.length,
-              selCount: ts.selectionCount,
-              selEmpty: ts.selectionEmpty,
-              caretActive: ts.caretActive,
-              caretDegenerate: ts.caretDegenerate,
-              caretMatchesSelection: ts.caretMatchesSelection,
-              caretAtEnd: ts.caretAtEnd,
-              patterns: ts.patterns,
-            }
-          : ts,
-      }
-    } finally {
-      rawApi.release(f.ref)
-    }
-  }
-
-  try {
-    c1 = spawn('notepad.exe', [f1], { stdio: 'ignore' })
-    let tab1 = null
-    for (let i = 0; i < 30; i++) {
-      await sleep(250)
-      tab1 = snapNotepad()
-      if (tab1) break
-      if (i % 4 === 2) {
-        const np = listNotepadProcesses().find((p) => SCRATCH_NOTEPAD_TITLE_RE.test(String(p?.MainWindowTitle || '')))
-        const npWin = np ? rawApi.onScreenWindows().find((w) => w.pid === Number(np.Id)) : null
-        if (npWin) {
-          try {
-            restoreWindowForeground(npWin.hwnd)
-          } catch {}
-        }
-      }
-    }
-    if (!tab1) {
-      throw Error(
-        `notepad tab1 did not reach foreground (Windows foreground lock may have blocked background activation while another app held focus; run interactively without competing foreground focus); procs=${JSON.stringify(listNotepadProcesses())}; fg=${rawApi.getForegroundWindow()}`,
-      )
-    }
-
-    const auth1 = { granted: true, taskId: 'np-tab1', approvalId: 1 }
-    const capTab1 = await verifier.capture({
-      authorization: auth1,
-      window: { windowId: tab1.windowId },
-      scope: scopeDip,
-      expectedText: '项目计划',
-    })
-
-    // Open tab2 in the same Notepad window
-    c2 = spawn('notepad.exe', [f2], { stdio: 'ignore' })
-    let tab2 = null
-    for (let i = 0; i < 30; i++) {
-      await sleep(250)
-      const s = snapNotepad()
-      if (s && (s.runtimeId !== tab1.runtimeId || i >= 14)) {
-        tab2 = s
-        break
-      }
-      if (i % 4 === 2) {
-        try {
-          restoreWindowForeground(tab1.hwnd)
-        } catch {}
-      }
-    }
-    if (!tab2) throw Error('notepad tab2 did not reach foreground')
-
-    const readsBeforeTabSwitch = spyApi.textReads
-    const tabSwitchCheck =
-      capTab1.status === 'captured'
-        ? await verifier.check({
-            token: capTab1.token,
-            authorization: auth1,
-            window: { windowId: tab1.windowId },
-            scope: scopeDip,
-          })
-        : null
-    const tabSwitchTextReadsDelta = spyApi.textReads - readsBeforeTabSwitch
-    if (capTab1.status === 'captured') verifier.release(capTab1.token)
-
-    // Now test ApprovalDialog focus round-trip against tab2
-    const auth2 = { granted: true, taskId: 'np-tab2', approvalId: 2 }
-    const capTab2 = await verifier.capture({
-      authorization: auth2,
-      window: { windowId: tab2.windowId },
-      scope: scopeDip,
-      expectedText: '项目计划',
-    })
-
-    popup = spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', popupPs], {
-      stdio: 'ignore',
-    })
-    let popupReady = null
-    for (let i = 0; i < 80; i++) {
-      if (existsSync(popupAck)) {
-        const text = readFileSync(popupAck, 'utf8').trim()
-        if (text.startsWith('READY:')) {
-          popupReady = text
-          break
-        }
-      }
-      await sleep(100)
-    }
-    if (!popupReady) throw Error('notepad approval popup did not signal READY')
-    const [, popupHwnd, fgDuringPopup] = popupReady.split(':')
-
-    const readsBeforePopup = spyApi.textReads
-    const duringPopupCheck =
-      capTab2.status === 'captured'
-        ? await verifier.check({
-            token: capTab2.token,
-            authorization: auth2,
-            window: { windowId: tab2.windowId },
-            scope: scopeDip,
-          })
-        : null
-    const duringPopupTextReadsDelta = spyApi.textReads - readsBeforePopup
-    const fgAfterPopupCheck = rawApi.getForegroundWindow()
-
-    writeFileSync(popupCmd, 'CLOSE', 'utf8')
-    for (let i = 0; i < 40; i++) {
-      if (existsSync(popupAck) && readFileSync(popupAck, 'utf8').trim() === 'CLOSED') break
-      await sleep(50)
-    }
-    await sleep(200)
-    restoreWindowForeground(tab2.hwnd)
-    await sleep(250)
-    const tab2AfterRestore = snapNotepad()
-    const afterRestoreCheck =
-      capTab2.status === 'captured'
-        ? await verifier.check({
-            token: capTab2.token,
-            authorization: auth2,
-            window: { windowId: tab2.windowId },
-            scope: scopeDip,
-          })
-        : null
-    if (capTab2.status === 'captured') verifier.release(capTab2.token)
-
-    console.log(
-      JSON.stringify(
-        {
-          mode: 'notepad-edges',
-          ok: true,
-          dpiInfo,
-          preCleaned,
-          tab1,
-          captureTab1: capTab1,
-          tab2,
-          sameTopHwnd: tab1.hwnd === tab2.hwnd,
-          sameRuntimeId: tab1.runtimeId === tab2.runtimeId,
-          sameControlHwnd: tab1.controlHwnd === tab2.controlHwnd,
-          tabSwitchCheck,
-          tabSwitchTextReadsDelta,
-          captureTab2: capTab2,
-          approvalPopup: { popupHwnd, fgDuringPopup, fgAfterPopupCheck },
-          duringPopupCheck,
-          duringPopupTextReadsDelta,
-          tab2AfterRestore,
-          runtimeIdStableAfterApproval: tab2.runtimeId === tab2AfterRestore?.runtimeId,
-          afterRestoreCheck,
-        },
-        null,
-        2,
-      ),
-    )
-  } finally {
-    verifier.dispose()
-    try {
-      popup?.kill()
-    } catch {}
-    try {
-      c1?.kill()
-    } catch {}
-    try {
-      c2?.kill()
-    } catch {}
-    await sleep(300)
-    // Close only newly spawned scratch Notepad processes matching our temp filenames.
-    for (const proc of listNotepadProcesses()) {
-      const id = Number(proc?.Id)
-      const title = String(proc?.MainWindowTitle || '')
-      if (id && !beforePids.has(id) && SCRATCH_NOTEPAD_TITLE_RE.test(title)) {
-        try {
-          execFileSync('powershell.exe', ['-NoProfile', '-Command', `Stop-Process -Id ${id} -Force -ErrorAction SilentlyContinue`], {
-            timeout: 3000,
-          })
-        } catch {}
-      }
-    }
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
-
-if (args.has('--observe')) {
-  await runObserve()
+if (process.platform !== 'win32') {
+  console.error('This optional fixture probe requires Windows.')
+  process.exitCode = 1
 } else if (args.has('--probe-winforms')) {
-  await runWinFormsProbe({ richEdit: false })
+  await runWinFormsProbe()
 } else if (args.has('--probe-richedit')) {
   await runWinFormsProbe({ richEdit: true })
-} else if (args.has('--probe-notepad')) {
-  await runNotepadProbe()
 } else if (args.has('--probe-edge-cases')) {
   await runEdgeCasesProbe()
-} else if (args.has('--probe-notepad-edges')) {
-  await runNotepadEdgesProbe()
 } else {
-  console.log('Usage: node tools/check-windows-input-verifier.mjs --observe | --probe-winforms | --probe-richedit | --probe-notepad | --probe-edge-cases | --probe-notepad-edges')
+  console.log('Usage: node tools/check-windows-input-verifier.mjs --probe-winforms | --probe-richedit | --probe-edge-cases')
 }

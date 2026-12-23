@@ -276,6 +276,22 @@ test('unauthorized capture performs zero native calls and zero text reads', asyn
   assert.equal(factoryCalls, 0)
 })
 
+test('capture only probes for emptiness and verification reads at most one extra character', async () => {
+  const api = makeFakeVerifierApi({ focusedNode: 'e1', nodes: new Map([['e1', makeEditNode()]]) })
+  const read = api.readTextState
+  const limits = []
+  api.readTextState = (ref, opts) => {
+    limits.push(opts.maxLength)
+    return read(ref, opts)
+  }
+  const verifier = createWindowsInputVerifier({ api })
+  const request = { authorization: auth(), window: { windowId: '5000:1001' }, expectedText: 'a😀' }
+  const { token } = await verifier.capture(request)
+  await verifier.check({ ...request, token })
+  assert.deepEqual(limits, [1, request.expectedText.length + 1])
+  verifier.dispose()
+})
+
 test('capture rejects initially non-empty, sensitive/unknown-password, read-only, unsupported, and ValuePattern-only controls', async () => {
   // 1. Initially non-empty
   {
@@ -508,6 +524,8 @@ test('compareVerifiedText forbids newline normalization and catches split CRLF b
     caretMatchesSelection: true,
     caretAtEnd: true,
   })
+  assert.equal(compareVerifiedText('ab', { ...mkState('ab'), selectionStartUtf16: 0 }).status, 'unknown')
+  assert.equal(compareVerifiedText('ab', { ...mkState('ab'), isReadOnly: null }).status, 'unknown')
   assert.deepEqual(compareVerifiedText('a\nb', mkState('a\r\nb')), { status: 'unknown', reason: 'text_mismatch' })
   assert.deepEqual(compareVerifiedText('a\r\nb', mkState('a\r')), { status: 'unknown', reason: 'crlf_boundary_split' })
   assert.deepEqual(compareVerifiedText('a\r\nb', mkState('a\r\n')), { status: 'prefix', prefixLength: 3 })

@@ -1159,30 +1159,32 @@ export function winAxApi(koffiRef = null) {
         getLayeredAttrs: user32.func('int GetLayeredWindowAttributes(uintptr_t, void *, _Out_ uint8_t *, _Out_ uint32_t *)'),
         dwmGetAttr: dwmapi.func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)'),
       }
+      // Koffi registers named prototypes globally. AX discovery and the opt-in
+      // verifier have independent COM lifetimes and can load in either order.
       protos = {
-        release: koffiRef.proto('uint32_t ComRelease(void *)'),
-        compareElements: koffiRef.proto('int32_t UiaCompareElements(void *, void *, void *, _Out_ int32_t *)'),
-        elementFromHandle: koffiRef.proto('int32_t UiaElementFromHandle(void *, uintptr_t, _Out_ void **)'),
-        elementFromHandleCache: koffiRef.proto('int32_t UiaElementFromHandleBuildCache(void *, uintptr_t, void *, _Out_ void **)'),
-        elementFromPoint: koffiRef.proto('UiaElementFromPoint', 'int32_t', ['void *', pointStruct, '_Out_ void **']),
-        getWalker: koffiRef.proto('int32_t UiaGetControlViewWalker(void *, _Out_ void **)'),
-        walkElement: koffiRef.proto('int32_t UiaWalkElement(void *, void *, _Out_ void **)'),
-        buildUpdatedCache: koffiRef.proto('int32_t UiaBuildUpdatedCache(void *, void *, _Out_ void **)'),
-        addProp: koffiRef.proto('int32_t UiaCacheAddProp(void *, int32_t)'),
-        putScope: koffiRef.proto('int32_t UiaCachePutScope(void *, int32_t)'),
-        putFilter: koffiRef.proto('int32_t UiaCachePutFilter(void *, void *)'),
-        getArrayElem: koffiRef.proto('int32_t UiaArrayGetElement(void *, int32_t, _Out_ void **)'),
-        getIntProp: koffiRef.proto('int32_t UiaGetInt(void *, _Out_ int32_t *)'),
-        getPtrProp: koffiRef.proto('int32_t UiaGetPtr(void *, _Out_ void **)'),
-        getHwndProp: koffiRef.proto('int32_t UiaGetHwnd(void *, _Out_ uintptr_t *)'),
-        getRectProp: koffiRef.proto('int32_t UiaGetRect(void *, void *)'),
-        getVariantProp: koffiRef.proto('int32_t UiaGetVariantProp(void *, int32_t, void *)'),
-        getPatternAs: koffiRef.proto('int32_t UiaGetCurrentPatternAs(void *, int32_t, const void *, _Out_ void **)'),
-        getCaretRange: koffiRef.proto('int32_t UiaGetCaretRange(void *, _Out_ int32_t *, _Out_ void **)'),
-        compareEndpoints: koffiRef.proto('int32_t UiaCompareEndpoints(void *, int32_t, void *, int32_t, _Out_ int32_t *)'),
-        getText: koffiRef.proto('int32_t UiaGetText(void *, int32_t, _Out_ void **)'),
-        moveEndpointByRange: koffiRef.proto('int32_t UiaMoveEndpointByRange(void *, int32_t, void *, int32_t)'),
-        getElementAt: koffiRef.proto('int32_t UiaGetElementAt(void *, int32_t, _Out_ void **)'),
+        release: koffiRef.proto('uint32_t (void *)'),
+        compareElements: koffiRef.proto('int32_t (void *, void *, void *, _Out_ int32_t *)'),
+        elementFromHandle: koffiRef.proto('int32_t (void *, uintptr_t, _Out_ void **)'),
+        elementFromHandleCache: koffiRef.proto('int32_t (void *, uintptr_t, void *, _Out_ void **)'),
+        elementFromPoint: koffiRef.proto('int32_t', ['void *', pointStruct, '_Out_ void **']),
+        getWalker: koffiRef.proto('int32_t (void *, _Out_ void **)'),
+        walkElement: koffiRef.proto('int32_t (void *, void *, _Out_ void **)'),
+        buildUpdatedCache: koffiRef.proto('int32_t (void *, void *, _Out_ void **)'),
+        addProp: koffiRef.proto('int32_t (void *, int32_t)'),
+        putScope: koffiRef.proto('int32_t (void *, int32_t)'),
+        putFilter: koffiRef.proto('int32_t (void *, void *)'),
+        getArrayElem: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
+        getIntProp: koffiRef.proto('int32_t (void *, _Out_ int32_t *)'),
+        getPtrProp: koffiRef.proto('int32_t (void *, _Out_ void **)'),
+        getHwndProp: koffiRef.proto('int32_t (void *, _Out_ uintptr_t *)'),
+        getRectProp: koffiRef.proto('int32_t (void *, void *)'),
+        getVariantProp: koffiRef.proto('int32_t (void *, int32_t, void *)'),
+        getPatternAs: koffiRef.proto('int32_t (void *, int32_t, const void *, _Out_ void **)'),
+        getCaretRange: koffiRef.proto('int32_t (void *, _Out_ int32_t *, _Out_ void **)'),
+        compareEndpoints: koffiRef.proto('int32_t (void *, int32_t, void *, int32_t, _Out_ int32_t *)'),
+        getText: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
+        moveEndpointByRange: koffiRef.proto('int32_t (void *, int32_t, void *, int32_t)'),
+        getElementAt: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
       }
       return true
     } catch {
@@ -1682,8 +1684,10 @@ export function winAxApi(koffiRef = null) {
         return ''
       }
     },
-    readTextState(elem, { authorized = false } = {}) {
+    readTextState(elem, { authorized = false, maxLength = 501 } = {}) {
       if (authorized !== true) return { ok: false, reason: 'unauthorized' }
+      if (!Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > 501)
+        return { ok: false, reason: 'invalid_expected_text' }
       if (!ensureInit() || closed || !elem) return { ok: false, reason: 'uia_unavailable' }
 
       let textPattern2 = null
@@ -1705,7 +1709,7 @@ export function winAxApi(koffiRef = null) {
 
       const rangeText = (range) => {
         const out = [null]
-        const hr = vtableFn(range, 12, protos.getText)(range, -1, out)
+        const hr = vtableFn(range, 12, protos.getText)(range, maxLength, out)
         if (hr === HRESULT_E_ACCESSDENIED) {
           if (out[0]) {
             try {
@@ -1808,6 +1812,7 @@ export function winAxApi(koffiRef = null) {
           }
         }
 
+        if (isReadOnly !== false) return { ok: false, reason: 'read_only_control', patterns }
         const docTextRes = rangeText(docRange)
         if (docTextRes.accessDenied) return { ok: false, reason: 'access_denied', patterns }
         if (!docTextRes.ok) return { ok: false, reason: 'text_unreadable', patterns }

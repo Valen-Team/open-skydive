@@ -2209,7 +2209,7 @@ document.addEventListener('keydown', (e) => {
       if ($('pausedLabel').hidden) call('resume').catch(report)
     } else if (phase === 'review' && reviewId != null && document.activeElement === field) {
       e.preventDefault()
-      call('review', { id: reviewId, accept: true }).catch(report)
+      approveReview().catch(report)
     }
   }
 })
@@ -4258,11 +4258,12 @@ $('forget').onclick = () => {
 $('dismiss').onclick = () => {
   $('feedback').hidden = true
 }
-$('allow').onclick = () => call('review', {
+const approveReview = () => call('review', {
   id: reviewId,
   accept: true,
   verifyInput: !$('verifyInputOption').hidden && $('verifyInput').checked,
 })
+$('allow').onclick = approveReview
 $('deny').onclick = () => call('review', { id: reviewId, accept: false })
 $('pause').onclick = () => call('pause')
 $('panelBrain').onclick = () => {

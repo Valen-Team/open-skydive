@@ -850,6 +850,7 @@ const inputVerifier = process.platform === 'win32' ? createWindowsInputVerifier(
 const inputRecoveryScope = () => ({
   shared: Boolean(control && session.config.desktop && focusToken()),
   area: control?.area,
+  panels: win && !win.isDestroyed() && win.isVisible() ? [win.getBounds()] : [],
   display: axDisplayMeta(control?.display),
   displays: axDisplaysMeta(),
 })
@@ -863,9 +864,11 @@ const host = {
         return { status: 'unknown', reason: 'window_changed' }
       mark({ name: 'clearPreview' })
       await control.dodgePanelFor(action, signal)
+      control.assertDisplay(null, true)
       await control.restore(signal)
       signal.throwIfAborted()
       if (focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
       return inputVerifier.capture({
         authorization: { ...authorization, approvalId: String(authorization.approvalId) },
         window: { focusToken: focusToken() },
@@ -875,10 +878,14 @@ const host = {
       })
     },
     checkInputRecovery: async ({ token, authorization, focus }, signal) => {
-      if (!control || !session.config.desktop) return { status: 'unknown', reason: 'scope_revoked' }
+      if (!control || !session.config.desktop || !token || authorization?.granted !== true)
+        return { status: 'unknown', reason: 'scope_revoked' }
+      if (!focus || focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
       await control.restore(signal)
       signal.throwIfAborted()
       if (focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
       return inputVerifier.check({
         token,
         authorization: { ...authorization, approvalId: String(authorization?.approvalId) },

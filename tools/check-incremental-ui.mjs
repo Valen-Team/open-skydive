@@ -1714,7 +1714,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await page.evaluate(() => window.reviewed.length), 1)
   await $('prompt').focus()
   await page.keyboard.press('Enter')
-  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 42, accept: true })
+  assert.deepEqual(await page.evaluate(() => window.reviewed.at(-1)), { id: 42, accept: true, verifyInput: false })
   assert.equal(await dockHeight(), reserved)
 
   // Windows text verification is explicit and belongs to one approval only.

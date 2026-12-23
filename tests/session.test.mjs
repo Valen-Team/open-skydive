@@ -1189,6 +1189,7 @@ test('two recovery requests and Stop during verification cause no new input', as
   }, { mode: 'vision' })
   await session.submit('write')
   assert.equal(session.state.phase, 'paused')
+  Object.assign(session.task.interruptedInput, { token: 'once', authorization: { granted: true } })
   const first = session.resume()
   await checkStarted.promise
   const second = session.resume()
@@ -1215,6 +1216,103 @@ test('local input verification requires a fresh manual opt-in', async () => {
   }
 })
 
+test('Windows text recovery never replays the original local command after confirmation', async () => {
+  const released = []
+  const writes = []
+  const { session } = harness({
+    focusToken: () => 'editor',
+    captureInputRecovery: async () => ({ status: 'captured', token: 'local' }),
+    checkInputRecovery: async () => ({ status: 'complete' }),
+    releaseInputRecovery: token => released.push(token),
+    perform: async (action) => {
+      writes.push(action.text)
+      session.takeOver()
+    },
+  }, { desktop: true, mode: 'local', askPolicy: 'always' })
+  const work = session.submit('输入“项目计划”')
+  await tick()
+  assert.equal(session.state.verifyInputAvailable, true)
+  session.review(session.state.id, true, { verifyInput: true })
+  await work
+  assert.equal(session.state.phase, 'paused')
+  await session.resume()
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(writes, ['项目计划'])
+  assert.deepEqual(released, ['local'])
+})
+
+test('stopping an approval capture releases even a late verifier token and never types', async () => {
+  const capture = Promise.withResolvers()
+  const released = []
+  const { session, actions } = harness({
+    focusToken: () => 'editor',
+    captureInputRecovery: () => capture.promise,
+    releaseInputRecovery: token => released.push(token),
+  }, { desktop: true, mode: 'local', askPolicy: 'always' })
+  const work = session.submit('输入“项目计划”')
+  await tick()
+  session.review(session.state.id, true, { verifyInput: true })
+  await tick()
+  session.stop()
+  capture.resolve({ status: 'captured', token: 'late' })
+  await work
+  await tick()
+  assert.deepEqual(released, ['late'])
+  assert.deepEqual(actions, [])
+})
+
+test('voice interrupts verification, original typing and suffix approval without stale dispatch', async () => {
+  for (const phase of ['capture', 'typing', 'approval']) {
+    const writes = []
+    const released = []
+    const { session } = harness({
+      focusToken: () => 'editor',
+      captureInputRecovery: async () => {
+        if (phase === 'capture') session.holdVoiceInput()()
+        return { status: 'captured', token: 'voice' }
+      },
+      checkInputRecovery: async () => ({ status: 'prefix', prefixLength: 2 }),
+      releaseInputRecovery: token => released.push(token),
+      perform: async (action) => {
+        writes.push(action.text)
+        if (phase === 'typing') session.holdVoiceInput()()
+        else session.takeOver()
+      },
+    }, { desktop: true, mode: 'local', askPolicy: 'always' })
+    const work = session.submit('输入“项目计划”')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await work
+    assert.equal(session.state.phase, 'paused')
+    if (phase === 'capture') {
+      assert.deepEqual(writes, [])
+      assert.deepEqual(released, ['voice'])
+      continue
+    }
+    assert.equal(session.task.interruptedInput.settled, true)
+    const recovery = session.resume()
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    session.holdVoiceInput()
+    await recovery
+    assert.equal(session.state.phase, 'paused')
+    assert.deepEqual(writes, ['项目计划'])
+    session.stop()
+    assert.deepEqual(released, ['voice'])
+  }
+})
+
+test('sensitive text or an unsupported workflow cannot authorize a verifier read', async () => {
+  for (const [text, task] of [['sk-' + 'a'.repeat(48), {}], ['hello', { workflow: {} }], ['hello', { live: {} }]]) {
+    const { session } = harness({ captureInputRecovery: () => assert.fail('unexpected capture') }, { desktop: true })
+    session.task = { ...task, history: [], activity: { change() {} } }
+    const pending = session.ask({ name: 'type', text }, new AbortController().signal)
+    assert.ok(!session.state.verifyInputAvailable)
+    session.review(session.state.id, true, { verifyInput: true })
+    assert.equal((await pending).verifyInput, false)
+  }
+})
+
 test('interrupted text only offers the verified suffix for a fresh approval', async () => {
   let text = ''
   const writes = []
@@ -1235,7 +1333,7 @@ test('interrupted text only offers the verified suffix for a fresh approval', as
   if (session.state.phase === 'review') session.review(session.state.id, true)
   await pending
   assert.equal(session.state.phase, 'paused')
-  session.task.interruptedInput.token = 'editor-token'
+  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
   const resumed = session.resume()
   await tick()
   assert.equal(session.state.phase, 'review')
@@ -1264,7 +1362,7 @@ test('moving the insertion point during suffix approval prevents another write',
   const pending = session.submit('write')
   if (session.state.phase === 'review') session.review(session.state.id, true)
   await pending
-  session.task.interruptedInput.token = 'editor-token'
+  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
   const resumed = session.resume()
   await tick()
   session.review(session.state.id, true)
@@ -1360,7 +1458,9 @@ test('a fully landed editor action with a delayed acknowledgement is never typed
   await tick()
   held.resolve()
   await work
+  Object.assign(session.task.interruptedInput, { token: capture.token, authorization: auth })
   await session.resume()
+  assert.equal(session.state.phase, 'done')
   assert.equal(editor.getText(), '项目计划')
   assert.equal(calls, 1)
   assert.notEqual(session.state.phase, 'error', session.state.text)
@@ -1397,6 +1497,7 @@ test('a manual edit in the editor fixture keeps recovery paused without another 
   await tick()
   await work
   editor.replaceText('新项目')
+  Object.assign(session.task.interruptedInput, { token: capture.token, authorization: auth })
   await session.resume()
   assert.equal(session.state.phase, 'paused')
   assert.equal(editor.getText(), '新项目')

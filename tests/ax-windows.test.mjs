@@ -1331,6 +1331,8 @@ test('winAxApi readTextState refuses unauthorized calls and balances COM release
   let patternQueries = 0
   let valuePatternQueries = 0
 
+  const readLimits = []
+  let readOnly = false
   const fakeText = '项目'
   const fakePrefix = '项目'
   const fakeBstr = (str) => ({ __bstr: str })
@@ -1401,7 +1403,7 @@ test('winAxApi readTextState refuses unauthorized calls and balances COM release
         return -2147467262
       }
     }
-    if (ifaceName === 'vp' && slot === 5) return (_s, out) => ((out[0] = 0), 0)
+    if (ifaceName === 'vp' && slot === 5) return (_s, out) => ((out[0] = Number(readOnly)), 0)
     if (ifaceName === 'vp' && (slot === 3 || slot === 4)) {
       throw Error('SetValue and get_CurrentValue must never be called')
     }
@@ -1411,7 +1413,11 @@ test('winAxApi readTextState refuses unauthorized calls and balances COM release
     if (ifaceName === 'tp2' && slot === 10) return (_s, activeOut, out) => ((activeOut[0] = 1), (out[0] = makeObj('caretRange')), 0)
     if (ifaceName === 'selArray' && slot === 3) return (_s, out) => ((out[0] = 1), 0)
     if (ifaceName === 'selArray' && slot === 4) return (_s, _i, out) => ((out[0] = makeObj('selRange')), 0)
-    if (ifaceName === 'docRange' && slot === 12) return (_s, _m, out) => ((out[0] = fakeBstr(fakeText)), 0)
+    if (ifaceName === 'docRange' && slot === 12) return (_s, limit, out) => {
+      readLimits.push(limit)
+      out[0] = fakeBstr(fakeText.slice(0, limit))
+      return 0
+    }
     if (ifaceName === 'docRange' && slot === 3) return (_s, out) => ((out[0] = makeObj('prefixRange')), 0)
     if (ifaceName === 'prefixRange' && slot === 15) return () => 0
     if (ifaceName === 'prefixRange' && slot === 12) return (_s, _m, out) => ((out[0] = fakeBstr(fakePrefix)), 0)
@@ -1443,7 +1449,8 @@ test('winAxApi readTextState refuses unauthorized calls and balances COM release
   assert.deepEqual(api.readTextState(elem, { authorized: false }), { ok: false, reason: 'unauthorized' })
   assert.equal(patternQueries, 0)
 
-  const state = api.readTextState(elem, { authorized: true })
+  const state = api.readTextState(elem, { authorized: true, maxLength: 3 })
+  assert.deepEqual(readLimits, [3])
   assert.equal(state.ok, true)
   assert.deepEqual(state.patterns, { textPattern2: true, textPattern: true, valuePattern: true })
   assert.equal(state.isReadOnly, false)
@@ -1462,6 +1469,10 @@ test('winAxApi readTextState refuses unauthorized calls and balances COM release
   for (const name of ['caretRange', 'prefixRange', 'selRange', 'selArray', 'docRange', 'vp', 'tp2']) {
     assert.equal(releases.get(name), 1, `Expected single release for ${name}`)
   }
+
+  readOnly = true
+  assert.equal(api.readTextState(elem, { authorized: true }).reason, 'read_only_control')
+  assert.deepEqual(readLimits, [3], 'read-only controls never expose document text')
 
   api.close()
   assert.equal(releases.get('walker'), 1)
@@ -1487,10 +1498,16 @@ test('winAxApi does not call CoUninitialize when CoInitializeEx returns RPC_E_CH
     SysStringLen: () => 0,
     VariantClear: () => 0,
   }
+  const registered = new Set()
   const fakeKoffi = {
     load: () => ({ func: (decl) => fakeFns[decl.match(/(\w+)\(/)[1]] }),
     struct: () => ({}),
-    proto: () => ({}),
+    proto(decl, second) {
+      const name = typeof second === 'string' ? decl : / (\w+)\(/.exec(decl)?.[1]
+      if (name && registered.has(name)) throw Error('Duplicate type name ' + name)
+      if (name) registered.add(name)
+      return {}
+    },
     decode(ptr, _type, count) {
       if (count) return Array.from({ length: count }, (_, slot) => ({ iface: ptr.iface, slot }))
       if (_type === 'void *') return { iface: ptr.__obj }
@@ -1501,10 +1518,13 @@ test('winAxApi does not call CoUninitialize when CoInitializeEx returns RPC_E_CH
   }
   const api = winAxApi(fakeKoffi)
   assert.equal(api.isAvailable(), true)
+  const second = winAxApi(fakeKoffi)
+  assert.equal(second.isAvailable(), true, 'AX and verifier can initialize in the same process')
+  second.close()
   api.close()
-  assert.deepEqual(calls, ['CoInitializeEx'])
-  assert.equal(releases.get('walker'), 1)
-  assert.equal(releases.get('uia'), 1)
+  assert.deepEqual(calls, ['CoInitializeEx', 'CoInitializeEx'])
+  assert.equal(releases.get('walker'), 2)
+  assert.equal(releases.get('uia'), 2)
 })
 
 test('winAxApi readTextState releases every acquired COM interface once on intermediate failures', () => {

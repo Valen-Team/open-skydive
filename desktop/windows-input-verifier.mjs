@@ -240,7 +240,7 @@ export function compareVerifiedText(expectedText, textState) {
   if (!textState || textState.ok !== true || typeof textState.text !== 'string') {
     return { status: 'unknown', reason: textState?.reason || VERIFIER_FAILURE_REASONS.PLATFORM_ERROR }
   }
-  if (textState.isReadOnly === true) {
+  if (textState.isReadOnly !== false) {
     return { status: 'unknown', reason: VERIFIER_FAILURE_REASONS.READ_ONLY_CONTROL }
   }
   if (textState.selectionCount !== 1) {
@@ -271,7 +271,8 @@ export function compareVerifiedText(expectedText, textState) {
   if (!isValidUtf16Boundary(fieldText, textState.selectionStartUtf16)) {
     return { status: 'unknown', reason: VERIFIER_FAILURE_REASONS.INVALID_UTF16_BOUNDARY }
   }
-  if (textState.caretAtEnd !== true || textState.selectionEndUtf16 !== fieldText.length) {
+  if (textState.caretAtEnd !== true || textState.selectionStartUtf16 !== textState.selectionEndUtf16 ||
+      textState.selectionEndUtf16 !== fieldText.length) {
     return { status: 'unknown', reason: VERIFIER_FAILURE_REASONS.CARET_MOVED }
   }
   if (fieldText === expectedText) {
@@ -466,83 +467,17 @@ export function createWindowsInputVerifier({
   }
 
   function verifyPostReadStability(a, targetRef, win, scope, expectedIdentity, budget, signal) {
-    if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
-    if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
-
-    const { mapping, maskRects } = extractScopeGeometry(scope)
-    const rawOnScreen = a.onScreenWindows()
-    if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
-    if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
-
-    const onScreen = projectWindowsToDip(rawOnScreen, mapping)
-    const fg = resolveForegroundWindow(a, win.pid, onScreen, {
-      expectedWindowId: win.windowId,
-      excludePid,
-    })
-    if (!fg.ok) return fg.reason || VERIFIER_FAILURE_REASONS.WINDOW_UNCONFIRMED
-
-    const focusedRes = a.getFocusedElement()
-    const recheckRef = focusedRes?.ref || null
+    // Repeat every pre-read check so privacy, geometry and focus rules cannot drift.
+    const current = inspectFocusedControl(a, win, scope, null, budget, signal)
+    if (!current.ok) return current.reason
     try {
-      if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
-      if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
-      if (focusedRes?.accessDenied) return VERIFIER_FAILURE_REASONS.ACCESS_DENIED
-      if (!recheckRef) return VERIFIER_FAILURE_REASONS.FOCUS_NOT_CONFIRMED
-
-      const reInfo = a.getElementInfo(recheckRef)
-      if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
-      if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
-      if (!reInfo) return VERIFIER_FAILURE_REASONS.FOCUS_NOT_CONFIRMED
-      if (reInfo.accessDenied) return VERIFIER_FAILURE_REASONS.ACCESS_DENIED
-      if (isSensitiveControl(reInfo)) return VERIFIER_FAILURE_REASONS.SENSITIVE_TARGET
-      if (reInfo.processId !== win.pid) return VERIFIER_FAILURE_REASONS.WINDOW_CHANGED
-      if (reInfo.hasKeyboardFocus !== true) return VERIFIER_FAILURE_REASONS.FOCUS_NOT_CONFIRMED
-      if (reInfo.isEnabled === false) return VERIFIER_FAILURE_REASONS.READ_ONLY_CONTROL
-      if (reInfo.isOffscreen === true) return VERIFIER_FAILURE_REASONS.TARGET_OCCLUDED
-      if (!ALLOWED_INPUT_CONTROL_TYPES.has(reInfo.controlType)) {
-        return VERIFIER_FAILURE_REASONS.UNSUPPORTED_CONTROL_TYPE
-      }
-
-      const geomErr = checkControlGeometry(reInfo.rect, scope, fg.occluders, maskRects, mapping)
-      if (geomErr) return geomErr
-
-      if (!reInfo.nativeWindowHandle || String(reInfo.nativeWindowHandle) !== win.hwnd) {
-        const parentErr = validateParentChain(a, recheckRef, win.hwnd, win.pid, budget, signal)
-        if (parentErr) return parentErr
-      }
-
-      if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
-      if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
-
-      const runtimeId = a.getRuntimeId?.(recheckRef)
-      if (!runtimeId || typeof runtimeId !== 'string') {
-        return VERIFIER_FAILURE_REASONS.CONTROL_IDENTITY_UNAVAILABLE
-      }
-      const automationId = sanitizeText(a.getAutomationId?.(recheckRef) || '', 120) || ''
-      const frameworkId = sanitizeText(a.getFrameworkId?.(recheckRef) || '', 60) || ''
-      const className = sanitizeText(reInfo.className || '', 120) || ''
-      const nativeWindowHandle = reInfo.nativeWindowHandle ? String(reInfo.nativeWindowHandle) : null
-
-      const reIdentity = {
-        windowId: win.windowId,
-        pid: win.pid,
-        hwnd: win.hwnd,
-        runtimeId,
-        controlType: reInfo.controlType,
-        automationId,
-        className,
-        frameworkId,
-        nativeWindowHandle,
-      }
-      if (!identitiesMatch(expectedIdentity, reIdentity)) {
+      if (!identitiesMatch(expectedIdentity, current.identity) || a.equal?.(targetRef, current.ref) !== true)
         return VERIFIER_FAILURE_REASONS.CONTROL_CHANGED
-      }
-      if (typeof a.equal === 'function' && a.equal(targetRef, recheckRef) !== true) {
-        return VERIFIER_FAILURE_REASONS.CONTROL_CHANGED
-      }
+      if (signal?.aborted) return VERIFIER_FAILURE_REASONS.ABORTED
+      if (budget.expired()) return VERIFIER_FAILURE_REASONS.TIMEOUT
       return null
     } finally {
-      if (recheckRef) a.release(recheckRef)
+      a.release(current.ref)
     }
   }
 
@@ -555,7 +490,7 @@ export function createWindowsInputVerifier({
     if (!auth) return unknown(VERIFIER_FAILURE_REASONS.UNAUTHORIZED)
     const scopeErr = validateScopeRequest(request?.scope)
     if (scopeErr) return unknown(scopeErr)
-    if (typeof request?.expectedText !== 'string' || request.expectedText.length === 0) {
+    if (typeof request?.expectedText !== 'string' || request.expectedText.length === 0 || request.expectedText.length > 500) {
       return unknown(VERIFIER_FAILURE_REASONS.INVALID_EXPECTED_TEXT)
     }
     const win = normalizeWindowTarget(request?.window)
@@ -575,13 +510,13 @@ export function createWindowsInputVerifier({
       if (signal?.aborted) return unknown(VERIFIER_FAILURE_REASONS.ABORTED)
       if (budget.expired()) return unknown(VERIFIER_FAILURE_REASONS.TIMEOUT)
 
-      const textState = a.readTextState(targetRef, { authorized: true })
+      const textState = a.readTextState(targetRef, { authorized: true, maxLength: 1 })
       if (signal?.aborted) return unknown(VERIFIER_FAILURE_REASONS.ABORTED)
       if (budget.expired()) return unknown(VERIFIER_FAILURE_REASONS.TIMEOUT)
       if (!textState?.ok) {
         return unknown(textState?.reason || VERIFIER_FAILURE_REASONS.PLATFORM_ERROR)
       }
-      if (textState.isReadOnly === true) return unknown(VERIFIER_FAILURE_REASONS.READ_ONLY_CONTROL)
+      if (textState.isReadOnly !== false) return unknown(VERIFIER_FAILURE_REASONS.READ_ONLY_CONTROL)
       if (textState.selectionCount !== 1) {
         return unknown(
           textState.selectionCount > 1
@@ -631,7 +566,6 @@ export function createWindowsInputVerifier({
           displayId: request?.scope?.display?.id ?? null,
         },
         expectedText: request.expectedText,
-        expectedCodePoints: Array.from(request.expectedText).length,
       })
       return { status: 'captured', token }
     } catch {
@@ -686,7 +620,11 @@ export function createWindowsInputVerifier({
       if (signal?.aborted) return unknown(VERIFIER_FAILURE_REASONS.ABORTED)
       if (budget.expired()) return unknown(VERIFIER_FAILURE_REASONS.TIMEOUT)
 
-      const textState = a.readTextState(targetRef, { authorized: true })
+      const textState = a.readTextState(targetRef, {
+        authorized: true,
+        // One extra character distinguishes an exact match from a longer document.
+        maxLength: entry.expectedText.length + 1,
+      })
       if (signal?.aborted) return unknown(VERIFIER_FAILURE_REASONS.ABORTED)
       if (budget.expired()) return unknown(VERIFIER_FAILURE_REASONS.TIMEOUT)
 
