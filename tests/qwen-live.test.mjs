@@ -33,6 +33,29 @@ test('Qwen requires a destination, validates configuration and keeps keys out of
   assert.throws(() => qwenConfig({ ...env, QWEN_REALTIME_URL: url }))
 })
 
+test('Qwen setup errors name the failing setting without exposing the key or the rejected value', () => {
+  const key = 'sk-secret-marker'
+  const workspace = 'workspace-marker'
+  const url = 'wss://endpoint-marker.example/api-ws/v1/realtime'
+  const cases = [
+    ['invalid workspace ID', { DASHSCOPE_WORKSPACE_ID: workspace + '/path' }, '百炼业务空间 ID 无效'],
+    ['workspace and explicit endpoint', { DASHSCOPE_WORKSPACE_ID: workspace, QWEN_REALTIME_URL: url }, 'Qwen Live 实时地址无效或与业务空间冲突'],
+    ['invalid model ID', { DASHSCOPE_WORKSPACE_ID: workspace, QWEN_REALTIME_MODEL: 'model-marker' }, 'Qwen 实时模型名称无效'],
+  ]
+  for (const [name, settings, message] of cases)
+    assert.throws(
+      () => qwenConfig({ DASHSCOPE_API_KEY: key, ...settings }),
+      (error) => {
+        assert.equal(error.message, message, name)
+        assert.doesNotMatch(error.stack, /marker/, name)
+        return true
+      },
+    )
+  const config = qwenConfig({ DASHSCOPE_API_KEY: key, DASHSCOPE_WORKSPACE_ID: workspace })
+  assert.equal(config.apiKey, key)
+  assert.doesNotMatch(JSON.stringify(publicQwenConfig(config)), /secret/)
+})
+
 class Socket extends EventEmitter {
   readyState = 1
   bufferedAmount = 0
