@@ -253,3 +253,9 @@ test('requestText keeps short history verbatim and compacts long histories clean
   const goalReq = JSON.parse(requestText({ ...task, verifyingGoal: true, history: longHistory }))
   assert.equal(goalReq.earlierActionsSummary, undefined)
 })
+
+test('planner instructions restrict review reasons to sensitive changes and steer retry notes to note', async () => {
+  const { instructions } = await import('../desktop/vision.mjs')
+  assert.match(instructions, /Only include a short "review" reason/)
+  assert.match(instructions, /coordinate-adjustment notes in "review" \(use "note" instead\)/)
+})

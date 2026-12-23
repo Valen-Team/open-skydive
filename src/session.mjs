@@ -659,7 +659,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
               prev?.name === 'click'
                 ? 'The previous click (' +
                   describe(prev) +
-                  ') produced no visible change on the screen. If you clicked a text input to focus it, emit primary+a (if replacing) and type directly without clicking it again; otherwise adjust your coordinates or try another control.'
+                  ') produced no visible change on the screen. If you clicked a text input to focus it, emit primary+a (if replacing) and type directly without clicking it again; otherwise adjust your coordinates or try another control (put any coordinate-adjustment explanation in "note", never in "review").'
                 : 'The previous action (' +
                   (prev ? describe(prev) : 'input') +
                   ') produced no visible change on the screen. Try a different control, adjusted coordinates, or another key, or explain why you are blocked.',
