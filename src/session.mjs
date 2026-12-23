@@ -374,8 +374,23 @@ function checkModelStep(task, a, config) {
       last.every((old) => describe(old) === describe(a)) &&
       !canRepeatNavigation(task, a, config))
   const frameChanged = task.before != null && task.frame != null && task.frame !== task.before
+  // A tool tile in a pending-shape or selection state can swallow a click.
+  // Allow ONE retry of an identical click on a listed tool-like control
+  // (Button/ListItem/RadioButton); a third identical click is still blocked.
+  // Other repeats keep the original guard.
+  const toolLike =
+    a.name === 'click' &&
+    task.controls &&
+    Object.values(task.controls).some(
+      (c) => c && Math.round(c.x) === a.x && Math.round(c.y) === a.y &&
+        ['Button', 'ListItem', 'RadioButton'].includes(c.role),
+    )
+  const prevSame = task.history.length > 0 && describe(task.history[task.history.length - 1]) === describe(a)
+  const prevPrevSame = task.history.length > 1 && describe(task.history[task.history.length - 2]) === describe(a)
+  const toolRetryAllowed = toolLike && prevSame && !prevPrevSame
   const repeatedClickOrType =
-    repeatedInput(task.history, a, task.focus, task.pending, frameChanged) && !canRepeatClick(task, a, config)
+    repeatedInput(task.history, a, task.focus, task.pending, frameChanged) && !canRepeatClick(task, a, config) &&
+    !toolRetryAllowed
   if (repeatedNonClick || repeatedClickOrType) {
     const fallbackError = Error('检测到连续重复的动作，请接管或换个说法')
     if (canRecoverValidation(task, config) && !a[ocrTarget] && !isAxClick(a)) {
@@ -669,7 +684,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
     },
     canVerifyGoal: () => before != null && frame != null && frame !== before,
     assertNextStep: (next) =>
-      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow, focus: task.focus }, next, config),
+      checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow, focus: task.focus, controls: task.controls }, next, config),
     observe: ({ hash }) => {
       signal.throwIfAborted()
       if (frame != null && frame !== hash) discardObservation()
