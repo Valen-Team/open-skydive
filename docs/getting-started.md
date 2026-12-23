@@ -209,3 +209,7 @@ node desktop/mcp.mjs --print-config claude
 - **Codex account unavailable.** Check that the CLI is signed in. Set `SKYDIVE_CODEX_PATH` in the app’s launch environment if needed. The app blocks planning when it cannot verify read-only isolation.
 - **Wrong target.** Narrow the selected working area while keeping nearby labels visible.
 - **Speech download fails.** Downloads use GitHub directly by default. If slow, set `SKYDIVE_GITHUB_MIRRORS=auto` or [install offline](packaging.md#optional-speech-pack).
+
+### One-time region alerts
+
+With local Tesseract installed and Live off, share a tight region around an unobstructed status label. Type `/watch Exported | Failed` before starting the export. Replace both phrases with the complete success and failure labels. Every two seconds a changed region is read locally. Matching ignores case and spacing. A label visible at startup must disappear and reappear. The panel reports one result or a ten-minute timeout, with an OS notification where available. Stop or change scope to cancel. This checks visible text only. Covering the area with a similar label can mislead OCR. No follow-up action runs.

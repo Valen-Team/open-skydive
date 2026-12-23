@@ -60,7 +60,7 @@ import {
   shouldTakeOver,
 } from './virtual-pointer.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
-import { createOcrReader, resolveLabel } from './ocr.mjs'
+import { createOcrReader, resolveLabel, watchRegion } from './ocr.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
 import { inspectWalkthroughScreen, nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
 import { GuidedWalkthrough, isWalkthroughPauseCommand, isWalkthroughRequest, parseWalkthroughRevision, sanitizeWalkthroughProposal } from './walkthrough.mjs'
@@ -2338,7 +2338,7 @@ async function configure(options, notify = true) {
             !shouldTakeOver({
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
-              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser),
+              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser || session.task?.observing),
               guide: Boolean(session.config.guide),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
@@ -3004,6 +3004,27 @@ function register() {
           return true
         case 'liveSubmit':
         case 'submit':
+          if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
+            const { region, ocrLang } = session.config
+            const owner = control
+            if (!owner || !region || sharedLive || selecting) throw Error('请先关闭实时会话并框选状态栏')
+            supersedeSpeech()
+            return session.observeRegion(async (signal) => {
+              function check() {
+                signal.throwIfAborted()
+                if (owner !== control || region !== session.config.region || trayController?.captureBlocked())
+                  throw Error('共享范围已更改')
+              }
+              const result = await watchRegion(data, signal, {
+                capture: (s) => { check(); return image(s) },
+                scan: (frame, s) => ocr.scan(frame, s, ocrLang),
+              })
+              check()
+              const body = { success: '选区出现成功文字', failure: '选区出现失败文字', timeout: '选区提醒已超时' }[result]
+              if (electron.Notification.isSupported()) new electron.Notification({ title: 'Open Skydive', body }).show()
+              return body
+            })
+          }
           if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
             const live = sharedLive
             if (!live?.ready || !live.protocol) throw Error('请先在设置中连接千问实时会话')

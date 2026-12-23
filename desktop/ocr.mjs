@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { ocrTarget } from '../src/actions.mjs'
+import { delay, ocrTarget } from '../src/actions.mjs'
 
 // Local OCR reduces a frame to labeled boxes. Nothing from the child process
 // is persisted, and the model cannot supply a command or a file path.
@@ -287,4 +287,38 @@ export async function verifyOcrClick(a, locate, signal) {
   // Allow small OCR rounding differences. Never redirect the approved click.
   if (Math.abs(fresh.x - a.x) > 2 || Math.abs(fresh.y - a.y) > 2)
     throw Error('目标已移动，已取消点击，请重新下令')
+}
+
+// Only literal, newly visible OCR runs count. No timer or pixel difference can
+// by itself mean completion, and a pre-existing label has to disappear first.
+export async function watchRegion(command, parent, { capture, scan, interval = 2000, timeout = 600000 }) {
+  const normalize = text => text.normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
+  const terms = command.trim().replace(/^\/(?:watch|提醒)\s+/i, '').split('|').map(normalize)
+  if (!/^\s*\/(?:watch|提醒)\s/i.test(command) || terms.length !== 2 || terms[0] === terms[1] ||
+      terms.some(t => !t || t.length > 100)) throw Error('用法 /watch 成功文字 | 失败文字')
+  const deadline = AbortSignal.timeout(timeout)
+  const signal = AbortSignal.any([parent, deadline])
+  let previous, seen
+  try {
+    for (;;) {
+      signal.throwIfAborted()
+      const frame = await capture(signal)
+      signal.throwIfAborted()
+      if (frame !== previous) {
+        const labels = new Set((await scan(frame, signal)).map(box => normalize(box.text)))
+        signal.throwIfAborted()
+        if (seen) {
+          if (labels.has(terms[1]) && !seen.has(terms[1])) return 'failure'
+          if (labels.has(terms[0]) && !seen.has(terms[0]) && !labels.has(terms[1])) return 'success'
+        }
+        previous = frame
+        seen = labels
+      }
+      await delay(interval, signal)
+    }
+  } catch (error) {
+    parent.throwIfAborted()
+    if (deadline.aborted) return 'timeout'
+    throw error
+  }
 }

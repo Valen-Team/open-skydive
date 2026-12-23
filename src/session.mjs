@@ -967,8 +967,28 @@ export class Session {
     this.stop('再按一次 Esc 退出', 'escape')
   }
 
+  async observeRegion(observe) {
+    if (this.task || this.approval) throw Error('请先停止当前任务')
+    const controller = this.controller = new AbortController()
+    const task = this.task = {
+      activity: new Activity(), local: true, external: true, observing: true,
+      goal: '选区提醒', history: [], pending: [], rounds: 0,
+    }
+    task.activity.route = 'local'
+    this.update('running', '本机正在观察选区，最长 10 分钟，可随时停止')
+    try {
+      const result = await observe(controller.signal)
+      if (!controller.signal.aborted) this.update('done', result)
+    } catch (error) {
+      if (!controller.signal.aborted) this.update('error', error.message)
+    } finally {
+      if (this.task === task) this.task = this.controller = null
+    }
+  }
+
   takeOver(reason = '已由你接管') {
     if (!this.controller || !this.task) return
+    if (this.task.observing) return this.stop('已停止选区提醒')
     const isWalkthrough = Boolean(this.task.walkthrough)
     const prevWalkthrough = this.state.walkthrough
     this.task.pausedDuring = this.state.phase
