@@ -964,6 +964,46 @@ test('E2E Session -> PlanningTurn -> Control -> macOS AX hitTest -> driver.butto
   }
 })
 
+for (const pointerSample of [true, false]) {
+  const backend = pointerSample ? 'native' : 'portal'
+  test(`live ${backend} clicks are cancelled before mouse-down and uncertain after it`, async (t) => {
+    for (const afterDown of [false, true]) {
+      const { control, driver, state } = harness(t, { driver: { capabilities: { pointerSample } } })
+      const session = new Session({
+        focusToken: () => driver.foreground(),
+        plan(task) {
+          task.observe({ hash: 'before' })
+          return task.live.actions
+        },
+        reportsMouseDown: true,
+        perform: control.perform.bind(control),
+      }, () => {})
+      session.config = { ...defaults, desktop: true, mode: 'vision', countdown: false }
+      const event = afterDown ? 'button' : 'move'
+      const original = driver[event]
+      driver[event] = (...args) => {
+        original(...args)
+        driver[event] = original
+        session.stop(undefined, 'barge_in')
+      }
+      let result
+      const live = {
+        actions: [{ name: 'click', x: 500, y: 500 }],
+        settle(outcome) { result = outcome },
+      }
+      const run = session.submit('Choose Completed', { live })
+      await flush()
+      assert.equal(session.state.phase, 'review')
+      session.review(session.state.id, true)
+      await run
+      const buttons = state.events.filter(([name]) => name === 'button')
+      assert.deepEqual(buttons.map(([, , down]) => down), afterDown ? [true, false] : [])
+      assert.equal(result.status, afterDown ? 'unknown' : 'cancelled')
+      assert.equal(live.inputStarted, afterDown)
+    }
+  })
+}
+
 test('Control.perform runs verifyOcrClick before AX hitTest and cancels unconfirmed pure-coordinate clicks landing in protectedRects', async (t) => {
   // 1. OCR check runs before AX hitTest when both apply.
   const order = []

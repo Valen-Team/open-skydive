@@ -1277,3 +1277,346 @@ test('winAxApi falls back cleanly when CacheRequest init fails and releases part
     api.close()
   }
 })
+
+test('snapshot and hitTest never call input-verification or text-pattern methods', () => {
+  const nodes = new Map([
+    ['win1', { controlType: WIN_CONTROL_TYPE.WINDOW, hwnd: '1001', pid: 5000, rect: AREA, children: ['edit1'] }],
+    [
+      'edit1',
+      {
+        parent: 'win1',
+        controlType: WIN_CONTROL_TYPE.EDIT,
+        name: 'Title',
+        automationId: 'title-edit',
+        rect: { x: 40, y: 40, width: 200, height: 32 },
+      },
+    ],
+  ])
+  const api = makeFakeWinApi({
+    windows: [{ hwnd: '1001', pid: 5000, rect: AREA }],
+    nodes,
+    hitMap: new Map([['120,56', 'edit1']]),
+  })
+  const forbiddenCalls = []
+  api.getFocusedElement = () => {
+    forbiddenCalls.push('getFocusedElement')
+    throw Error('must not be called')
+  }
+  api.getRuntimeId = () => {
+    forbiddenCalls.push('getRuntimeId')
+    throw Error('must not be called')
+  }
+  api.getFrameworkId = () => {
+    forbiddenCalls.push('getFrameworkId')
+    throw Error('must not be called')
+  }
+  api.readTextState = () => {
+    forbiddenCalls.push('readTextState')
+    throw Error('must not be called')
+  }
+
+  const reader = createWindowsAxReader(api)
+  const snap = reader.snapshot({ pid: 5000, area: AREA })
+  assert.equal(snap.ok, true)
+  const hit = reader.hitTest({ binding: snap.observation.bindings.c1, point: { x: 120, y: 56 }, area: AREA })
+  assert.equal(hit.ok, true)
+  assert.deepEqual(forbiddenCalls, [])
+  assert.equal(api.activeRefs, 0)
+})
+
+test('winAxApi readTextState refuses unauthorized calls and balances COM releases across mocked vtables', () => {
+  const releases = new Map()
+  const addRelease = (id) => releases.set(id, (releases.get(id) ?? 0) + 1)
+  const makeObj = (name) => ({ __obj: name })
+  let patternQueries = 0
+  let valuePatternQueries = 0
+
+  const readLimits = []
+  let readOnly = false
+  const fakeText = '项目'
+  const fakePrefix = '项目'
+  const fakeBstr = (str) => ({ __bstr: str })
+
+  const fns = {
+    CoInitializeEx: () => 0,
+    CoUninitialize: () => {},
+    CoCreateInstance: (...args) => {
+      args.at(-1)[0] = makeObj('uia')
+      return 0
+    },
+    SysFreeString: () => {},
+    SysStringLen: (b) => b.__bstr.length,
+    VariantClear: () => 0,
+    SafeArrayGetDim: () => 1,
+    SafeArrayGetLBound: (_sa, _d, out) => {
+      out[0] = 0
+      return 0
+    },
+    SafeArrayGetUBound: (_sa, _d, out) => {
+      out[0] = 2
+      return 0
+    },
+    SafeArrayAccessData: (_sa, out) => {
+      out[0] = new Int32Array([42, 1001, 7])
+      return 0
+    },
+    SafeArrayUnaccessData: () => 0,
+    SafeArrayDestroy: () => 0,
+  }
+
+  const decodeFn = (ifaceName, slot) => {
+    if (slot === 2) {
+      return () => {
+        addRelease(ifaceName)
+        return 0
+      }
+    }
+    if (ifaceName === 'uia' && slot === 14) return (_s, out) => ((out[0] = makeObj('walker')), 0)
+    if (ifaceName === 'elem' && slot === 21) return (_s, out) => ((out[0] = WIN_CONTROL_TYPE.EDIT), 0)
+    if (ifaceName === 'elem' && slot === 20) return (_s, out) => ((out[0] = 5000), 0)
+    if (ifaceName === 'elem' && slot === 35) return (_s, out) => ((out[0] = 0), 0)
+    if (ifaceName === 'elem' && slot === 26) return (_s, out) => ((out[0] = 1), 0)
+    if (ifaceName === 'elem' && slot === 28) return (_s, out) => ((out[0] = 1), 0)
+    if (ifaceName === 'elem' && slot === 38) return (_s, out) => ((out[0] = 0), 0)
+    if (ifaceName === 'elem' && slot === 36) return (_s, out) => ((out[0] = 1001n), 0)
+    if (ifaceName === 'elem' && slot === 43) {
+      return (_s, out) => {
+        ;[10, 10, 210, 42].forEach((v, i) => out.writeInt32LE(v, i * 4))
+        return 0
+      }
+    }
+    if (ifaceName === 'elem' && (slot === 30 || slot === 45 || slot === 22)) {
+      return (_s, out) => ((out[0] = fakeBstr('Edit')), 0)
+    }
+    if (ifaceName === 'elem' && slot === 14) {
+      return (_s, patternId, _iid, out) => {
+        patternQueries++
+        if (patternId === 10024) {
+          out[0] = makeObj('tp2')
+          return 0
+        }
+        if (patternId === 10002) {
+          valuePatternQueries++
+          out[0] = makeObj('vp')
+          return 0
+        }
+        return -2147467262
+      }
+    }
+    if (ifaceName === 'vp' && slot === 5) return (_s, out) => ((out[0] = Number(readOnly)), 0)
+    if (ifaceName === 'vp' && (slot === 3 || slot === 4)) {
+      throw Error('SetValue and get_CurrentValue must never be called')
+    }
+    if (ifaceName === 'tp2' && slot === 8) return (_s, out) => ((out[0] = 1), 0)
+    if (ifaceName === 'tp2' && slot === 7) return (_s, out) => ((out[0] = makeObj('docRange')), 0)
+    if (ifaceName === 'tp2' && slot === 5) return (_s, out) => ((out[0] = makeObj('selArray')), 0)
+    if (ifaceName === 'tp2' && slot === 10) return (_s, activeOut, out) => ((activeOut[0] = 1), (out[0] = makeObj('caretRange')), 0)
+    if (ifaceName === 'selArray' && slot === 3) return (_s, out) => ((out[0] = 1), 0)
+    if (ifaceName === 'selArray' && slot === 4) return (_s, _i, out) => ((out[0] = makeObj('selRange')), 0)
+    if (ifaceName === 'docRange' && slot === 12) return (_s, limit, out) => {
+      readLimits.push(limit)
+      out[0] = fakeBstr(fakeText.slice(0, limit))
+      return 0
+    }
+    if (ifaceName === 'docRange' && slot === 3) return (_s, out) => ((out[0] = makeObj('prefixRange')), 0)
+    if (ifaceName === 'prefixRange' && slot === 15) return () => 0
+    if (ifaceName === 'prefixRange' && slot === 12) return (_s, _m, out) => ((out[0] = fakeBstr(fakePrefix)), 0)
+    if (slot === 5) return (_s, _a, _b, _c, out) => ((out[0] = 0), 0)
+    return () => -1
+  }
+
+  const fakeKoffi = {
+    load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+    struct: () => ({}),
+    proto: () => ({}),
+    decode(ptr, type, count) {
+      if (type === 'uint16_t') {
+        const u16 = Uint16Array.from(ptr.__bstr, (ch) => ch.charCodeAt(0))
+        return u16
+      }
+      if (type === 'int32_t') return ptr
+      if (count) return Array.from({ length: count }, (_, slot) => ({ iface: ptr.iface, slot }))
+      if (type === 'void *') return { iface: ptr.__obj }
+      return decodeFn(ptr.iface, ptr.slot)
+    },
+  }
+
+  const api = winAxApi(fakeKoffi)
+  assert.equal(api.isAvailable(), true)
+  const elem = makeObj('elem')
+
+  // Unauthorized call performs zero pattern queries.
+  assert.deepEqual(api.readTextState(elem, { authorized: false }), { ok: false, reason: 'unauthorized' })
+  assert.equal(patternQueries, 0)
+
+  const state = api.readTextState(elem, { authorized: true, maxLength: 3 })
+  assert.deepEqual(readLimits, [3])
+  assert.equal(state.ok, true)
+  assert.deepEqual(state.patterns, { textPattern2: true, textPattern: true, valuePattern: true })
+  assert.equal(state.isReadOnly, false)
+  assert.equal(state.text, fakeText)
+  assert.equal(state.selectionCount, 1)
+  assert.equal(state.selectionEmpty, true)
+  assert.equal(state.selectionStartUtf16, 2)
+  assert.equal(state.selectionEndUtf16, 2)
+  assert.equal(state.caretActive, true)
+  assert.equal(state.caretDegenerate, true)
+  assert.equal(state.caretMatchesSelection, true)
+  assert.equal(state.caretAtEnd, true)
+  assert.equal(valuePatternQueries, 1)
+
+  // Every acquired COM interface is released exactly once.
+  for (const name of ['caretRange', 'prefixRange', 'selRange', 'selArray', 'docRange', 'vp', 'tp2']) {
+    assert.equal(releases.get(name), 1, `Expected single release for ${name}`)
+  }
+
+  readOnly = true
+  assert.equal(api.readTextState(elem, { authorized: true }).reason, 'read_only_control')
+  assert.deepEqual(readLimits, [3], 'read-only controls never expose document text')
+
+  api.close()
+  assert.equal(releases.get('walker'), 1)
+  assert.equal(releases.get('uia'), 1)
+})
+
+test('winAxApi does not call CoUninitialize when CoInitializeEx returns RPC_E_CHANGED_MODE', () => {
+  const calls = []
+  const releases = new Map()
+  const addRelease = (id) => releases.set(id, (releases.get(id) ?? 0) + 1)
+  const makeObj = (name) => ({ __obj: name })
+  const fakeFns = {
+    CoInitializeEx: () => {
+      calls.push('CoInitializeEx')
+      return -2147417850 // RPC_E_CHANGED_MODE
+    },
+    CoUninitialize: () => calls.push('CoUninitialize'),
+    CoCreateInstance: (...args) => {
+      args.at(-1)[0] = makeObj('uia')
+      return 0
+    },
+    SysFreeString: () => {},
+    SysStringLen: () => 0,
+    VariantClear: () => 0,
+  }
+  const registered = new Set()
+  const fakeKoffi = {
+    load: () => ({ func: (decl) => fakeFns[decl.match(/(\w+)\(/)[1]] }),
+    struct: () => ({}),
+    proto(decl, second) {
+      const name = typeof second === 'string' ? decl : / (\w+)\(/.exec(decl)?.[1]
+      if (name && registered.has(name)) throw Error('Duplicate type name ' + name)
+      if (name) registered.add(name)
+      return {}
+    },
+    decode(ptr, _type, count) {
+      if (count) return Array.from({ length: count }, (_, slot) => ({ iface: ptr.iface, slot }))
+      if (_type === 'void *') return { iface: ptr.__obj }
+      if (ptr.slot === 2) return () => (addRelease(ptr.iface), 0)
+      if (ptr.iface === 'uia' && ptr.slot === 14) return (_s, out) => ((out[0] = makeObj('walker')), 0)
+      return () => -1
+    },
+  }
+  const api = winAxApi(fakeKoffi)
+  assert.equal(api.isAvailable(), true)
+  const second = winAxApi(fakeKoffi)
+  assert.equal(second.isAvailable(), true, 'AX and verifier can initialize in the same process')
+  second.close()
+  api.close()
+  assert.deepEqual(calls, ['CoInitializeEx', 'CoInitializeEx'])
+  assert.equal(releases.get('walker'), 2)
+  assert.equal(releases.get('uia'), 2)
+})
+
+test('winAxApi readTextState releases every acquired COM interface once on intermediate failures', () => {
+  for (const scenario of [
+    { name: 'getSelectionFails', expectedReleased: ['docRange', 'vp', 'tp2'], expectedReason: 'selection_unsupported' },
+    { name: 'cloneFails', expectedReleased: ['selRange', 'selArray', 'docRange', 'vp', 'tp2'], expectedReason: 'caret_unconfirmed' },
+    { name: 'getCaretFails', expectedReleased: ['prefixRange', 'selRange', 'selArray', 'docRange', 'vp', 'tp2'], expectedReason: null },
+  ]) {
+    const releases = new Map()
+    const addRelease = (id) => releases.set(id, (releases.get(id) ?? 0) + 1)
+    const makeObj = (name) => ({ __obj: name })
+    const fakeBstr = (str) => ({ __bstr: str })
+    const fns = {
+      CoInitializeEx: () => 0,
+      CoUninitialize: () => {},
+      CoCreateInstance: (...args) => {
+        args.at(-1)[0] = makeObj('uia')
+        return 0
+      },
+      SysFreeString: () => {},
+      SysStringLen: (b) => b.__bstr.length,
+      VariantClear: () => 0,
+    }
+    const decodeFn = (ifaceName, slot) => {
+      if (slot === 2) return () => (addRelease(ifaceName), 0)
+      if (ifaceName === 'uia' && slot === 14) return (_s, out) => ((out[0] = makeObj('walker')), 0)
+      if (ifaceName === 'elem' && slot === 21) return (_s, out) => ((out[0] = WIN_CONTROL_TYPE.EDIT), 0)
+      if (ifaceName === 'elem' && slot === 20) return (_s, out) => ((out[0] = 5000), 0)
+      if (ifaceName === 'elem' && slot === 35) return (_s, out) => ((out[0] = 0), 0)
+      if (ifaceName === 'elem' && slot === 26) return (_s, out) => ((out[0] = 1), 0)
+      if (ifaceName === 'elem' && slot === 28) return (_s, out) => ((out[0] = 1), 0)
+      if (ifaceName === 'elem' && slot === 38) return (_s, out) => ((out[0] = 0), 0)
+      if (ifaceName === 'elem' && slot === 36) return (_s, out) => ((out[0] = 1001n), 0)
+      if (ifaceName === 'elem' && slot === 43) return () => -1
+      if (ifaceName === 'elem' && (slot === 30 || slot === 45 || slot === 22)) return (_s, out) => ((out[0] = fakeBstr('Edit')), 0)
+      if (ifaceName === 'elem' && slot === 14) {
+        return (_s, patternId, _iid, out) => {
+          if (patternId === 10024) return ((out[0] = makeObj('tp2')), 0)
+          if (patternId === 10002) return ((out[0] = makeObj('vp')), 0)
+          return -2147467262
+        }
+      }
+      if (ifaceName === 'vp' && slot === 5) return (_s, out) => ((out[0] = 0), 0)
+      if (ifaceName === 'tp2' && slot === 8) return (_s, out) => ((out[0] = 1), 0)
+      if (ifaceName === 'tp2' && slot === 7) return (_s, out) => ((out[0] = makeObj('docRange')), 0)
+      if (ifaceName === 'tp2' && slot === 5) {
+        if (scenario.name === 'getSelectionFails') return () => -2147467259
+        return (_s, out) => ((out[0] = makeObj('selArray')), 0)
+      }
+      if (ifaceName === 'tp2' && slot === 10) {
+        if (scenario.name === 'getCaretFails') return () => -2147467259
+        return (_s, activeOut, out) => ((activeOut[0] = 1), (out[0] = makeObj('caretRange')), 0)
+      }
+      if (ifaceName === 'selArray' && slot === 3) return (_s, out) => ((out[0] = 1), 0)
+      if (ifaceName === 'selArray' && slot === 4) return (_s, _i, out) => ((out[0] = makeObj('selRange')), 0)
+      if (ifaceName === 'docRange' && slot === 12) return (_s, _m, out) => ((out[0] = fakeBstr('')), 0)
+      if (ifaceName === 'docRange' && slot === 3) {
+        if (scenario.name === 'cloneFails') return () => -2147467259
+        return (_s, out) => ((out[0] = makeObj('prefixRange')), 0)
+      }
+      if (ifaceName === 'prefixRange' && slot === 15) return () => 0
+      if (ifaceName === 'prefixRange' && slot === 12) return (_s, _m, out) => ((out[0] = fakeBstr('')), 0)
+      if (slot === 5) return (_s, _a, _b, _c, out) => ((out[0] = 0), 0)
+      return () => -1
+    }
+    const fakeKoffi = {
+      load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+      struct: () => ({}),
+      proto: () => ({}),
+      decode(ptr, type, count) {
+        if (type === 'uint16_t') return Uint16Array.from(ptr.__bstr, (ch) => ch.charCodeAt(0))
+        if (count) return Array.from({ length: count }, (_, slot) => ({ iface: ptr.iface, slot }))
+        if (type === 'void *') return { iface: ptr.__obj }
+        return decodeFn(ptr.iface, ptr.slot)
+      },
+    }
+    const api = winAxApi(fakeKoffi)
+    assert.equal(api.isAvailable(), true)
+    const state = api.readTextState(makeObj('elem'), { authorized: true })
+    if (scenario.expectedReason) {
+      assert.equal(state.ok, false, scenario.name)
+      assert.equal(state.reason, scenario.expectedReason, scenario.name)
+    } else {
+      assert.equal(state.ok, true, scenario.name)
+      assert.equal(state.caretActive, false, scenario.name)
+    }
+    for (const name of scenario.expectedReleased) {
+      assert.equal(releases.get(name), 1, `${scenario.name}: expected single release for ${name}`)
+    }
+    assert.equal(releases.get('caretRange') ?? 0, 0, `${scenario.name}: caretRange should not exist`)
+    api.close()
+    assert.equal(releases.get('walker'), 1, scenario.name)
+    assert.equal(releases.get('uia'), 1, scenario.name)
+  }
+})

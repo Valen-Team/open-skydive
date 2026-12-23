@@ -1361,6 +1361,14 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
     assert.equal(session.state.phase, 'idle')
 
     await finishTurn(live, conn)
+    // Each timing exercises a different user request in the same call.
+    const newTask = async (goal) => {
+      const turn = live.turnId
+      live.pushAudio(loud)
+      conn.sendJson({ serverContent: { inputTranscription: { text: 'New task: ' + goal } } })
+      await waitUntil(() => live.turnId !== turn)
+    }
+    await newTask('Click Buy')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // TIMING 3: Interrupt right before pressing (inside revalidatePlan before perform)!
     conn.sendJson({ serverContent: { inputTranscription: { text: 'Click Buy.', finished: true } } })
@@ -1389,6 +1397,7 @@ test('interrupts immediately at all 3 timings (playback, review, pre-press) and 
     assert.equal(performCount, 0, 'Pre-press interruption must produce zero desktop dispatches')
 
     await finishTurn(live, conn)
+    await newTask('Type draft')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     // BONUS: Mid-flight interruption after perform started -> honest status: "unknown" (uncertain: true)!
     conn.sendJson({ serverContent: { inputTranscription: { text: 'Type draft.', finished: true } } })

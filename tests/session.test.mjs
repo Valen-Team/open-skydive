@@ -5,6 +5,7 @@ import { createLabelObserver, riskReview } from '../desktop/dual-brain.mjs'
 import { action, actionRisk, axTarget, createAxContext, delay, isAxClick, modelAction, needsReview, observedLabel, ocrTarget, parseResult, toPoint } from '../src/actions.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { planLocal } from '../src/local.mjs'
+import { createRecoveryEditor } from './helpers/recovery-editor.mjs'
 
 const click = { name: 'click', x: 30, y: 40 }
 const done = { name: 'done', text: 'OK' }
@@ -139,7 +140,7 @@ test('MCP checks the full command before dispatch and preserves local OCR approv
   session.review(session.state.id, true)
   await pending
   assert.equal(actions[1][ocrTarget], 'Save')
-  assert.equal(session.state.phase, 'done')
+  assert.equal(session.state.phase, 'done', session.state.text)
 })
 
 test('submitActions and submitLocalCommand invoke onAccepted only after validation and before interrupting', async () => {
@@ -1129,9 +1130,378 @@ test('takeover during dispatch prevents an accidental replay on resume', async (
   hold.resolve()
   await pending
   await session.resume()
-  assert.equal(session.state.phase, 'idle')
+  assert.equal(session.state.phase, 'paused')
   assert.equal(calls, 1)
-  assert.match(session.state.text, /已中断/)
+  assert.match(session.state.text, /核验|确认/)
+})
+
+test('unknown recovery evidence keeps the task paused and never repeats input', async () => {
+  let calls = 0
+  const { session } = harness({
+    plan: () => [click, done],
+    perform: async () => {
+      calls++
+      session.takeOver()
+    },
+    checkInputRecovery: async () => ({ status: 'unknown' }),
+  }, { mode: 'vision' })
+  const pending = session.submit('select')
+  await pending
+  await session.resume()
+  await session.resume()
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(calls, 1)
+})
+
+test('stopping an interrupted task releases its one-use verifier token', async () => {
+  const released = []
+  const { session } = harness({
+    plan: () => [click, done],
+    perform: async () => {
+      session.task.inputRecoveryToken = 'one-use'
+      session.takeOver()
+    },
+    releaseInputRecovery: (token) => released.push(token),
+  }, { mode: 'vision' })
+  await session.submit('select')
+  assert.equal(session.state.phase, 'paused')
+  session.stop()
+  assert.deepEqual(released, ['one-use'])
+  assert.equal(session.task, null)
+})
+
+test('two recovery requests and Stop during verification cause no new input', async () => {
+  const checkStarted = Promise.withResolvers()
+  const checkHeld = Promise.withResolvers()
+  let checks = 0
+  let writes = 0
+  const { session } = harness({
+    plan: () => [{ name: 'type', text: '项目计划' }, done],
+    perform: async () => {
+      writes++
+      session.takeOver()
+    },
+    checkInputRecovery: async () => {
+      checks++
+      checkStarted.resolve()
+      return checkHeld.promise
+    },
+  }, { mode: 'vision' })
+  await session.submit('write')
+  assert.equal(session.state.phase, 'paused')
+  Object.assign(session.task.interruptedInput, { token: 'once', authorization: { granted: true } })
+  const first = session.resume()
+  await checkStarted.promise
+  const second = session.resume()
+  session.stop()
+  checkHeld.resolve({ status: 'complete' })
+  await Promise.all([first, second])
+  assert.equal(checks, 1)
+  assert.equal(writes, 1)
+  assert.equal(session.state.phase, 'idle')
+})
+
+test('local input verification requires a fresh manual opt-in', async () => {
+  const { session } = harness({
+    captureInputRecovery: async () => ({ status: 'captured', token: 'once' }),
+  }, { desktop: true })
+  for (const verifyInput of [false, true]) {
+    const controller = new AbortController()
+    const pending = session.ask({ name: 'type', text: 'hello' }, controller.signal)
+    assert.equal(session.state.phase, 'review')
+    assert.equal(session.state.verifyInputAvailable, true)
+    const approvalId = session.state.id
+    session.review(approvalId, true, { verifyInput })
+    assert.deepEqual(await pending, { verifyInput, approvalId })
+  }
+})
+
+test('Windows text recovery never replays the original local command after confirmation', async () => {
+  const released = []
+  const writes = []
+  const { session } = harness({
+    focusToken: () => 'editor',
+    captureInputRecovery: async () => ({ status: 'captured', token: 'local' }),
+    checkInputRecovery: async () => ({ status: 'complete' }),
+    releaseInputRecovery: token => released.push(token),
+    perform: async (action) => {
+      writes.push(action.text)
+      session.takeOver()
+    },
+  }, { desktop: true, mode: 'local', askPolicy: 'always' })
+  const work = session.submit('输入“项目计划”')
+  await tick()
+  assert.equal(session.state.verifyInputAvailable, true)
+  session.review(session.state.id, true, { verifyInput: true })
+  await work
+  assert.equal(session.state.phase, 'paused')
+  await session.resume()
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(writes, ['项目计划'])
+  assert.deepEqual(released, ['local'])
+})
+
+test('stopping an approval capture releases even a late verifier token and never types', async () => {
+  const capture = Promise.withResolvers()
+  const released = []
+  const { session, actions } = harness({
+    focusToken: () => 'editor',
+    captureInputRecovery: () => capture.promise,
+    releaseInputRecovery: token => released.push(token),
+  }, { desktop: true, mode: 'local', askPolicy: 'always' })
+  const work = session.submit('输入“项目计划”')
+  await tick()
+  session.review(session.state.id, true, { verifyInput: true })
+  await tick()
+  session.stop()
+  capture.resolve({ status: 'captured', token: 'late' })
+  await work
+  await tick()
+  assert.deepEqual(released, ['late'])
+  assert.deepEqual(actions, [])
+})
+
+test('voice interrupts verification, original typing and suffix approval without stale dispatch', async () => {
+  for (const phase of ['capture', 'typing', 'approval']) {
+    const writes = []
+    const released = []
+    const { session } = harness({
+      focusToken: () => 'editor',
+      captureInputRecovery: async () => {
+        if (phase === 'capture') session.holdVoiceInput()()
+        return { status: 'captured', token: 'voice' }
+      },
+      checkInputRecovery: async () => ({ status: 'prefix', prefixLength: 2 }),
+      releaseInputRecovery: token => released.push(token),
+      perform: async (action) => {
+        writes.push(action.text)
+        if (phase === 'typing') session.holdVoiceInput()()
+        else session.takeOver()
+      },
+    }, { desktop: true, mode: 'local', askPolicy: 'always' })
+    const work = session.submit('输入“项目计划”')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await work
+    assert.equal(session.state.phase, 'paused')
+    if (phase === 'capture') {
+      assert.deepEqual(writes, [])
+      assert.deepEqual(released, ['voice'])
+      continue
+    }
+    assert.equal(session.task.interruptedInput.settled, true)
+    const recovery = session.resume()
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    session.holdVoiceInput()
+    await recovery
+    assert.equal(session.state.phase, 'paused')
+    assert.deepEqual(writes, ['项目计划'])
+    session.stop()
+    assert.deepEqual(released, ['voice'])
+  }
+})
+
+test('sensitive text or an unsupported workflow cannot authorize a verifier read', async () => {
+  for (const [text, task] of [['sk-' + 'a'.repeat(48), {}], ['hello', { workflow: {} }], ['hello', { live: {} }]]) {
+    const { session } = harness({ captureInputRecovery: () => assert.fail('unexpected capture') }, { desktop: true })
+    session.task = { ...task, history: [], activity: { change() {} } }
+    const pending = session.ask({ name: 'type', text }, new AbortController().signal)
+    assert.ok(!session.state.verifyInputAvailable)
+    session.review(session.state.id, true, { verifyInput: true })
+    assert.equal((await pending).verifyInput, false)
+  }
+})
+
+test('interrupted text only offers the verified suffix for a fresh approval', async () => {
+  let text = ''
+  const writes = []
+  const { session } = harness({
+    plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
+    focusToken: () => 'editor',
+    perform: async (action) => {
+      writes.push(action.text)
+      text += action.text === '项目计划' ? '项目' : action.text
+      if (writes.length === 1) session.takeOver()
+    },
+    checkInputRecovery: async () => ({
+      status: text === '项目计划' ? 'complete' : 'prefix',
+      prefixLength: Array.from(text).length,
+    }),
+  }, { mode: 'vision' })
+  const pending = session.submit('write')
+  if (session.state.phase === 'review') session.review(session.state.id, true)
+  await pending
+  assert.equal(session.state.phase, 'paused')
+  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
+  const resumed = session.resume()
+  await tick()
+  assert.equal(session.state.phase, 'review')
+  assert.match(session.state.text, /计划/)
+  session.review(session.state.id, true)
+  await resumed
+  assert.equal(text, '项目计划')
+  assert.deepEqual(writes, ['项目计划', '计划'])
+})
+
+test('moving the insertion point during suffix approval prevents another write', async () => {
+  let checks = 0
+  let writes = 0
+  const { session } = harness({
+    plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
+    focusToken: () => 'editor',
+    perform: async () => {
+      writes++
+      session.takeOver()
+    },
+    checkInputRecovery: async () => {
+      checks++
+      return checks === 1 ? { status: 'prefix', prefixLength: 2 } : { status: 'unknown' }
+    },
+  }, { mode: 'vision' })
+  const pending = session.submit('write')
+  if (session.state.phase === 'review') session.review(session.state.id, true)
+  await pending
+  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
+  const resumed = session.resume()
+  await tick()
+  session.review(session.state.id, true)
+  await resumed
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(writes, 1)
+})
+
+test('local editor fixture recovers a prefix through the real session approval path', async () => {
+  const editor = createRecoveryEditor()
+  const verifier = editor.createVerifier()
+  let pendingInput
+  const { session } = harness({
+    focusToken: () => editor.getFocusToken(),
+    plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
+    perform: editor.createPerformHandler((handle) => {
+      pendingInput = handle
+      if (editor.getRecord().typePerformCount === 1) {
+        handle.applyPrefix(2)
+        session.takeOver()
+        handle.resolve()
+      } else {
+        handle.applyAll()
+        handle.resolve()
+      }
+    }),
+    captureInputRecovery: ({ action, focus, authorization, signal }) => verifier.capture({
+      authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+      window: { focusToken: focus },
+      scope: { shared: true },
+      expectedText: action.text,
+      signal,
+    }),
+    checkInputRecovery: ({ token, authorization }, signal) => verifier.check({
+      token,
+      authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+      window: { focusToken: editor.getFocusToken() },
+      scope: { shared: true },
+      signal,
+    }),
+    releaseInputRecovery: (token) => verifier.release(token),
+  }, { mode: 'vision', desktop: true })
+  const work = session.submit('write')
+  await tick()
+  assert.equal(session.state.phase, 'review')
+  session.review(session.state.id, true, { verifyInput: true })
+  await work
+  assert.equal(session.state.phase, 'paused')
+  assert.ok(pendingInput)
+  const recovered = session.resume()
+  await tick()
+  assert.equal(session.state.phase, 'review')
+  session.review(session.state.id, true)
+  await recovered
+  assert.equal(editor.getText(), '项目计划')
+  assert.equal(editor.getRecord().typePerformCount, 2)
+  assert.equal(editor.getRecord().sendCount, 0)
+})
+
+test('a fully landed editor action with a delayed acknowledgement is never typed again', async () => {
+  const editor = createRecoveryEditor()
+  const verifier = editor.createVerifier()
+  const auth = { granted: true, taskId: 'fixture-task', approvalId: 'fixture-review' }
+  const capture = await verifier.capture({
+    authorization: auth,
+    window: { focusToken: editor.getFocusToken() },
+    scope: { shared: true },
+    expectedText: '项目计划',
+  })
+  assert.equal(capture.status, 'captured')
+  const held = Promise.withResolvers()
+  let calls = 0
+  const { session } = harness({
+    plan: ({ rounds, observe }) => {
+      observe({ hash: String(rounds) })
+      return rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done]
+    },
+    perform: async () => {
+      calls++
+      editor.insertText('项目计划', { source: 'agent' })
+      session.takeOver()
+      await held.promise
+    },
+    checkInputRecovery: (_, signal) => verifier.check({
+      token: capture.token,
+      authorization: auth,
+      window: { focusToken: editor.getFocusToken() },
+      scope: { shared: true },
+      signal,
+    }),
+  }, { mode: 'vision' })
+  const work = session.submit('write')
+  await tick()
+  held.resolve()
+  await work
+  Object.assign(session.task.interruptedInput, { token: capture.token, authorization: auth })
+  await session.resume()
+  assert.equal(session.state.phase, 'done')
+  assert.equal(editor.getText(), '项目计划')
+  assert.equal(calls, 1)
+  assert.notEqual(session.state.phase, 'error', session.state.text)
+})
+
+test('a manual edit in the editor fixture keeps recovery paused without another input', async () => {
+  const editor = createRecoveryEditor()
+  const verifier = editor.createVerifier()
+  const auth = { granted: true, taskId: 'fixture-task', approvalId: 'fixture-review' }
+  const capture = await verifier.capture({
+    authorization: auth,
+    window: { focusToken: editor.getFocusToken() },
+    scope: { shared: true },
+    expectedText: '项目计划',
+  })
+  assert.equal(capture.status, 'captured')
+  let calls = 0
+  const { session } = harness({
+    plan: () => [{ name: 'type', text: '项目计划' }, done],
+    perform: async () => {
+      calls++
+      editor.insertText('项目', { source: 'agent' })
+      session.takeOver()
+    },
+    checkInputRecovery: (_, signal) => verifier.check({
+      token: capture.token,
+      authorization: auth,
+      window: { focusToken: editor.getFocusToken() },
+      scope: { shared: true },
+      signal,
+    }),
+  }, { mode: 'vision' })
+  const work = session.submit('write')
+  await tick()
+  await work
+  editor.replaceText('新项目')
+  Object.assign(session.task.interruptedInput, { token: capture.token, authorization: auth })
+  await session.resume()
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(editor.getText(), '新项目')
+  assert.equal(calls, 1)
 })
 
 test('takeover while re-observing cannot turn a stale confirmation into a second click', async () => {

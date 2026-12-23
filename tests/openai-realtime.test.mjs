@@ -1346,7 +1346,16 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(session.state.phase, 'idle')
 
     // TIMING 3: Interrupt right before dispatch (inside revalidatePlan before perform)!
-    transcribe(conn, 'confirm', 'Click Confirm.')
+    // Each timing exercises a different user request in the same call.
+    const newTask = async (goal) => {
+      const turn = live.turnId
+      conn.sendJson({ type: 'input_audio_buffer.committed', item_id: goal })
+      conn.sendJson({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: goal, transcript: 'New task: ' + goal,
+      })
+      await waitUntil(() => live.turnId !== turn)
+    }
+    await newTask('Click Confirm')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     prePressGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1369,7 +1378,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal(performCount, 0)
 
     // TIMING 4A: Mid-flight interruption after perform started -> MUST report status: 'unknown', executed: true, NO retry!
-    transcribe(conn, 'type', 'Type draft.')
+    await newTask('Type draft')
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     inFlightGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }
     conn.sendTool({
@@ -1395,7 +1404,7 @@ test('interrupts at all 3 timings (playback truncate, review cancel, pre-press c
     assert.equal((await waitForToolOutput(conn, 'unknown-retry')).reason, 'new_user_input_required')
 
     // TIMING 4B: Post-action round 2 verification failure -> MUST report status: 'unknown', executed: true, NO auto-retry!
-    transcribe(conn, 'new_user_input', 'Click Save.')
+    await newTask('Click Save')
     round2Fail = true
     live.sendFrame(SAMPLE_JPEG, { displayId: 1, reliable: true, force: true })
     conn.sendTool({

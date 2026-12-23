@@ -681,6 +681,11 @@ function render(state) {
   }
   $('resume').hidden = phase !== 'paused' || Boolean(disambigCandidates)
   $('dismiss').hidden = review || ['paused', 'running', 'thinking'].includes(phase) || isLivePaused()
+  $('verifyInputOption').hidden = !review || !state.verifyInputAvailable
+  if (!review || reviewId !== state.id) $('verifyInput').checked = false
+  $('verifyInputOption').lastChild.textContent = en
+    ? ' Allow local verification of this input if interrupted'
+    : ' 允许在本机核验本次输入，以便中断后继续'
   if (review) {
     const ms = state.countdownMs > 0 ? state.countdownMs : 0
     const groupedLabel = state.kind === 'click' ? '确认点击并允许输入' : '允许连续输入'
@@ -2254,7 +2259,7 @@ document.addEventListener('keydown', (e) => {
       if ($('pausedLabel').hidden) call('resume').catch(report)
     } else if (phase === 'review' && reviewId != null && document.activeElement === field) {
       e.preventDefault()
-      call('review', { id: reviewId, accept: true }).catch(report)
+      approveReview().catch(report)
     }
   }
 })
@@ -4398,7 +4403,12 @@ $('dismiss').onclick = () => {
   if (isLivePaused()) return
   $('feedback').hidden = true
 }
-$('allow').onclick = () => call('review', { id: reviewId, accept: true })
+const approveReview = () => call('review', {
+  id: reviewId,
+  accept: true,
+  verifyInput: !$('verifyInputOption').hidden && $('verifyInput').checked,
+})
+$('allow').onclick = approveReview
 $('deny').onclick = () => call('review', { id: reviewId, accept: false })
 $('pause').onclick = () => call('pause')
 $('panelBrain').onclick = () => {

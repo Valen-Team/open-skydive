@@ -745,6 +745,7 @@ export class Control {
         this.lastPoint = targetPoint
         this.held = { button, count }
         try {
+          reportInputProgress?.({ mouseDown: true })
           await this.driver.button(button, true, targetPoint, count)
           if (end) {
             check(end)
@@ -947,6 +948,7 @@ export class Control {
 
             this.held = { button, count }
             try {
+              reportInputProgress?.({ mouseDown: true })
               this.driver.button(button, true, this.sample, count)
               await delay(fastSingle ? 12 : 16, signal)
             } finally {

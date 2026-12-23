@@ -32,10 +32,11 @@ const WS_EX_LAYERED = 0x00080000
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9
 const DWMWA_CLOAKED = 14
 
-// UIA property IDs for read-only state queries (never ValuePattern/TextPattern).
+// UIA property IDs for read-only state queries (never ValuePattern/TextPattern in snapshot/hitTest).
 const UIA_EXPAND_COLLAPSE_STATE_PROPERTY_ID = 30070
 const UIA_SELECTION_ITEM_IS_SELECTED_PROPERTY_ID = 30079
 const UIA_TOGGLE_STATE_PROPERTY_ID = 30086
+const UIA_IS_READ_ONLY_ATTRIBUTE_ID = 40015
 const VT_I4 = 3
 const VT_BOOL = 11
 
@@ -56,6 +57,16 @@ const CACHE_INFO_PROPERTY_IDS = [
   30101, // AriaRole
 ]
 const TREE_SCOPE_ELEMENT_AND_CHILDREN = 3
+
+// UIA pattern IDs and text enums (verified against Windows SDK 10.0.26100.0 UIAutomationCore.h).
+export const UIA_PATTERN_ID = Object.freeze({
+  VALUE: 10002,
+  TEXT: 10014,
+  TEXT2: 10024,
+})
+const TEXT_ENDPOINT_START = 0
+const TEXT_ENDPOINT_END = 1
+const SUPPORTED_TEXT_SELECTION_NONE = 0
 
 // Standard Windows UIA ControlType IDs from UIAutomationClient.h.
 export const WIN_CONTROL_TYPE = Object.freeze({
@@ -141,6 +152,18 @@ const CLSID_CUIAutomation = Buffer.from([
 // {30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}
 const IID_IUIAutomation = Buffer.from([
   0x7d, 0xe5, 0xcb, 0x30, 0xd0, 0xd9, 0x2a, 0x45, 0xab, 0x13, 0x7a, 0xc5, 0xac, 0x48, 0x25, 0xee,
+])
+// {32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}
+const IID_IUIAutomationTextPattern = Buffer.from([
+  0x89, 0xa2, 0xeb, 0x32, 0x83, 0x35, 0xc9, 0x42, 0x9c, 0x59, 0x3b, 0x6d, 0x9a, 0x1e, 0x9b, 0x6a,
+])
+// {506A921A-FCC9-409F-B23B-37EB74106872}
+const IID_IUIAutomationTextPattern2 = Buffer.from([
+  0x1a, 0x92, 0x6a, 0x50, 0xc9, 0xfc, 0x9f, 0x40, 0xb2, 0x3b, 0x37, 0xeb, 0x74, 0x10, 0x68, 0x72,
+])
+// {A94CD8B1-0844-4CD6-9D2D-640537AB39E9}
+const IID_IUIAutomationValuePattern = Buffer.from([
+  0xb1, 0xd8, 0x4c, 0xa9, 0x44, 0x08, 0xd6, 0x4c, 0x9d, 0x2d, 0x64, 0x05, 0x37, 0xab, 0x39, 0xe9,
 ])
 
 export function sanitizeText(value, maxChars = DEFAULT_MAX_NAME_CHARS) {
@@ -304,7 +327,7 @@ function normalizeRect(rect, area) {
   }
 }
 
-function projectWindowsToDip(rawWindows, mapping) {
+export function projectWindowsToDip(rawWindows, mapping) {
   if (!Array.isArray(rawWindows)) return []
   const out = []
   for (const w of rawWindows) {
@@ -331,7 +354,7 @@ function collectOccluders(onScreen, matched, excludePid) {
   return occluders
 }
 
-function resolveForegroundWindow(api, pid, onScreen, options) {
+export function resolveForegroundWindow(api, pid, onScreen, options) {
   const fgRaw = api.getForegroundWindow?.()
   const fgHwnd = fgRaw != null && String(fgRaw) !== '0' ? String(fgRaw) : null
   const wantHwnd = options.expectedWindowId
@@ -1119,6 +1142,12 @@ export function winAxApi(koffiRef = null) {
         sysFreeString: oleaut32.func('void SysFreeString(void *)'),
         sysStringLen: oleaut32.func('uint32_t SysStringLen(void *)'),
         variantClear: oleaut32.func('int32_t VariantClear(void *)'),
+        safeArrayGetDim: oleaut32.func('uint32_t SafeArrayGetDim(void *)'),
+        safeArrayGetLBound: oleaut32.func('int32_t SafeArrayGetLBound(void *, uint32_t, _Out_ int32_t *)'),
+        safeArrayGetUBound: oleaut32.func('int32_t SafeArrayGetUBound(void *, uint32_t, _Out_ int32_t *)'),
+        safeArrayAccessData: oleaut32.func('int32_t SafeArrayAccessData(void *, _Out_ void **)'),
+        safeArrayUnaccessData: oleaut32.func('int32_t SafeArrayUnaccessData(void *)'),
+        safeArrayDestroy: oleaut32.func('int32_t SafeArrayDestroy(void *)'),
         getForegroundWindow: user32.func('uintptr_t GetForegroundWindow()'),
         getTopWindow: user32.func('uintptr_t GetTopWindow(uintptr_t)'),
         getWindow: user32.func('uintptr_t GetWindow(uintptr_t, uint32_t)'),
@@ -1130,24 +1159,32 @@ export function winAxApi(koffiRef = null) {
         getLayeredAttrs: user32.func('int GetLayeredWindowAttributes(uintptr_t, void *, _Out_ uint8_t *, _Out_ uint32_t *)'),
         dwmGetAttr: dwmapi.func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)'),
       }
+      // Koffi registers named prototypes globally. AX discovery and the opt-in
+      // verifier have independent COM lifetimes and can load in either order.
       protos = {
-        release: koffiRef.proto('uint32_t ComRelease(void *)'),
-        compareElements: koffiRef.proto('int32_t UiaCompareElements(void *, void *, void *, _Out_ int32_t *)'),
-        elementFromHandle: koffiRef.proto('int32_t UiaElementFromHandle(void *, uintptr_t, _Out_ void **)'),
-        elementFromHandleCache: koffiRef.proto('int32_t UiaElementFromHandleBuildCache(void *, uintptr_t, void *, _Out_ void **)'),
-        elementFromPoint: koffiRef.proto('UiaElementFromPoint', 'int32_t', ['void *', pointStruct, '_Out_ void **']),
-        getWalker: koffiRef.proto('int32_t UiaGetControlViewWalker(void *, _Out_ void **)'),
-        walkElement: koffiRef.proto('int32_t UiaWalkElement(void *, void *, _Out_ void **)'),
-        buildUpdatedCache: koffiRef.proto('int32_t UiaBuildUpdatedCache(void *, void *, _Out_ void **)'),
-        addProp: koffiRef.proto('int32_t UiaCacheAddProp(void *, int32_t)'),
-        putScope: koffiRef.proto('int32_t UiaCachePutScope(void *, int32_t)'),
-        putFilter: koffiRef.proto('int32_t UiaCachePutFilter(void *, void *)'),
-        getArrayElem: koffiRef.proto('int32_t UiaArrayGetElement(void *, int32_t, _Out_ void **)'),
-        getIntProp: koffiRef.proto('int32_t UiaGetInt(void *, _Out_ int32_t *)'),
-        getPtrProp: koffiRef.proto('int32_t UiaGetPtr(void *, _Out_ void **)'),
-        getHwndProp: koffiRef.proto('int32_t UiaGetHwnd(void *, _Out_ uintptr_t *)'),
-        getRectProp: koffiRef.proto('int32_t UiaGetRect(void *, void *)'),
-        getVariantProp: koffiRef.proto('int32_t UiaGetVariantProp(void *, int32_t, void *)'),
+        release: koffiRef.proto('uint32_t (void *)'),
+        compareElements: koffiRef.proto('int32_t (void *, void *, void *, _Out_ int32_t *)'),
+        elementFromHandle: koffiRef.proto('int32_t (void *, uintptr_t, _Out_ void **)'),
+        elementFromHandleCache: koffiRef.proto('int32_t (void *, uintptr_t, void *, _Out_ void **)'),
+        elementFromPoint: koffiRef.proto('int32_t', ['void *', pointStruct, '_Out_ void **']),
+        getWalker: koffiRef.proto('int32_t (void *, _Out_ void **)'),
+        walkElement: koffiRef.proto('int32_t (void *, void *, _Out_ void **)'),
+        buildUpdatedCache: koffiRef.proto('int32_t (void *, void *, _Out_ void **)'),
+        addProp: koffiRef.proto('int32_t (void *, int32_t)'),
+        putScope: koffiRef.proto('int32_t (void *, int32_t)'),
+        putFilter: koffiRef.proto('int32_t (void *, void *)'),
+        getArrayElem: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
+        getIntProp: koffiRef.proto('int32_t (void *, _Out_ int32_t *)'),
+        getPtrProp: koffiRef.proto('int32_t (void *, _Out_ void **)'),
+        getHwndProp: koffiRef.proto('int32_t (void *, _Out_ uintptr_t *)'),
+        getRectProp: koffiRef.proto('int32_t (void *, void *)'),
+        getVariantProp: koffiRef.proto('int32_t (void *, int32_t, void *)'),
+        getPatternAs: koffiRef.proto('int32_t (void *, int32_t, const void *, _Out_ void **)'),
+        getCaretRange: koffiRef.proto('int32_t (void *, _Out_ int32_t *, _Out_ void **)'),
+        compareEndpoints: koffiRef.proto('int32_t (void *, int32_t, void *, int32_t, _Out_ int32_t *)'),
+        getText: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
+        moveEndpointByRange: koffiRef.proto('int32_t (void *, int32_t, void *, int32_t)'),
+        getElementAt: koffiRef.proto('int32_t (void *, int32_t, _Out_ void **)'),
       }
       return true
     } catch {
@@ -1280,7 +1317,14 @@ export function winAxApi(koffiRef = null) {
   function getBstrSlot(elem, slot) {
     const out = [null]
     const hr = vtableFn(elem, slot, protos.getPtrProp)(elem, out)
-    if (hr < 0 || !out[0]) return ''
+    if (hr < 0 || !out[0]) {
+      if (out[0]) {
+        try {
+          fns.sysFreeString(out[0])
+        } catch {}
+      }
+      return ''
+    }
     return readBstr(out[0])
   }
 
@@ -1574,6 +1618,327 @@ export function winAxApi(koffiRef = null) {
         return hr >= 0 && out[0] !== 0
       } catch {
         return false
+      }
+    },
+    // --- Dedicated read-only helpers for authorized #178 input verification ---
+    // Never called from snapshot() or hitTest(). Never binds or calls SetValue/SetFocus.
+    getFocusedElement() {
+      if (!ensureInit() || closed) return { ref: null, reason: 'uia_unavailable' }
+      try {
+        const out = [null]
+        const hr = vtableFn(uia, 8, protos.getPtrProp)(uia, out)
+        if (hr === HRESULT_E_ACCESSDENIED) return { ref: null, accessDenied: true }
+        if (hr === HRESULT_UIA_ELEMENT_NOT_AVAILABLE || hr < 0 || !out[0]) return { ref: null }
+        return { ref: out[0] }
+      } catch {
+        return { ref: null }
+      }
+    },
+    getRuntimeId(elem) {
+      if (!ensureInit() || closed || !elem) return null
+      const out = [null]
+      let sa = null
+      let accessed = false
+      try {
+        const hr = vtableFn(elem, 4, protos.getPtrProp)(elem, out)
+        if (hr < 0 || !out[0]) {
+          if (out[0]) {
+            try {
+              fns.safeArrayDestroy(out[0])
+            } catch {}
+          }
+          return null
+        }
+        sa = out[0]
+        if (fns.safeArrayGetDim(sa) !== 1) return null
+        const lb = [0]
+        const ub = [0]
+        if (fns.safeArrayGetLBound(sa, 1, lb) < 0 || fns.safeArrayGetUBound(sa, 1, ub) < 0) return null
+        const count = ub[0] - lb[0] + 1
+        if (count <= 0 || count > 64) return null
+        const dataOut = [null]
+        if (fns.safeArrayAccessData(sa, dataOut) < 0 || !dataOut[0]) return null
+        accessed = true
+        const values = koffiRef.decode(dataOut[0], 'int32_t', count)
+        return Array.from(values).join('.')
+      } catch {
+        return null
+      } finally {
+        if (sa) {
+          if (accessed) {
+            try {
+              fns.safeArrayUnaccessData(sa)
+            } catch {}
+          }
+          try {
+            fns.safeArrayDestroy(sa)
+          } catch {}
+        }
+      }
+    },
+    getFrameworkId(elem) {
+      if (!ensureInit() || closed || !elem) return ''
+      try {
+        return getBstrSlot(elem, 40)
+      } catch {
+        return ''
+      }
+    },
+    readTextState(elem, { authorized = false, maxLength = 501 } = {}) {
+      if (authorized !== true) return { ok: false, reason: 'unauthorized' }
+      if (!Number.isSafeInteger(maxLength) || maxLength < 1 || maxLength > 501)
+        return { ok: false, reason: 'invalid_expected_text' }
+      if (!ensureInit() || closed || !elem) return { ok: false, reason: 'uia_unavailable' }
+
+      let textPattern2 = null
+      let textPattern = null
+      let valuePattern = null
+      let docRange = null
+      let selArray = null
+      let selRange = null
+      let prefixRange = null
+      let caretRange = null
+
+      const getPattern = (patternId, iid) => {
+        const out = [null]
+        const hr = vtableFn(elem, 14, protos.getPatternAs)(elem, patternId, iid, out)
+        if (hr === HRESULT_E_ACCESSDENIED) return { ref: null, accessDenied: true }
+        if (hr < 0 || !out[0]) return { ref: null }
+        return { ref: out[0] }
+      }
+
+      const rangeText = (range) => {
+        const out = [null]
+        const hr = vtableFn(range, 12, protos.getText)(range, maxLength, out)
+        if (hr === HRESULT_E_ACCESSDENIED) {
+          if (out[0]) {
+            try {
+              fns.sysFreeString(out[0])
+            } catch {}
+          }
+          return { ok: false, accessDenied: true }
+        }
+        if (hr < 0) {
+          if (out[0]) {
+            try {
+              fns.sysFreeString(out[0])
+            } catch {}
+          }
+          return { ok: false }
+        }
+        return { ok: true, text: out[0] ? readBstr(out[0]) : '' }
+      }
+
+      const compareEndpoints = (src, srcEnd, dst, dstEnd) => {
+        const out = [0]
+        const hr = vtableFn(src, 5, protos.compareEndpoints)(src, srcEnd, dst, dstEnd, out)
+        if (hr < 0) return null
+        return out[0]
+      }
+
+      try {
+        // Always re-verify non-sensitive status before querying any text pattern.
+        const info = this.getElementInfo(elem)
+        if (!info) return { ok: false, reason: 'unreadable' }
+        if (info.accessDenied) return { ok: false, reason: 'access_denied' }
+        if (isSensitiveControl(info)) return { ok: false, reason: 'sensitive_target' }
+
+        const tp2Res = getPattern(UIA_PATTERN_ID.TEXT2, IID_IUIAutomationTextPattern2)
+        if (tp2Res.accessDenied) return { ok: false, reason: 'access_denied' }
+        textPattern2 = tp2Res.ref
+
+        if (textPattern2) {
+          textPattern = textPattern2
+        } else {
+          const tpRes = getPattern(UIA_PATTERN_ID.TEXT, IID_IUIAutomationTextPattern)
+          if (tpRes.accessDenied) return { ok: false, reason: 'access_denied' }
+          textPattern = tpRes.ref
+        }
+
+        // ValuePattern is queried ONLY for CurrentIsReadOnly (slot 5) and capability reporting.
+        // Never bind or call SetValue (slot 3) or get_CurrentValue (slot 4).
+        const vpRes = getPattern(UIA_PATTERN_ID.VALUE, IID_IUIAutomationValuePattern)
+        if (vpRes.accessDenied) return { ok: false, reason: 'access_denied' }
+        valuePattern = vpRes.ref
+
+        const patterns = {
+          textPattern2: Boolean(textPattern2),
+          textPattern: Boolean(textPattern),
+          valuePattern: Boolean(valuePattern),
+        }
+
+        if (!textPattern) {
+          return {
+            ok: false,
+            reason: valuePattern ? 'caret_unsupported_value_only' : 'text_pattern_unsupported',
+            patterns,
+          }
+        }
+
+        const supportedSelRes = getIntSlot(textPattern, 8)
+        if (supportedSelRes.hr === HRESULT_E_ACCESSDENIED) return { ok: false, reason: 'access_denied', patterns }
+        if (supportedSelRes.hr < 0) return { ok: false, reason: 'selection_unsupported', patterns }
+        const supportedSelection = supportedSelRes.value
+        if (supportedSelection === SUPPORTED_TEXT_SELECTION_NONE) {
+          return { ok: false, reason: 'selection_unsupported', patterns, supportedSelection }
+        }
+
+        const docOut = [null]
+        const docHr = vtableFn(textPattern, 7, protos.getPtrProp)(textPattern, docOut)
+        if (docHr === HRESULT_E_ACCESSDENIED) return { ok: false, reason: 'access_denied', patterns }
+        if (docHr < 0 || !docOut[0]) return { ok: false, reason: 'text_unreadable', patterns }
+        docRange = docOut[0]
+
+        let isReadOnly = null
+        if (valuePattern) {
+          const roRes = getIntSlot(valuePattern, 5)
+          if (roRes.hr >= 0) isReadOnly = roRes.value !== 0
+        }
+        if (isReadOnly === null) {
+          variantBuf.fill(0)
+          try {
+            const attrHr = vtableFn(docRange, 9, protos.getVariantProp)(
+              docRange,
+              UIA_IS_READ_ONLY_ATTRIBUTE_ID,
+              variantBuf,
+            )
+            if (attrHr >= 0 && variantBuf.readUInt16LE(0) === VT_BOOL) {
+              isReadOnly = variantBuf.readInt16LE(8) !== 0
+            }
+          } finally {
+            try {
+              fns.variantClear(variantBuf)
+            } catch {}
+          }
+        }
+
+        if (isReadOnly !== false) return { ok: false, reason: 'read_only_control', patterns }
+        const docTextRes = rangeText(docRange)
+        if (docTextRes.accessDenied) return { ok: false, reason: 'access_denied', patterns }
+        if (!docTextRes.ok) return { ok: false, reason: 'text_unreadable', patterns }
+        const text = docTextRes.text
+
+        const selArrOut = [null]
+        const selHr = vtableFn(textPattern, 5, protos.getPtrProp)(textPattern, selArrOut)
+        if (selHr === HRESULT_E_ACCESSDENIED) return { ok: false, reason: 'access_denied', patterns }
+        if (selHr < 0 || !selArrOut[0]) return { ok: false, reason: 'selection_unsupported', patterns }
+        selArray = selArrOut[0]
+
+        const lenRes = getIntSlot(selArray, 3)
+        if (lenRes.hr < 0) return { ok: false, reason: 'selection_unsupported', patterns }
+        const selectionCount = lenRes.value
+
+        let selectionEmpty = false
+        let selectionStartUtf16 = null
+        let selectionEndUtf16 = null
+        let selectionAtStart = false
+        let selectionAtEnd = false
+
+        if (selectionCount === 1) {
+          const selElemOut = [null]
+          const selElemHr = vtableFn(selArray, 4, protos.getElementAt)(selArray, 0, selElemOut)
+          if (selElemHr < 0 || !selElemOut[0]) {
+            return { ok: false, reason: 'selection_unsupported', patterns }
+          }
+          selRange = selElemOut[0]
+
+          const emptyCmp = compareEndpoints(selRange, TEXT_ENDPOINT_START, selRange, TEXT_ENDPOINT_END)
+          const startCmp = compareEndpoints(selRange, TEXT_ENDPOINT_START, docRange, TEXT_ENDPOINT_START)
+          const endCmp = compareEndpoints(selRange, TEXT_ENDPOINT_END, docRange, TEXT_ENDPOINT_END)
+          if (emptyCmp === null || startCmp === null || endCmp === null) {
+            return { ok: false, reason: 'selection_unsupported', patterns }
+          }
+          selectionEmpty = emptyCmp === 0
+          selectionAtStart = startCmp === 0
+          selectionAtEnd = endCmp === 0
+
+          const cloneOut = [null]
+          const cloneHr = vtableFn(docRange, 3, protos.getPtrProp)(docRange, cloneOut)
+          if (cloneHr < 0 || !cloneOut[0]) return { ok: false, reason: 'caret_unconfirmed', patterns }
+          prefixRange = cloneOut[0]
+
+          const moveHr = vtableFn(prefixRange, 15, protos.moveEndpointByRange)(
+            prefixRange,
+            TEXT_ENDPOINT_END,
+            selRange,
+            TEXT_ENDPOINT_START,
+          )
+          if (moveHr < 0) return { ok: false, reason: 'caret_unconfirmed', patterns }
+          const prefixRes = rangeText(prefixRange)
+          if (!prefixRes.ok) return { ok: false, reason: 'caret_unconfirmed', patterns }
+          selectionStartUtf16 = prefixRes.text.length
+
+          if (selectionEmpty) {
+            selectionEndUtf16 = selectionStartUtf16
+          } else {
+            const selTextRes = rangeText(selRange)
+            if (!selTextRes.ok) return { ok: false, reason: 'selection_unsupported', patterns }
+            selectionEndUtf16 = selectionStartUtf16 + selTextRes.text.length
+          }
+        }
+
+        let caretActive = null
+        let caretDegenerate = null
+        let caretMatchesSelection = null
+        let caretAtEnd = selectionAtEnd
+
+        if (textPattern2) {
+          const activeOut = [0]
+          const caretOut = [null]
+          const caretHr = vtableFn(textPattern2, 10, protos.getCaretRange)(textPattern2, activeOut, caretOut)
+          if (caretHr >= 0 && caretOut[0]) {
+            caretRange = caretOut[0]
+            caretActive = activeOut[0] !== 0
+            const degCmp = compareEndpoints(caretRange, TEXT_ENDPOINT_START, caretRange, TEXT_ENDPOINT_END)
+            const endCmp = compareEndpoints(caretRange, TEXT_ENDPOINT_END, docRange, TEXT_ENDPOINT_END)
+            caretDegenerate = degCmp === 0
+            caretAtEnd = endCmp === 0
+            if (selRange) {
+              const sCmp = compareEndpoints(caretRange, TEXT_ENDPOINT_START, selRange, TEXT_ENDPOINT_START)
+              const eCmp = compareEndpoints(caretRange, TEXT_ENDPOINT_END, selRange, TEXT_ENDPOINT_END)
+              caretMatchesSelection = sCmp === 0 && eCmp === 0
+            } else {
+              caretMatchesSelection = false
+            }
+          } else {
+            caretActive = false
+            caretDegenerate = false
+            caretMatchesSelection = false
+            caretAtEnd = false
+          }
+        }
+
+        return {
+          ok: true,
+          patterns,
+          supportedSelection,
+          isReadOnly,
+          text,
+          selectionCount,
+          selectionEmpty,
+          selectionStartUtf16,
+          selectionEndUtf16,
+          selectionAtStart,
+          selectionAtEnd,
+          caretActive,
+          caretDegenerate,
+          caretMatchesSelection,
+          caretAtEnd,
+        }
+      } catch {
+        return { ok: false, reason: 'platform_error' }
+      } finally {
+        if (caretRange) releaseCom(caretRange)
+        if (prefixRange) releaseCom(prefixRange)
+        if (selRange) releaseCom(selRange)
+        if (selArray) releaseCom(selArray)
+        if (docRange) releaseCom(docRange)
+        if (valuePattern) releaseCom(valuePattern)
+        if (textPattern2) {
+          releaseCom(textPattern2)
+        } else if (textPattern) {
+          releaseCom(textPattern)
+        }
       }
     },
     release(ref) {

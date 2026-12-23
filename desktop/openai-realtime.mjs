@@ -1,3 +1,4 @@
+import { CONTINUATION_POLICY, LiveGoal } from './live/interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { action, visibleOnly } from '../src/actions.mjs'
 import { inspectApiKey } from '../src/key-detect.mjs'
@@ -308,6 +309,7 @@ export class OpenAiRealtimeSession {
     this.now = typeof now === 'function' ? now : () => Date.now()
     this.Socket = Socket
     this.handlers = handlers
+    this.liveGoal = new LiveGoal()
 
     this.sessionId = ''
     this.turnSeq = 0
@@ -372,7 +374,31 @@ export class OpenAiRealtimeSession {
       speaking: this.speaking,
       hasFrame: Boolean(this.frameContext?.reliable),
       pendingCalls: this.pendingCalls.size,
+      paused: this.pendingCalls.size ? null : this.liveGoal.pausedState(),
     }
+  }
+
+  async continuePaused(options) {
+    if (this.#pendingInput || this.#speechItemId) throw Error('请等待当前语音识别结束')
+    await this.liveGoal.continueFromPanel(this, options, (text) => {
+      if (this.#pendingInput || this.#speechItemId || this.responseActive) return false
+      if (!this.#sendJson({
+        type: 'conversation.item.create',
+        item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+      })) return false
+      this.#followUp = new LiveFollowUpGuard()
+      this.#readOnlyResponse = false
+      this.awaitingUserInput = false
+      return this.#requestFollowUpResponse()
+    })
+    this.#emitState()
+  }
+
+  dismissPaused() {
+    if (!this.status().paused) return
+    this.interrupt('cancelled')
+    this.liveGoal.clear()
+    this.#emitState()
   }
 
   #emitState() {
@@ -503,7 +529,7 @@ export class OpenAiRealtimeSession {
         type: 'session.update',
         session: {
           type: 'realtime',
-          instructions: REALTIME_SYSTEM_POLICY,
+          instructions: REALTIME_SYSTEM_POLICY + CONTINUATION_POLICY,
           output_modalities: ['audio'],
           audio: {
             input: {
@@ -599,6 +625,7 @@ export class OpenAiRealtimeSession {
       this.lastFrameHash = ''
       this.lastFrameSentAt = -Infinity
       this.cancelPendingCalls(reason)
+      this.liveGoal.clear()
       if (wasSharing) this.#emitState()
       return false
     }
@@ -764,6 +791,8 @@ export class OpenAiRealtimeSession {
     this.activeResponseId = null
     this.needsToolResponseCreate = false
 
+    const active = this.pendingCalls.values().next().value
+    this.liveGoal?.pause(active?.frameContext ?? this.frameContext, this.speaking, active)
     const stopped = this.stopAudio(reason, playback)
     if (hadResponse && reason !== 'server_vad_barge_in') this.#sendJson({ type: 'response.cancel' })
     this.#advanceTurn()
@@ -821,6 +850,7 @@ export class OpenAiRealtimeSession {
       this.pendingCalls.delete(id)
       if (entry.settled) continue
       entry.settled = true
+      this.liveGoal.record(entry)
       entry.abortController.abort(Error(reason))
       this.handlers.onCancelProposal?.(entry, reason)
       const acted = entry.executedActions.some(isLiveInput)
@@ -874,6 +904,7 @@ export class OpenAiRealtimeSession {
       if (this.#seenInputIds.has(event.item_id)) return
       this.#speechItemId = event.item_id || null
       if (this.#speechItemId) this.#seenInputIds.add(this.#speechItemId)
+      this.liveGoal.readyToContinue = false
       if (this.speaking || this.responseActive || this.pendingCalls.size > 0) {
         this.interrupt('server_vad_barge_in')
       } else {
@@ -893,6 +924,10 @@ export class OpenAiRealtimeSession {
       if (id) this.#seenInputIds.add(id)
       if (this.#speechItemId && id !== this.#speechItemId) return
       this.#speechItemId = null
+      if (this.screenSharing) {
+        if (!this.liveGoal.paused && !this.pendingCalls.size) this.liveGoal.clear()
+        this.liveGoal.readyToContinue = false
+      }
       // A later utterance cannot release a response to the previous one.
       if (this.responseActive) this.#readOnlyResponse = true
       if (this.#followUpRequestId || this.responseActive || this.#pendingInput) this.#followUp.waitForInput()
@@ -913,6 +948,14 @@ export class OpenAiRealtimeSession {
       if (event.item_id && event.item_id === this.#pendingInput?.id) {
         this.#pendingInput = null
         if (text) this.#followUp.transcript(text)
+        if (text && this.screenSharing && this.micActive) {
+          if (this.liveGoal.hear(text, this.handlers)) {
+            this.#followUp = new LiveFollowUpGuard()
+            this.#advanceTurn()
+            this.handlers.onFreshFrame?.()
+          }
+          this.#emitState()
+        }
         this.#finishHeldCall(!this.#followUp.readOnly)
       }
       if (text) {
@@ -1111,6 +1154,7 @@ export class OpenAiRealtimeSession {
     const id = randomUUID()
     if (this.#sendJson({ type: 'response.create', response: { metadata: { skydive_follow_up: id } } })) {
       this.#followUpRequestId = id
+      return true
     }
   }
 
@@ -1266,6 +1310,11 @@ export class OpenAiRealtimeSession {
       executedActions: [],
     }
 
+    if (!this.liveGoal.accept(entry)) {
+      this.#sendFunctionOutput(callId, { status: 'rejected', reason: 'new_user_input_required' })
+      return
+    }
+    if (this.micActive || this.liveGoal.goal) this.liveGoal.propose(entry)
     this.pendingCalls.set(callId, entry)
     if (wait) {
       const remaining = this.maxFrameAgeMs - (now - frame.capturedAt)
@@ -1331,6 +1380,8 @@ export class OpenAiRealtimeSession {
     ) {
       return
     }
+    this.liveGoal.record(entry, outcome)
+    if (entry.continuation) this.#emitState()
     this.#sendFunctionOutput(entry.callId, outcome)
     this.#requestFollowUpResponse()
   }
@@ -1370,6 +1421,7 @@ export class OpenAiRealtimeSession {
     this.stopAudio('disconnected')
     this.#advanceTurn()
     this.cancelPendingCalls('disconnected')
+    this.liveGoal.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null
@@ -1396,6 +1448,7 @@ export class OpenAiRealtimeSession {
     this.stopAudio(reason)
     this.#advanceTurn()
     this.cancelPendingCalls(reason === 'reconnecting' ? 'reconnecting' : 'cancelled')
+    this.liveGoal.clear()
     this.#cleanupSocket()
     const deferred = this.readyDeferred
     this.readyDeferred = null

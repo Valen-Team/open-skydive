@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
+import { createWindowsInputVerifier } from './windows-input-verifier.mjs'
 import { delay, isAxClick, visibleOnly } from '../src/actions.mjs'
 import { checkReplan, confirmListSelection, createActionAssessor, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
@@ -846,9 +847,56 @@ const walkthroughEngine = new GuidedWalkthrough({
   },
 })
 
+const inputVerifier = process.platform === 'win32' ? createWindowsInputVerifier() : null
+const inputRecoveryScope = () => ({
+  shared: Boolean(control && session.config.desktop && focusToken()),
+  area: control?.area,
+  panels: win && !win.isDestroyed() && win.isVisible() ? [win.getBounds()] : [],
+  display: axDisplayMeta(control?.display),
+  displays: axDisplaysMeta(),
+})
+
 const host = {
   timing,
   focusToken,
+  ...(inputVerifier ? {
+    captureInputRecovery: async ({ action, focus, authorization, signal }) => {
+      if (!control || !session.config.desktop || focusToken() !== focus)
+        return { status: 'unknown', reason: 'window_changed' }
+      mark({ name: 'clearPreview' })
+      await control.dodgePanelFor(action, signal)
+      control.assertDisplay(null, true)
+      await control.restore(signal)
+      signal.throwIfAborted()
+      if (focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
+      return inputVerifier.capture({
+        authorization: { ...authorization, approvalId: String(authorization.approvalId) },
+        window: { focusToken: focusToken() },
+        scope: inputRecoveryScope(),
+        expectedText: action.text,
+        signal,
+      })
+    },
+    checkInputRecovery: async ({ token, authorization, focus }, signal) => {
+      if (!control || !session.config.desktop || !token || authorization?.granted !== true)
+        return { status: 'unknown', reason: 'scope_revoked' }
+      if (!focus || focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
+      await control.restore(signal)
+      signal.throwIfAborted()
+      if (focusToken() !== focus) return { status: 'unknown', reason: 'window_changed' }
+      control.assertDisplay(null, true)
+      return inputVerifier.check({
+        token,
+        authorization: { ...authorization, approvalId: String(authorization?.approvalId) },
+        window: { focusToken: focusToken() },
+        scope: inputRecoveryScope(),
+        signal,
+      })
+    },
+    releaseInputRecovery: (token) => inputVerifier.release(token),
+  } : {}),
   focusName: (focus) => control?.driver.focusName?.(focus),
   walkthrough: {
     shouldStart: (text, cfg) =>
@@ -1208,6 +1256,7 @@ const host = {
     timing('inference', inference)
     return actions
   },
+  reportsMouseDown: true,
   async perform(a, cfg, signal, assertFocus, beforePress, verifyAx, reportInputProgress) {
     const started = performance.now()
     if (cfg.desktop) {
@@ -1836,6 +1885,7 @@ async function startLive(options = {}) {
         onText(entry) {
           if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', role: 'model', ...entry })
         },
+        onFreshFrame: () => captureLiveFrame(true),
         onProposeActions(entry) {
           if (openaiRealtime !== live || !live.isCallCurrent(entry)) {
             return { status: 'cancelled', reason: 'stale_turn', executed: false }
@@ -1906,6 +1956,7 @@ async function startLive(options = {}) {
       onText(entry) {
         if (sharedLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
       },
+      onFreshFrame: () => captureLiveFrame(true),
       onProposeActions(entry) {
         if (sharedLive !== live || !live.isCallCurrent(entry)) {
           return { status: 'cancelled', reason: 'stale_turn', executed: false }
@@ -3173,7 +3224,7 @@ function register() {
           // focus, before resolving the approval and restoring the target.
           if (data.accept === true && data.id === session.approval?.id &&
               process.platform === 'win32' && control?.focusState().panel) control.observe()
-          session.review(data.id, data.accept === true)
+          session.review(data.id, data.accept === true, { verifyInput: data.verifyInput === true })
           break
         case 'pause':
           supersedeSpeech({ pause: true })
@@ -3599,6 +3650,7 @@ app.on('before-quit', () => {
 })
 app.on('window-all-closed', () => app.quit())
 app.on('will-quit', () => {
+  inputVerifier?.dispose()
   codexBootstrap?.cancel()
   closeCodexRuntime()
   trayController?.destroy()
