@@ -1,6 +1,6 @@
 import { parseResult } from '../src/actions.mjs'
 import { plannerInstructions, requestText } from './vision.mjs'
-import { requestPlan, StreamError } from './action-stream.mjs'
+import { planDeadline, requestPlan, StreamError } from './action-stream.mjs'
 
 export const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-5'
@@ -32,8 +32,7 @@ export async function planAnthropic(provider, task, image, signal, send = fetch)
       },
     ],
   }
-  const timeout = AbortSignal.timeout(45000)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const { signal: combined, expiresAt } = planDeadline(signal)
   let res, data, axContext
   try {
     const request = (options) =>
@@ -48,7 +47,7 @@ export async function planAnthropic(provider, task, image, signal, send = fetch)
         redirect: 'error',
         signal: combined,
       })
-    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'anthropic' }))
+    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'anthropic', expiresAt }))
   } catch (e) {
     signal?.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e

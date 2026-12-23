@@ -1,6 +1,6 @@
 import { parseResult, sameAction } from '../src/actions.mjs'
 import { plannerInstructions, requestText, withScreenshotCoordinates } from './vision.mjs'
-import { StreamError, requestPlan } from './action-stream.mjs'
+import { StreamError, planDeadline, requestPlan } from './action-stream.mjs'
 import { isDeepSeekTextModel } from './text-model.mjs'
 import { isLoopbackUrl } from '../src/key-detect.mjs'
 
@@ -131,8 +131,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   if (key) headers.Authorization = 'Bearer ' + key
   const deepseek = isDeepSeekVisionModel(model)
   const shortReview = (task.reviewing || task.verifyingGoal) && deepseek
-  const timeout = AbortSignal.timeout(45000)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const { signal: combined, expiresAt } = planDeadline(signal)
   const bounds = process.env.SKYDIVE_UI_CARD_URL ? await paintBounds(task, url, combined, send) : null
   const mapCanvas = bounds ? (a) => deskCanvasToScreen(a, bounds) : undefined
   const prompt = plannerInstructions(task) + (bounds ? '\n' + canvasInstructions : '')
@@ -184,6 +183,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
       }
       ;({ res, data, axContext } = await requestPlan(planTask, combined, request, {
         protocol: 'chat',
+        expiresAt,
         mapCanvas,
         buffered,
         optionalParams: optionalParams?.filter((name) => Object.hasOwn(baseBody, name)),

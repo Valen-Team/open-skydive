@@ -1,6 +1,6 @@
 import { parseResult } from '../src/actions.mjs'
 import { plannerInstructions, requestText, withScreenshotCoordinates } from './vision.mjs'
-import { requestPlan, StreamError } from './action-stream.mjs'
+import { planDeadline, requestPlan, StreamError } from './action-stream.mjs'
 
 export const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com'
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium'
@@ -103,8 +103,7 @@ export async function planGemini(provider, task, image, signal, send = fetch) {
       ...(thinkingConfig ? { thinkingConfig } : {}),
     },
   }
-  const timeout = AbortSignal.timeout(45000)
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const { signal: combined, expiresAt } = planDeadline(signal)
   let res, data, axContext
   try {
     const request = (options) =>
@@ -118,7 +117,7 @@ export async function planGemini(provider, task, image, signal, send = fetch) {
         redirect: 'error',
         signal: combined,
       })
-    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'gemini' }))
+    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'gemini', expiresAt }))
   } catch (e) {
     signal?.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e

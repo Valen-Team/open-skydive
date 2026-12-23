@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { requestPlan } from '../desktop/action-stream.mjs'
+import { indexDeepSeek } from '../desktop/deepseek-vision.mjs'
+import { infer } from '../desktop/vision.mjs'
 
 const headers = { 'Content-Type': 'text/event-stream; charset=utf-8' }
 const planTask = (changes = {}) => ({
@@ -29,7 +31,8 @@ const limited = () =>
 
 async function withBackoff(ms, fn) {
   const previous = process.env.SKYDIVE_QUOTA_RETRY_MS
-  process.env.SKYDIVE_QUOTA_RETRY_MS = String(ms)
+  if (ms === undefined) delete process.env.SKYDIVE_QUOTA_RETRY_MS
+  else process.env.SKYDIVE_QUOTA_RETRY_MS = String(ms)
   try {
     return await fn()
   } finally {
@@ -72,6 +75,32 @@ test('persistent 429 is bounded to two retries and returns the final 429 respons
     const { res } = await requestPlan(planTask(), new AbortController().signal, send)
     assert.equal(calls, 3)
     assert.equal(res.status, 429)
+  })
+})
+
+test('default quota waits fit the plan deadline and account for time already spent', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    now += ms
+    queueMicrotask(fn)
+  })
+  await withBackoff(undefined, async () => {
+    const signal = new AbortController().signal
+    for (const [latency, expected] of [[0, [0, 10000, 30000]], [16000, [0, 26000]]]) {
+      const start = now
+      const calls = []
+      const send = () => {
+        calls.push(now - start)
+        if (calls.length === 1) now += latency
+        return limited()
+      }
+      await assert.rejects(infer({ token: 'test' }, planTask(), '', signal, send), /HTTP 429/)
+      assert.deepEqual(calls, expected)
+    }
+    const index = t.mock.fn(limited)
+    await assert.rejects(indexDeepSeek({ deepseekKey: 'test' }, 'data:image/jpeg;base64,AAAA', signal, index), /HTTP 429/)
+    assert.equal(index.mock.callCount(), 1)
   })
 })
 

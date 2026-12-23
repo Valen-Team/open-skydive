@@ -1,5 +1,5 @@
 import { parseResult } from '../src/actions.mjs'
-import { requestPlan, StreamError } from './action-stream.mjs'
+import { planDeadline, requestPlan, StreamError } from './action-stream.mjs'
 import { goalReviewInstructions, instructions, messagingInstructions, requestText, reviewerInstructions, systemInstructions, walkthroughInstructions, withScreenshotCoordinates } from './vision.mjs'
 import { enforceVerification, verifyOnly, verifyPrompt, voiceDraft, voiceIntent } from './voice-intent.mjs'
 
@@ -132,7 +132,7 @@ async function requestImage(config, task, image, signal, send, indexing) {
     ],
   }
   const tagStream = task.streamTag && task.landmarks && task.unit && !task.voice && !task.config.guide
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(indexing ? 4800 : 45000)])
+  const { signal: deadline, expiresAt } = planDeadline(signal, indexing ? 4800 : 45000)
   let res, data, axContext
   try {
     const request = (options) => send('https://api.deepseek.com/chat/completions', {
@@ -143,6 +143,7 @@ async function requestImage(config, task, image, signal, send, indexing) {
       signal: deadline,
     })
     ;({ res, data, axContext } = await requestPlan(task, deadline, request, {
+      expiresAt,
       buffered: indexing || verifying,
       resolveTag: tagStream ? (text) => resolveTags(task, text, false)[0] : undefined,
       prepare: (candidate) => voiceReview(task, candidate),

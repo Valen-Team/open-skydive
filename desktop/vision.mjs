@@ -1,5 +1,5 @@
 import { describe, keys, parseResult } from '../src/actions.mjs'
-import { StreamError, requestPlan } from './action-stream.mjs'
+import { StreamError, planDeadline, requestPlan } from './action-stream.mjs'
 
 export const messagingInstructions = [
   'For a user-requested messaging task, use the current screen to search, open the conversation, read visible context, and enter the requested draft. Search fields and chat navigation are ordinary controls.',
@@ -176,7 +176,7 @@ export async function infer(config, task, image, signal, send = fetch) {
       },
     ],
   }
-  const combined = AbortSignal.any([signal, AbortSignal.timeout(45000)])
+  const { signal: combined, expiresAt } = planDeadline(signal)
   let res, data, axContext
   try {
     const request = (options) =>
@@ -187,7 +187,7 @@ export async function infer(config, task, image, signal, send = fetch) {
         signal: combined,
         redirect: 'error',
       })
-    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'responses' }))
+    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'responses', expiresAt }))
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e
