@@ -45,6 +45,7 @@ import {
   observeDesktopFrame,
 } from './ax.mjs'
 import { createGrid } from './grid.mjs'
+import { narrowTarget, chooseTarget, controlStrip } from './narrow-target.mjs'
 import { createControlNumberController } from './control-numbers.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
@@ -1051,6 +1052,38 @@ const host = {
   },
   resolveControlNumber(cmd, signal) {
     return controlNumbers.resolveNumber(cmd.number, cmd.gesture, signal)
+  },
+  resolveNarrowTarget(cmd, signal) {
+    const settings = session.config, owner = control, connection = config
+    const provider = settings.axTree && ['primary', 'alternate', 'chat'].includes(settings.modelSlot)
+      ? selectModel(connection, settings.modelSlot) : null
+    const allow = () => provider && !provider.textOnly && settings.mode === 'vision' && settings.brain !== 'dual' &&
+      settings === session.config && config === connection && owner === control && !selecting && !sharedLive &&
+      !trayController.captureBlocked() && !settings.dryRun
+    return narrowTarget(cmd, signal, {
+      numbers: controlNumbers, allow,
+      async confirm(data, strip) {
+        signal.throwIfAborted()
+        if (!allow()) return false
+        const task = session.task
+        task.choosingTarget = true
+        try {
+          const { response } = await dialog.showMessageBox(win, {
+            message: provider.model + ' · ' + new URL(provider.chatUrl || provider.responses).host,
+            detail: (strip ? '仍不明确。发送这些控件内部的局部图和候选信息？' : '只发送以下候选信息和提示？') +
+              '\n' + JSON.stringify(data, null, 1),
+            ...(strip && { icon: electron.nativeImage.createFromDataURL(strip) }),
+            buttons: ['手动选择 / Manual', strip ? '发送局部图 / Send crops' : '仅发送文字 / Text only'],
+            defaultId: 0, cancelId: 0, signal,
+          })
+          return response === 1
+        } finally {
+          task.choosingTarget = false
+        }
+      },
+      ask: (data, strip) => chooseTarget(provider, data, strip, signal),
+      crop: async items => controlStrip(electron.nativeImage, await image(signal), owner.area, items),
+    })
   },
   resolveControlName(cmd, signal) {
     return controlNumbers.resolveByName(cmd.label, cmd.gesture, signal)
@@ -2625,7 +2658,7 @@ async function configure(options, notify = true) {
             !shouldTakeOver({
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
-              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser || session.task?.observing),
+              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser || session.task?.observing || session.task?.choosingTarget),
               guide: Boolean(session.config.guide),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
@@ -3304,6 +3337,13 @@ function register() {
             if (session.task || !session.config.guide) throw Error('请先结束任务并开启只标注模式')
             supersedeSpeech()
             return session.startTutorial(tutorial.title, tutorialReader(tutorial))
+          }
+          if (typeof data === 'string' && /^\s*\/target\b/i.test(data)) {
+            const args = data.trim().match(/^\/target\s+([^|\r\n]{1,80})\|([^|\r\n]{1,160})$/i)
+            if (!args || op !== 'submit' || !control || sharedLive || selecting || mic || ptt.isActive())
+              throw Error('/target Save | right panel')
+            supersedeSpeech()
+            return session.submitTarget(args[1].trim(), args[2].trim())
           }
           if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
           if (typeof data === 'string' && /^\s*\/undo\b/i.test(data)) {

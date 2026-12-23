@@ -805,6 +805,7 @@ export function createControlNumberController({
       const message = `找到 ${candidates.length} 个「${cleanLabel}」控件，已仅标出候选编号。请说${promptChoices}选择。`
       return {
         status: 'disambiguate',
+        ...(cap.partial || matches.length > maxCount ? { incomplete: true } : {}),
         count: candidates.length,
         items: toOverlayItems(candidates),
         message,

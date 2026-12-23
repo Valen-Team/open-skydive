@@ -1597,14 +1597,23 @@ export class Session {
     return this.#startExternal(validated, goal, options)
   }
 
-  #startExternal(pending, goal, { onAccepted, prepare, assertTarget, checkClick }) {
+  submitTarget(label, hint) {
+    if (!this.config.desktop || !this.config.localAx || !this.host.resolveNarrowTarget || this.task || !label || !hint)
+      throw Error('请开启本地控件读取并结束当前任务')
+    return this.#startExternal(
+      [{ name: 'locate', gesture: 'click', label }, { name: 'done', text: '已完成' }],
+      'Target · ' + label, { targetHint: hint },
+    )
+  }
+
+  #startExternal(pending, goal, { onAccepted, prepare, assertTarget, checkClick, targetHint }) {
     if (
       this.config.guide &&
       pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
     ) {
       throw Error('仅标注模式下不能操作界面，请改用“圈出”或“指出”')
     }
-    if (!this.config.localOcr && pending.some((a) => a.name === 'locate')) {
+    if (!targetHint && !this.config.localOcr && pending.some((a) => a.name === 'locate')) {
       throw Error('请在设置中启用本地文字定位')
     }
     onAccepted?.()
@@ -1620,6 +1629,7 @@ export class Session {
       recordedSteps: [],
       pending,
       prepare,
+      targetHint,
       assertTarget,
       checkClick,
       rounds: 1,
@@ -2170,7 +2180,9 @@ export class Session {
         }
         this.update('thinking', byName ? a.label : '#' + a.number)
         signal.throwIfAborted()
-        const request = byName ? this.host.resolveControlName(a, signal) : this.host.resolveControlNumber(a, signal)
+        const request = task.targetHint
+          ? this.host.resolveNarrowTarget({ label: a.label, hint: task.targetHint }, signal)
+          : byName ? this.host.resolveControlName(a, signal) : this.host.resolveControlNumber(a, signal)
         const resolved = await untilAbort(request, signal)
         signal.throwIfAborted()
         if (resolved.status === 'disambiguate') {
@@ -2476,7 +2488,7 @@ export class Session {
       // A matching goal cannot prove that the new coordinates point at
       // the corrected control. Review the actual input even in Turbo.
       const continuing = task.live?.continuation && isInput(a)
-      const review = continuing || !!task.checkClick || decision.requiresReview
+      const review = continuing || !!task.checkClick || !!task.targetHint || decision.requiresReview
       const strictWatch = Boolean(decision.safetyFloor || resolvedRisk === 'unknown')
       if (task.turn) task.turn.strictWatch = strictWatch
       const startApproval = decision.allowGrouped
@@ -2511,6 +2523,7 @@ export class Session {
           required:
             continuing ||
             !!task.checkClick ||
+            !!task.targetHint ||
             Boolean(decision.safetyFloor) ||
             !decision.allowCountdown ||
             groupReview ||
