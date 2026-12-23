@@ -66,6 +66,7 @@ import { createOcrReader, resolveLabel, watchRegion } from './ocr.mjs'
 import { windowShare } from './window-share.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
 import { inspectWalkthroughScreen, nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
+import { parseTutorial, tutorialHelp, tutorialReader } from './tutorials.mjs'
 import { GuidedWalkthrough, isWalkthroughPauseCommand, isWalkthroughRequest, parseWalkthroughRevision, sanitizeWalkthroughProposal } from './walkthrough.mjs'
 import { landmarks, tagLiveFrame } from './landmarks.mjs'
 import { indexDeepSeek } from './deepseek-vision.mjs'
@@ -785,6 +786,10 @@ const walkthroughEngine = new GuidedWalkthrough({
     const frame = await image(signal, true, { hideInk: !control })
     signal.throwIfAborted()
     const hash = digest(frame)
+    if (session.task?.tutorial) {
+      if (!control || !session.config.guide) throw Error('教程需要桌面只标注模式')
+      return { hash, labels: await ocr.scan(frame, signal, config.ocrLang), state: {} }
+    }
     if (!control) {
       const controls = await request('controls', null, signal)
       signal.throwIfAborted()
@@ -800,6 +805,8 @@ const walkthroughEngine = new GuidedWalkthrough({
     return { frame, hash, state: {} }
   },
   async inspect(context, observation, signal) {
+    if (session.task?.tutorial)
+      return session.task.tutorial(context, observation.labels, session.task.completedSteps)
     if (session.config.mode !== 'vision') {
       throw Error('桌面多步引导教学需要视觉模型，请先在设置中连接视觉模型')
     }
@@ -3243,6 +3250,18 @@ function register() {
           return true
         case 'liveSubmit':
         case 'submit':
+          if (typeof data === 'string' && /^\s*\/tutorial\b/i.test(data)) {
+            const input = data.trim().slice('/tutorial'.length).trim()
+            if (!input) {
+              await dialog.showMessageBox(win, { message: tutorialHelp })
+              return
+            }
+            if (!control || sharedLive || selecting || op === 'liveSubmit') throw Error('请在单次桌面模式中使用教程')
+            const tutorial = parseTutorial(input)
+            if (session.task || !session.config.guide) throw Error('请先结束任务并开启只标注模式')
+            supersedeSpeech()
+            return session.startTutorial(tutorial.title, tutorialReader(tutorial))
+          }
           if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
           if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {

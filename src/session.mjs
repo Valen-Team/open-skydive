@@ -1394,6 +1394,17 @@ export class Session {
     if (config.displayId === displayId && config.region === region) show(answer)
   }
 
+  startTutorial(title, reader) {
+    if (!this.config.guide || this.task) throw Error('请先结束任务并开启只标注模式')
+    this.interrupt()
+    this.scroll = null
+    this.task = {
+      activity: new Activity(), goal: title, tutorial: reader, walkthrough: true, completedSteps: [],
+      local: true, skipMemory: true, history: [], pending: [], rounds: 0,
+    }
+    return this.advance()
+  }
+
   submit(text, { voice = false, voiceActivity, flow, route, live } = {}) {
     text = text.trim()
     const paused = !live && this.task && this.state.phase === 'paused'
@@ -1420,6 +1431,7 @@ export class Session {
     if (!live && prev?.walkthrough && this.host.walkthrough?.isPause?.(text)) {
       return this.takeOver('引导教学已暂停，准备好后可继续')
     }
+    if (prev?.tutorial) return this.takeOver('请继续或结束当前教程后再下新指令')
     const guide = !live && this.config.guide ? this.host.walkthrough : null
     const guideRevision = guide && prev?.walkthrough
       ? (guide.parseRevision?.(text) ?? (route === 'revise' ? text : null))
@@ -1756,7 +1768,7 @@ export class Session {
     if (!cfg.guide || !this.host.walkthrough?.run) {
       throw Error('当前模式不支持引导教学')
     }
-    task.activity.route = cfg.mode === 'vision' ? 'vision' : 'local'
+    task.activity.route = !task.tutorial && cfg.mode === 'vision' ? 'vision' : 'local'
     const resumed = Boolean(task.resumed)
     task.resumed = false
     const result = await untilAbort(

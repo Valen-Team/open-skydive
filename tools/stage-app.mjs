@@ -104,6 +104,7 @@ const sources = {
     'voice-intent.mjs',
     'voice-flow.mjs',
     'visual-stream.mjs',
+    'tutorials.mjs',
     'walkthrough.mjs',
     'wayland-portal.py',
     'wayland.mjs',
