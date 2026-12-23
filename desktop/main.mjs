@@ -22,7 +22,9 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
-import { createSetup } from './setup.mjs'
+import { probeQwen } from './live/qwen-probe.mjs'
+import { qwenDraft, qwenSettings } from './live/config.mjs'
+import { createSetup, createQwenSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
 import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
@@ -108,6 +110,7 @@ let config = base,
   fastDecider,
   fastGoalVerifier,
   setup,
+  qwenSetup,
   codexBootstrap,
   updater,
   workflowStore,
@@ -117,8 +120,9 @@ let config = base,
 
 function syncDeciders(next = config) {
   // A saved planner connection has its own credentials. Live is selected separately.
-  config = next !== base && base.qwenLive ? { ...next, qwenLive: base.qwenLive } : next
-  deciders = buildDeciders(config, { base, development, timing })
+  const qwenLive = qwenSetup ? qwenSetup.config : base.qwenLive
+  config = next.qwenLive === qwenLive ? next : { ...next, qwenLive }
+  deciders = buildDeciders(next, { base, development, timing })
   goalVerifier = deciders.goalVerifier
   fastProvider = deciders.fastProvider
   fastDecider = deciders.fastDecider
@@ -180,8 +184,9 @@ const backgroundBrowser = createBackgroundBrowser(electron)
 let mic = false,
   liveMic = false,
   liveRun = 0,
-  sharedLive = null,
-  openaiRealtime = null,
+  qwenProbe = null,
+  liveClient = null,
+  liveOwner = null,
   liveFrameTimer = null,
   liveFrameController = null,
   testingMic = false,
@@ -1361,14 +1366,10 @@ function warmSpeech(speed = preferredWarmSpeed()) {
   })
 }
 
-function activeLive() {
-  return sharedLive || openaiRealtime
-}
-
 function speakState(state) {
   // A review can arrive while the user is already speaking. Playing it
   // would flush the decoder and release the pending guard on TTS start.
-  if (activeLive() || ptt.isActive() || turns.acoustic) return
+  if (liveClient || ptt.isActive() || turns.acoustic) return
   if (!['done', 'error', 'review'].includes(state.phase)) {
     stopSpeaking('session-' + state.phase)
     return
@@ -1681,7 +1682,7 @@ function stopLiveFrameLoop() {
 }
 
 async function captureLiveFrame(force = false) {
-  const live = activeLive()
+  const live = liveClient
   if (!live?.ready || !live.screenSharing || !control) return
   if (liveFrameController) {
     if (!force) return
@@ -1695,7 +1696,7 @@ async function captureLiveFrame(force = false) {
     const beforeFocus = focusToken()
     const frame = await image(controller.signal, true)
     const afterFocus = focusToken()
-    if (controller.signal.aborted || activeLive() !== live || !live.ready || !live.screenSharing) return
+    if (controller.signal.aborted || liveClient !== live || !live.ready || !live.screenSharing) return
     if (beforeFocus !== afterFocus || turnId !== live.turnId) return
     const evidence = visualEvidence(electron.nativeImage, frame)
     return live.sendFrame(frame, {
@@ -1707,7 +1708,7 @@ async function captureLiveFrame(force = false) {
       force,
     })
   } catch {
-    if (!controller.signal.aborted && activeLive() === live && live.screenSharing) {
+    if (!controller.signal.aborted && liveClient === live && live.screenSharing) {
       live.notifyDisplayChanged()
       stopLiveFrameLoop()
     }
@@ -1721,14 +1722,14 @@ function startLiveFrameLoop() {
   void captureLiveFrame(true)
   liveFrameTimer = setInterval(() => {
     void captureLiveFrame(false)
-  }, activeLive().frameIntervalMs)
+  }, liveClient.frameIntervalMs)
   liveFrameTimer.unref?.()
 }
 
 async function planLiveProposal(task, signal) {
   signal.throwIfAborted()
   const live = task.live
-  const active = activeLive()
+  const active = liveClient
   if (task.rounds === 1) {
     if (!active?.isCallCurrent(live)) {
       throw Error('实时语音轮次已失效，已取消操作')
@@ -1801,19 +1802,21 @@ async function planLiveProposal(task, signal) {
   return [{ name: 'done', text: '已完成实时语音操作' }]
 }
 
-function stopLive(reason = 'closed') {
+function stopLive(reason = 'closed', closeClient = true) {
+  qwenProbe?.abort()
+  qwenProbe = null
   liveRun++
   stopLiveFrameLoop()
-  const live = activeLive()
-  sharedLive = null
-  openaiRealtime = null
+  const live = liveClient
+  liveClient = null
+  const owner = liveOwner
+  liveOwner = null
   const hadLiveMic = liveMic
   liveMic = false
-  audio.releaseInput('shared-live')
-  audio.releaseInput('openai-realtime')
+  if (owner) audio.releaseInput(owner.id)
   audio.stopOutput(reason)
   send('liveAudioStop', { reason })
-  if (live) live.close(reason)
+  if (closeClient) live?.close(reason)
   if (session.task?.live) session.stop(undefined, reason)
   if (hadLiveMic) send('endMic')
   send('liveState', {
@@ -1831,8 +1834,9 @@ async function startLive(options = {}) {
   if (options?.consent !== true) throw Error('请先确认实时会话数据共享说明')
   if (session.config.mode === 'qwen-live' && options.provider !== 'qwen') throw Error('当前桌面仅允许千问实时连接')
   const provider = options.provider || 'gemini'
-  if (provider === 'openai') {
-    if (options?.consent !== true) throw Error('请先确认 OpenAI Realtime 数据共享说明后再开启')
+  const openai = provider === 'openai'
+  let settings
+  if (openai) {
     const apiKey = resolveOpenAiRealtimeApiKey(config)
     if (!apiKey) throw Error('OpenAI Realtime 需要先配置官方 OpenAI API 密钥')
     const model = options?.model
@@ -1842,163 +1846,90 @@ async function startLive(options = {}) {
     const voice = options?.voice
       ? normalizeOpenAiRealtimeVoice(options.voice)
       : config.openaiRealtimeVoice
-    stopLive('restarting')
-    const run = liveRun
-    const allowed = process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
-    if (run !== liveRun) return null
-    if (!allowed) throw Error('麦克风权限未开启')
-    audio.claimInput({
-      id: 'openai-realtime',
-      stop: (reason) => stopLive(reason),
-    })
-    const live = (openaiRealtime = new OpenAiRealtimeSession(
-      {
-        apiKey,
-        model,
-        voice,
-        inputSampleRate: LIVE_INPUT_SAMPLE_RATE,
-        tagFrame: (frame, id) => tagLiveFrame(electron.nativeImage, frame, id),
-      },
-      {
-        onState(status) {
-          if (openaiRealtime === live) send('liveState', formatLiveState('openai', status))
-        },
-        onAudioChunk(chunk) {
-          if (openaiRealtime !== live) return
-          audio.claimOutput({
-            id: 'openai-realtime-audio',
-            stop: (reason) => send('liveAudioStop', { reason }),
-          })
-          send('liveAudioChunk', chunk)
-        },
-        onStopAudio(reason, playback) {
-          if (playback) {
-            audio.releaseOutput('openai-realtime-audio')
-            return request('stopLiveAudio', playback, AbortSignal.timeout(500))
-          }
-          if (audio.outputOwner?.id === 'openai-realtime-audio') audio.stopOutput(reason)
-          else send('liveAudioStop', { reason })
-        },
-        onTranscript(entry) {
-          if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', ...entry })
-        },
-        onText(entry) {
-          if (openaiRealtime === live) send('liveTranscript', { provider: 'openai', role: 'model', ...entry })
-        },
-        onFreshFrame: () => captureLiveFrame(true),
-        onProposeActions(entry) {
-          if (openaiRealtime !== live || !live.isCallCurrent(entry)) {
-            return { status: 'cancelled', reason: 'stale_turn', executed: false }
-          }
-          return submitRealtimeProposal(session, entry)
-        },
-        onError(reason) {
-          if (openaiRealtime === live) send('error', reason)
-        },
-        onClose() {
-          if (openaiRealtime !== live) return
-          openaiRealtime = null
-          stopLiveFrameLoop()
-          const hadMic = liveMic
-          liveMic = false
-          audio.releaseInput('openai-realtime')
-          audio.stopOutput('disconnected')
-          send('liveAudioStop', { reason: 'disconnected' })
-          if (hadMic) send('endMic')
-        },
-      },
-    ))
-    try {
-      await live.connect()
-      if (openaiRealtime !== live) return null
-      liveMic = true
-      live.setMicActive(true)
-      return { sampleRate: LIVE_INPUT_SAMPLE_RATE, ...formatLiveState('openai', live.status()) }
-    } catch (e) {
-      if (openaiRealtime === live) stopLive('connect_failed')
-      throw e
+    settings = {
+      apiKey,
+      model,
+      voice,
+      inputSampleRate: LIVE_INPUT_SAMPLE_RATE,
+      tagFrame: (frame, id) => tagLiveFrame(electron.nativeImage, frame, id),
     }
+  } else {
+    settings = liveOptions(config, options, electron.nativeImage, captureLiveFrame)
   }
-  const settings = liveOptions(config, options, electron.nativeImage, captureLiveFrame)
+
+  const owner = openai
+    ? { provider, id: 'openai-realtime', output: 'openai-realtime-audio' }
+    : { provider, id: 'shared-live', output: 'shared-live-audio' }
+  const Client = openai ? OpenAiRealtimeSession : LiveSession
+  const propose = openai ? submitRealtimeProposal : submitLiveProposal
   const needsMic = !settings.protocol || settings.protocol.inputMode === 'microphone'
   stopLive('restarting')
   const run = liveRun
   const allowed = !needsMic || process.platform !== 'darwin' || await systemPreferences.askForMediaAccess('microphone')
   if (run !== liveRun) return null
   if (!allowed) throw Error('麦克风权限未开启')
-  if (needsMic) {
-    audio.claimInput({
-      id: 'shared-live',
-      stop: (reason) => stopLive(reason),
-    })
-  }
-  const live = (sharedLive = new LiveSession(
-    settings,
-    {
-      onState(status) {
-        if (sharedLive === live) send('liveState', formatLiveState(provider, status))
-      },
-      onAudioChunk(chunk) {
-        if (sharedLive !== live) return
-        audio.claimOutput({
-          id: 'shared-live-audio',
-          stop: (reason) => send('liveAudioStop', { reason }),
-        })
-        send('liveAudioChunk', chunk)
-      },
-      onStopAudio(reason) {
-        if (audio.outputOwner?.id === 'shared-live-audio') audio.stopOutput(reason)
-        else send('liveAudioStop', { reason })
-      },
-      onTranscript(entry) {
-        if (sharedLive === live) send('liveTranscript', { provider, ...entry })
-      },
-      onText(entry) {
-        if (sharedLive === live) send('liveTranscript', { provider, role: 'model', ...entry })
-      },
-      onFreshFrame: () => captureLiveFrame(true),
-      onProposeActions(entry) {
-        if (sharedLive !== live || !live.isCallCurrent(entry)) {
-          return { status: 'cancelled', reason: 'stale_turn', executed: false }
-        }
-        return submitLiveProposal(session, entry)
-      },
-      onError(reason) {
-        if (sharedLive === live) send('error', reason)
-      },
-      onClose() {
-        if (sharedLive !== live) return
-        sharedLive = null
-        stopLiveFrameLoop()
-        const hadMic = liveMic
-        liveMic = false
-        audio.releaseInput('shared-live')
-        audio.stopOutput('disconnected')
-        send('liveAudioStop', { reason: 'disconnected' })
-        if (hadMic) send('endMic')
-      },
+
+  const live = new Client(settings, {
+    onState(status) {
+      if (liveClient === live) send('liveState', formatLiveState(provider, status))
     },
-  ))
+    onAudioChunk(chunk) {
+      if (liveClient !== live) return
+      audio.claimOutput({ id: owner.output, stop: (reason) => send('liveAudioStop', { reason }) })
+      send('liveAudioChunk', chunk)
+    },
+    onStopAudio(reason, playback) {
+      if (liveClient !== live) return
+      if (playback) {
+        audio.releaseOutput(owner.output)
+        return request('stopLiveAudio', playback, AbortSignal.timeout(500))
+      }
+      if (audio.outputOwner?.id === owner.output) audio.stopOutput(reason)
+      else send('liveAudioStop', { reason })
+    },
+    onTranscript(entry) {
+      if (liveClient === live) send('liveTranscript', { provider, ...entry })
+    },
+    onText(entry) {
+      if (liveClient === live) send('liveTranscript', { provider, role: 'model', ...entry })
+    },
+    onFreshFrame: () => liveClient === live && captureLiveFrame(true),
+    onProposeActions(entry) {
+      if (liveClient !== live || !live.isCallCurrent(entry)) {
+        return { status: 'cancelled', reason: 'stale_turn', executed: false }
+      }
+      return propose(session, entry)
+    },
+    onError(reason) {
+      if (liveClient === live) send('error', reason)
+    },
+    onClose() {
+      if (liveClient === live) stopLive('disconnected', false)
+    },
+  })
+  liveClient = live
+  liveOwner = owner
   try {
+    if (needsMic) audio.claimInput({ id: owner.id, stop: (reason) => stopLive(reason) })
     await live.connect()
-    if (sharedLive !== live) return null
+    if (liveClient !== live) return null
     liveMic = needsMic
     live.setMicActive(needsMic)
     return { sampleRate: needsMic ? LIVE_INPUT_SAMPLE_RATE : null, ...formatLiveState(provider, live.status()) }
-  } catch (e) {
-    if (sharedLive === live) stopLive('connect_failed')
-    throw e
+  } catch (error) {
+    if (liveClient === live) stopLive('connect_failed')
+    throw error
   }
 }
 
 function setLiveScreenShare(options = {}) {
-  const live = activeLive()
+  const live = liveClient
   const enabled = options?.enabled === true
   if (!enabled) {
     stopLiveFrameLoop()
     live?.setScreenSharing(false, 'user_stopped')
     const st = live?.status()
-    return st ? formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st) : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
+    return st ? formatLiveState(liveOwner.provider, st) : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
   }
   if (options?.consent !== true) throw Error('请先确认共享选区画面说明后再开启')
   if (!live?.ready) throw Error('请先开启实时语音连接')
@@ -2009,7 +1940,7 @@ function setLiveScreenShare(options = {}) {
   live.setScreenSharing(true)
   startLiveFrameLoop()
   const st = live.status()
-  return formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
+  return formatLiveState(liveOwner.provider, st)
 }
 
 function stopMic(reason = 'mic-stop') {
@@ -2090,7 +2021,7 @@ function suspendCaptureAndBridge(reason = 'tray-hide') {
 
 function exitDesktopForDisplay(message) {
   if (!control && !pendingPortal) return
-  activeLive()?.notifyDisplayChanged()
+  liveClient?.notifyDisplayChanged()
   closeSession()
   send('error', message)
 }
@@ -2352,7 +2283,7 @@ async function configure(options, notify = true) {
             return ptt.keyboardTakeover()
           if (!onPanel && (changedFocus || turns.acoustic || (turns.current && !turns.current.committed)))
             supersedeSpeech({ pause: true })
-          const live = activeLive()
+          const live = liveClient
           const liveActiveAction = Boolean((session.controller && session.task?.live) || live?.pendingCalls.size > 0)
           if (!onPanel && liveActiveAction) live?.interrupt('takeover')
           else if (!onPanel && live?.protocol?.busy) live.interrupt('takeover')
@@ -2584,6 +2515,7 @@ function speechStatus() {
 function capabilities() {
   const axSupported = supportsAxTree()
   return {
+    qwenConnection: qwenSetup.status(),
     connection: { ...setup.status(), hasSaved: setup.hasSaved() },
     standby,
     macOnboarding: process.platform === 'darwin',
@@ -2693,9 +2625,8 @@ function register() {
     // A late test packet must never reach Live or the command recognizer.
     if (testId !== undefined) return voiceTest.push(testId, chunk)
     if (tts.isGatingMic()) return
-    const live = activeLive()
-    const liveOwnerId = live === openaiRealtime ? 'openai-realtime' : 'shared-live'
-    if (liveMic && live?.ready && audio.inputOwner?.id === liveOwnerId) {
+    const live = liveClient
+    if (liveMic && live?.ready && audio.inputOwner?.id === liveOwner.id) {
       try {
         live.pushAudio(chunk)
       } catch {
@@ -2920,9 +2851,35 @@ function register() {
           })
         case 'codexCancelLogin':
           return cancelCodexLogin()
+        case 'cancelQwenProbe':
+          qwenProbe?.abort()
+          qwenProbe = null
+          return
+        case 'previewQwen':
+        case 'testQwen': {
+          if (control || selecting || liveClient) throw Error('请先退出桌面控制并断开 Live')
+          if (probing || qwenProbe) throw Error('正在测试连接…')
+          const current = op === 'previewQwen' ? config.qwenLive : undefined
+          const qwenLive = qwenSettings(qwenDraft(data, current), base.qwenPreferences)
+          const controller = (qwenProbe = new AbortController())
+          try {
+            return await probeQwen(qwenLive, { preview: op === 'previewQwen', signal: controller.signal })
+          } finally {
+            if (qwenProbe === controller) qwenProbe = null
+          }
+        }
+        case 'saveQwen':
+        case 'unlockQwen':
+        case 'clearQwen':
+          if (control || selecting || liveClient || probing || qwenProbe) throw Error('请先退出桌面控制并断开 Live')
+          if (op === 'saveQwen') qwenSetup.save(data)
+          else if (op === 'unlockQwen') qwenSetup.unlock()
+          else qwenSetup.clear()
+          syncDeciders(setup.config)
+          return capabilities()
         case 'testConnection':
           if (control || selecting) throw Error('请先退出桌面控制')
-          if (probing) return 'busy'
+          if (probing || qwenProbe) return 'busy'
           probing = true
           try {
             verifiedLocal = null
@@ -3005,7 +2962,7 @@ function register() {
         case 'liveSubmit':
         case 'submit':
           if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
-            const live = sharedLive
+            const live = liveClient
             if (!live?.ready || !live.protocol) throw Error('请先在设置中连接千问实时会话')
             if (typeof data !== 'string' || !data.trim() || data.length > 2500) throw Error('请输入 1 到 2500 个字符')
             if (/^(停止|取消|stop|cancel)$/i.test(data.trim())) return live.interrupt('user_interrupt')
@@ -3013,7 +2970,7 @@ function register() {
           }
           if (typeof data === 'string') {
             supersedeSpeech({ pause: session.isFollowUp(data) })
-            activeLive()?.interrupt('superseded')
+            liveClient?.interrupt('superseded')
             if (shouldRunWorkflow(data)) {
               workflowRunner.handleCommand(data, { voice: false })
             } else {
@@ -3050,7 +3007,7 @@ function register() {
         case 'workflowRun': {
           if (!workflowRunner) throw Error('工作流运行器未初始化')
           supersedeSpeech()
-          activeLive()?.interrupt('superseded')
+          liveClient?.interrupt('superseded')
           const res = data?.fromPending
             ? workflowRunner.submitPendingParams({
                 id: data.id,
@@ -3094,7 +3051,7 @@ function register() {
             throw Error('请先开启真实桌面控制后再实际执行')
           }
           supersedeSpeech()
-          activeLive()?.interrupt('superseded')
+          liveClient?.interrupt('superseded')
           const activeControl = control
           const capture = async (signal) => {
             if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') return null
@@ -3198,25 +3155,25 @@ function register() {
         case 'liveScreenShare':
           return setLiveScreenShare(data)
         case 'liveInterrupt': {
-          const live = activeLive()
+          const live = liveClient
           live?.interrupt('user_interrupt', data && typeof data === 'object' ? { playedMs: data.playedMs } : undefined)
           const st = live?.status()
           return st
-            ? formatLiveState(st.provider || (live === openaiRealtime ? 'openai' : 'gemini'), st)
+            ? formatLiveState(liveOwner.provider, st)
             : { provider: null, state: 'disconnected', ready: false, screenSharing: false, paused: null }
         }
         case 'liveContinue':
         case 'liveDismissPaused': {
-          const live = activeLive()
+          const live = liveClient
           await applyPausedChoice(live, op, data)
-          if (activeLive() !== live) throw Error('实时语音连接已变化')
+          if (liveClient !== live) throw Error('实时语音连接已变化')
           const status = live.status()
-          const next = formatLiveState(status.provider || (live === openaiRealtime ? 'openai' : 'gemini'), status)
+          const next = formatLiveState(liveOwner.provider, status)
           send('liveState', next)
           return next
         }
         case 'livePlaybackEnded':
-          activeLive()?.notifyPlaybackEnded(data)
+          liveClient?.notifyPlaybackEnded(data)
           break
         case 'review':
           stopSpeaking('review')
@@ -3228,7 +3185,7 @@ function register() {
           break
         case 'pause':
           supersedeSpeech({ pause: true })
-          activeLive()?.interrupt('paused')
+          liveClient?.interrupt('paused')
           session.takeOver()
           break
         case 'resume':
@@ -3279,6 +3236,12 @@ else app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData')
   setCodexUserDataDir(userDataDir)
   codexBootstrap = createCodexBootstrapController({ userDataDir })
+  qwenSetup = createQwenSetup({
+    safeStorage: electron.safeStorage,
+    directory: userDataDir,
+    base: base.qwenLive,
+    preferences: base.qwenPreferences,
+  })
   setup = createSetup({
     safeStorage: electron.safeStorage,
     directory: userDataDir,

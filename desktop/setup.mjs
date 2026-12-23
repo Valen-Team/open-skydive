@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { providerHost } from '../src/key-detect.mjs'
 import { isCodexEffort } from '../src/openai-models.mjs'
 import { isOllamaCloudModel } from './local-discovery.mjs'
+import { qwenDraft, qwenSettings } from './live/config.mjs'
 import { loadConfig } from './config.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from './gemini-vision.mjs'
@@ -136,8 +137,18 @@ export function draftConfig(input, base = {}) {
   })
 }
 
-export function createSetup({ safeStorage, directory, base, platform = process.platform }) {
-  const file = join(directory, 'connection.json')
+export function createSetup(options) {
+  return connectionStore(options, 'connection.json', connection, draftConfig)
+}
+
+export function createQwenSetup(options) {
+  return connectionStore(options, 'qwen-live.json', qwenDraft, (draft) =>
+    qwenSettings(draft, options.preferences),
+  )
+}
+
+function connectionStore({ safeStorage, directory, base, platform = process.platform }, filename, normalize, build) {
+  const file = join(directory, filename)
   let config = base
   let source = 'default'
   let unreadable = false
@@ -166,7 +177,7 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
     canPersist: platform === 'darwin' || canPersist(),
     source,
     unreadable,
-    ...(config.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }),
+    ...(config?.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }),
   })
 
   function restore(explicit) {
@@ -190,7 +201,7 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
       const { payload, checksum } = JSON.parse(safeStorage.decryptString(bytes))
       // Also catch damaged plaintext from backends without integrity checks.
       if (typeof payload !== 'string' || digest(payload) !== checksum) throw Error(failed)
-      config = draftConfig(JSON.parse(payload), base)
+      config = build(normalize(JSON.parse(payload)), base)
       source = 'saved'
       unreadable = false
     } catch {
@@ -242,8 +253,8 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
 
   function save(input) {
-    const settings = connection(input)
-    const next = draftConfig(settings, base)
+    const settings = normalize(input, config)
+    const next = build(settings, base)
     const persist = input.persist === true
     if (persist) store(settings)
     config = next

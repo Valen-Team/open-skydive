@@ -272,6 +272,7 @@
             <button id="launchGemini" type="button" class="outline" aria-controls="launchCredentials">Gemini</button>
             <button id="launchNvidia" type="button" class="outline" aria-controls="launchCredentials">NVIDIA</button>
             <button id="launchAnthropic" type="button" class="outline" aria-controls="launchCredentials">Anthropic</button>
+            <button id="launchQwen" type="button" class="outline" aria-controls="launchCredentials">Qwen Live</button>
             <button id="launchOpenRouter" type="button" class="outline" aria-controls="launchCredentials">OpenRouter</button>
           </div>
           <div id="launchModels" hidden>
@@ -441,6 +442,96 @@
           <option value="chat" disabled hidden>兼容视觉模型</option>
           <option value="codex" disabled hidden>Codex</option>
         </select></div>
+      <details id="liveBox" hidden>
+        <summary><span id="liveTitle">实时语音</span><span id="liveBadge"></span></summary>
+        <div class="setting">
+          <label for="liveProvider">实时语音引擎</label>
+          <select id="liveProvider">
+            <option value="gemini">Gemini Live</option>
+            <option value="openai">OpenAI Realtime</option>
+            <option value="qwen" disabled hidden>Qwen Live</option>
+          </select>
+        </div>
+        <details id="qwenSetup" hidden>
+          <summary><span id="qwenTitle">千问连接设置</span><span id="qwenStatus"></span></summary>
+          <form id="qwenForm" autocomplete="off">
+            <button type="button" class="wide outline" id="unlockQwen" hidden>解锁千问连接</button>
+            <label for="qwenDestination">接入点</label>
+            <select id="qwenDestination">
+              <option value="console">qianwenaiapi.com</option>
+              <option value="workspace">aliyuncs.com · Workspace ID</option>
+            </select>
+            <label for="qwenWorkspace" hidden>业务空间 ID</label>
+            <input id="qwenWorkspace" hidden maxlength="63" spellcheck="false" placeholder="ws-…">
+            <label for="qwenKey">API Key</label>
+            <input id="qwenKey" type="password" autocomplete="new-password" maxlength="4096" spellcheck="false">
+            <label id="qwenModelLabel" for="qwenModel">实时模型</label>
+            <div class="qwenChoice">
+              <select id="qwenModelPreset" aria-labelledby="qwenModelLabel">
+                <option>qwen3.8-omni-flash-realtime</option>
+                <option>qwen3.5-omni-flash-realtime</option>
+                <option>qwen3.5-omni-plus-realtime</option>
+                <option value="">自定义</option>
+              </select>
+              <input hidden id="qwenModel" maxlength="128" spellcheck="false" required value="qwen3.8-omni-flash-realtime">
+            </div>
+            <label id="qwenVoiceLabel" for="qwenVoice">音色 ID</label>
+            <div class="qwenChoice">
+              <select id="qwenVoicePreset" aria-labelledby="qwenVoiceLabel">
+                <option>Tina</option>
+                <option>Mia</option>
+                <option>Lenn</option>
+                <option>Alek</option>
+                <option>Siiri</option>
+                <option value="">自定义</option>
+              </select>
+              <input hidden id="qwenVoice" maxlength="80" spellcheck="false" required value="Tina">
+            </div>
+            <label class="wide remember"><input id="qwenPersist" type="checkbox"><span id="qwenRemember"></span></label>
+            <div class="wide" id="qwenHint"></div>
+            <div class="wide row">
+              <button type="button" class="outline" id="testQwen">测试连接</button>
+              <button type="button" class="outline" id="previewQwen">试听</button>
+              <button type="submit" class="outline" id="saveQwen">应用千问连接</button>
+            </div>
+            <div id="qwenResult" class="wide" role="status"></div>
+            <button type="button" class="wide setupLink" id="clearQwen" hidden></button>
+          </form>
+        </details>
+        <div class="setting" id="liveVoiceRow" hidden>
+          <label for="liveVoice">语音音色</label>
+          <select id="liveVoice">
+            <option value="alloy">alloy</option>
+            <option value="ash">ash</option>
+            <option value="ballad">ballad</option>
+            <option value="coral">coral</option>
+            <option value="echo">echo</option>
+            <option value="marin">marin</option>
+            <option value="sage">sage</option>
+            <option value="shimmer">shimmer</option>
+            <option value="verse">verse</option>
+            <option value="cedar">cedar</option>
+          </select>
+        </div>
+        <div class="setting" id="liveKeyRow">
+          <span id="liveKeyLabel">密钥状态</span>
+          <span id="liveKeyStatus" role="status"></span>
+        </div>
+        <label class="setting" id="liveInputRow" hidden><span id="liveInputLabel">指令来源</span>
+          <select id="liveInput"></select>
+        </label>
+        <div id="liveDisclosure" class="disclosure"></div>
+        <div class="setting">
+          <span id="liveStatus" role="status">未连接</span>
+          <div class="row">
+            <button id="liveInterrupt" type="button" class="outline" hidden>打断播报</button>
+            <button id="liveVoiceToggle" type="button" class="outline">开启实时语音</button>
+          </div>
+        </div>
+        <button type="button" id="qwenDesktopConnect" class="outline" hidden></button>
+        <label class="setting" id="liveScreenRow" for="liveScreenToggle">共享选区画面（允许受控桌面动作）<input type="checkbox" id="liveScreenToggle" autocomplete="off" disabled></label>
+        <p id="liveNote" role="status"></p>
+      </details>
       <div class="setting" id="brainBox" hidden><label for="brain">执行模式</label>
         <select id="brain"><option value="single">单脑</option><option value="dual">双脑</option></select>
       </div>
@@ -559,49 +650,6 @@
         <button id="mirrorRetry" class="setupLink">尝试第三方镜像</button>
         <span>镜像站会收到你的 IP 地址和公开下载链接。下载后仍会校验文件。</span>
       </div>
-      <details id="liveBox" hidden>
-        <summary>实时语音<span id="liveBadge"></span></summary>
-        <div class="setting">
-          <label for="liveProvider">实时语音引擎</label>
-          <select id="liveProvider">
-            <option value="gemini">Gemini Live</option>
-            <option value="openai">OpenAI Realtime</option>
-            <option value="qwen" disabled hidden>Qwen Live</option>
-          </select>
-        </div>
-        <div class="setting" id="liveVoiceRow" hidden>
-          <label for="liveVoice">语音音色</label>
-          <select id="liveVoice">
-            <option value="alloy">alloy</option>
-            <option value="ash">ash</option>
-            <option value="ballad">ballad</option>
-            <option value="coral">coral</option>
-            <option value="echo">echo</option>
-            <option value="marin">marin</option>
-            <option value="sage">sage</option>
-            <option value="shimmer">shimmer</option>
-            <option value="verse">verse</option>
-            <option value="cedar">cedar</option>
-          </select>
-        </div>
-        <div class="setting" id="liveKeyRow">
-          <span id="liveKeyLabel">密钥状态</span>
-          <span id="liveKeyStatus" role="status"></span>
-        </div>
-        <label class="setting" id="liveInputRow" hidden><span id="liveInputLabel">指令来源</span>
-          <select id="liveInput"></select>
-        </label>
-        <div id="liveDisclosure" class="disclosure"></div>
-        <div class="setting">
-          <span id="liveStatus" role="status">未连接</span>
-          <div class="row">
-            <button id="liveInterrupt" type="button" class="outline" hidden>打断播报</button>
-            <button id="liveVoiceToggle" type="button" class="outline">开启实时语音</button>
-          </div>
-        </div>
-        <label class="setting" id="liveScreenRow" for="liveScreenToggle">共享选区画面（允许受控桌面动作）<input type="checkbox" id="liveScreenToggle" autocomplete="off" disabled></label>
-        <p id="liveNote" role="status"></p>
-      </details>
       <details id="advanced">
         <summary>语音与操作选项<span id="advancedMode"></span></summary>
         <div class="setting" id="speechLangBox" hidden><label for="speechLanguage">识别语言</label>

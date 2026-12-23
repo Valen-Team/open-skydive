@@ -110,6 +110,62 @@ try {
   assert.equal(await $('launchApiKey').getAttribute('aria-pressed'), 'true')
   for (const id of ['launchOpenAI', 'launchDeepSeek', 'launchGemini', 'launchNvidia', 'launchAnthropic', 'launchOpenRouter'])
     assert(await $(id).isVisible())
+  // A late result must not appear in a new settings form. No network or real keys.
+  await app.evaluate(() => {
+    globalThis.savedWebSocket = globalThis.WebSocket
+    globalThis.WebSocket = class extends EventTarget {
+      readyState = 1
+      constructor() {
+        super()
+        globalThis.probeSocket = this
+        setTimeout(() => this.dispatchEvent(new Event('open')), 0)
+      }
+      send(data) { this.sent = JSON.parse(data).type }
+      close() { this.readyState = 3 }
+    }
+  })
+  try {
+    await $('launchQwen').click()
+    assert(await $('settings').isHidden())
+    assert(await $('launchModels').isHidden())
+    assert(await $('launchKey').isVisible())
+    assert(await $('launchOptions').isHidden())
+    assert(await $('launchSaveApiKey').isDisabled())
+    await $('launchKey').fill('sk-ws-test-fixture-only')
+    assert(await $('launchSaveApiKey').isEnabled())
+    assert(await $('launchTest').isEnabled())
+    await $('launchGemini').click()
+    assert.equal(await $('launchKey').inputValue(), '')
+    await $('launchQwen').click()
+    await $('launchSettings').click()
+    await $('qwenKey').fill('test-fixture-only')
+    await $('qwenModelPreset').selectOption('qwen3.5-omni-flash-realtime')
+    await $('qwenVoicePreset').selectOption('Mia')
+    assert.equal(await $('qwenVoice').inputValue(), 'Mia')
+    await $('testQwen').click()
+    await p.waitForFunction(() => document.getElementById('qwenForm').inert)
+    await $('closeSettings').click()
+    await $('launchSettings').click()
+    assert.equal(await app.evaluate(() => {
+      const socket = globalThis.probeSocket
+      socket.dispatchEvent(new MessageEvent('message', { data: '{"type":"session.updated"}' }))
+      return socket.readyState
+    }), 3)
+    await boot()
+    assert.equal(await $('qwenResult').innerText(), '')
+    assert.equal(await $('qwenKey').inputValue(), '')
+    assert.equal(await $('qwenVoicePreset').inputValue(), 'Tina')
+    assert.equal(await $('qwenModelPreset').inputValue(), 'qwen3.8-omni-flash-realtime')
+    assert(await $('liveVoiceToggle').isDisabled())
+    await $('closeSettings').click()
+    await $('launchOpenAI').click()
+  } finally {
+    await app.evaluate(() => {
+      globalThis.WebSocket = globalThis.savedWebSocket
+      delete globalThis.savedWebSocket
+      delete globalThis.probeSocket
+    })
+  }
   assert.match(await $('launchTestNote').innerText(), /兼容性测试通过只表示能处理测试请求|only means the model handled the test request/)
   assert.equal(await $('brainSingle').getAttribute('aria-pressed'), 'true')
   assert.equal(await $('launchPrelocate').isChecked(), false)
@@ -741,7 +797,44 @@ try {
   await cloud.locator('#launchSettings').click()
   await cloud.locator('#settings').waitFor()
   assert.match(await cloud.locator('#notice').innerText(), /Ollama Cloud/)
-  console.log('Session-only setup, URL validation, model consent, secret isolation and restore passed')
+  await app.close()
+  app = await launch({
+    OPENAI_API_KEY: 'openai-fixture', GEMINI_API_KEY: 'gemini-fixture',
+    DASHSCOPE_API_KEY: 'qwen-fixture', DASHSCOPE_WORKSPACE_ID: 'ws-test',
+  })
+  const liveWindow = await app.firstWindow()
+  await liveWindow.waitForSelector('body[data-ready=yes]')
+  await app.evaluate(({ systemPreferences }) => {
+    if (process.platform === 'darwin') systemPreferences.askForMediaAccess = async () => true
+    globalThis.liveSockets = []
+    globalThis.WebSocket = class extends EventTarget {
+      readyState = 1
+      constructor() {
+        super()
+        globalThis.liveSockets.push(this)
+        setTimeout(() => this.dispatchEvent(new Event('open')), 0)
+      }
+      send(packet) {
+        const event = JSON.parse(packet)
+        if (!event.setup && event.type !== 'session.update') return
+        const data = JSON.stringify(event.setup ? { setupComplete: {} } : { type: 'session.updated' })
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })))
+      }
+      close() { this.readyState = 3 }
+    }
+  })
+  for (const provider of ['openai', 'gemini', 'qwen']) {
+    const status = await liveWindow.evaluate((provider) =>
+      window.sky.call('liveStart', { consent: true, provider, inputMode: 'text' }), provider)
+    assert.equal(status?.ready, true, status?.error)
+    assert.equal(status.provider, provider)
+    assert.equal(status.screenSharing, false)
+    assert.equal(status.micActive, provider !== 'qwen')
+    assert.equal(await app.evaluate(() => globalThis.liveSockets.filter(s => s.readyState === 1).length), 1)
+  }
+  await liveWindow.evaluate(() => window.sky.call('liveStop'))
+  assert(await app.evaluate(() => globalThis.liveSockets.every(s => s.readyState === 3)))
+  console.log('Setup, secret isolation, restore, cancelled probes and Live provider switching passed')
 } finally {
   await app?.close()
   await rm(profile, { force: true, recursive: true })

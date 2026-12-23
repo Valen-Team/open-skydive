@@ -29,6 +29,7 @@ const apiProviderButtons = {
   launchOpenAI: 'openai',
   launchDeepSeek: 'deepseek',
   launchGemini: 'gemini',
+  launchQwen: 'qwen',
   launchNvidia: 'nvidia',
   launchAnthropic: 'anthropic',
   launchOpenRouter: 'openrouter',
@@ -46,6 +47,7 @@ const PROVIDER_LABELS = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
   gemini: 'Gemini',
+  qwen: 'Qwen Live',
   anthropic: 'Anthropic',
   openrouter: 'OpenRouter',
   nvidia: 'NVIDIA NIM',
@@ -312,7 +314,7 @@ export function axDisclosure(caps, { modelName, endpoint, area, dual = false } =
 
 // Keep setup separate from the active desktop. Editing the draft, unlocking
 // a key and installing speech must never open a mic or start screen sharing.
-export function createLaunch({ call, connected, settings, practice, micDevice, getCfg, closeSettings, refreshSettings, listen }) {
+export function createLaunch({ call, connected, connectQwenText, settings, practice, micDevice, getCfg, closeSettings, refreshSettings, listen }) {
   let caps,
     brain,
     intent = 'apikey',
@@ -651,6 +653,16 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     resetTest()
     update()
   }
+  const qwenHost = () => caps.qwenLive?.workspace
+    ? caps.qwenLive.workspace + '.cn-beijing.maas.aliyuncs.com'
+    : 'cn-beijing.maas.qianwenaiapi.com'
+  const qwenDraft = () => ({
+    destination: caps.qwenLive?.workspace ? 'workspace' : 'console',
+    workspace: caps.qwenLive?.workspace || '',
+    model: caps.qwenLive?.model || 'qwen3.8-omni-flash-realtime',
+    voice: caps.qwenLive?.voice || 'Tina',
+    token: $('launchKey').value.trim(),
+  })
   const apiDraft = () => ({
     provider,
     token: $('launchKey').value.trim(),
@@ -664,6 +676,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     model: $('launchCustomModel').value.trim(),
     token: $('launchCustomKey').value.trim(),
   })
+
+  const keyHost = (name) => name === 'qwen' ? qwenHost() : providerHost(name).replace(/^https?:\/\//, '')
 
   function keyNeedsConfirmation() {
     const det = inspectApiKey($('launchKey').value)
@@ -695,7 +709,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
         : '此 sk- 前缀可能属于多个服务商。请先确认目标服务商（确认前不会发送密钥）：'
       const actions = document.createElement('div')
       actions.className = 'keyDetectActions'
-      for (const candidate of det.candidates) {
+      const candidates = provider === 'qwen' ? ['qwen'] : det.candidates
+      for (const candidate of candidates) {
         const btn = document.createElement('button')
         btn.type = 'button'
         btn.disabled = busy
@@ -709,7 +724,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
             $('launchCustomBaseUrl').focus()
           }
         } else {
-          const host = providerHost(candidate).replace(/^https?:\/\//, '')
+          const host = keyHost(candidate)
           btn.textContent = `${PROVIDER_LABELS[candidate]} (${host})`
           btn.onclick = () => {
             provider = candidate
@@ -729,7 +744,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       const suggestedLabel = PROVIDER_LABELS[det.provider] || det.provider
       const suggestedHost = det.endpoint.replace(/^https?:\/\//, '')
       const curLabel = PROVIDER_LABELS[provider] || provider
-      const curHost = providerHost(provider).replace(/^https?:\/\//, '')
+      const curHost = keyHost(provider)
       const text = document.createElement('p')
       text.textContent = en
         ? `Locally recognized as a ${suggestedLabel} key (${suggestedHost}). Confirm destination before sending:`
@@ -773,11 +788,11 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
         : `本地识别为 ${label} 密钥 · 将发往 ${host}`
       return false
     }
-    if (det.kind === 'ambiguous' && confirmedKeyProvider === provider) {
+    if (det.kind === 'ambiguous' && confirmedKeyProvider === provider && provider !== 'qwen') {
       box.hidden = false
       box.dataset.state = 'ok'
       const label = PROVIDER_LABELS[provider] || provider
-      const host = providerHost(provider).replace(/^https?:\/\//, '')
+      const host = keyHost(provider)
       box.textContent = en
         ? `Destination confirmed: ${label} (${host})`
         : `已确认目标服务商：${label}（${host}）`
@@ -1341,15 +1356,16 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const editing = !compact && (needsKey || switching)
     const codexMode = editing && intent === 'codex'
     const keyMode = editing && intent === 'apikey'
+    const qwen = keyMode && provider === 'qwen'
     const localMode = editing && intent === 'local'
     const customMode = editing && intent === 'custom'
     renderModels(keyMode)
 
     $('modelIntro').hidden = !editing
     const choosingModel = Boolean(caps.macOnboarding && editing)
-    $('launchStart').hidden = (!ready && !keyMode && !customMode) || switching || choosingModel
+    $('launchStart').hidden = qwen || (!ready && !keyMode && !customMode) || switching || choosingModel
     $('launchDesktop').classList.toggle('connecting', choosingModel)
-    $('launchOptions').hidden = (!ready && !keyMode && !customMode) || switching
+    $('launchOptions').hidden = qwen || (!ready && !keyMode && !customMode) || switching
     $('quickCommand').hidden = !compact || !ready
 
     for (const [id, name] of Object.entries(intentButtons)) {
@@ -1360,6 +1376,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       openai: 'OpenAI API 密钥',
       deepseek: 'DeepSeek API 密钥',
       gemini: 'Gemini API 密钥',
+      qwen: pick('Qwen API key', '千问 API 密钥', 'Clave API de Qwen'),
       anthropic: 'Anthropic API 密钥',
       openrouter: 'OpenRouter API 密钥',
       nvidia: 'NVIDIA NIM API 密钥',
@@ -1373,6 +1390,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       nvidia: '创建 NVIDIA NIM API 密钥',
     }
     const keyHints = {
+      qwen: 'Qwen Live · ' + qwenHost(),
       openai: 'OpenAI · ' + selectedModel() + ' · api.openai.com',
       deepseek: t('默认使用 DeepSeek V4.1 Flash。粘贴 DeepSeek 开放平台创建的 API 密钥。'),
       gemini: 'Gemini · ' + selectedModel() + ' · generativelanguage.googleapis.com',
@@ -1381,10 +1399,17 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       nvidia: 'NVIDIA NIM · ' + LAUNCH_MODELS.nvidia + ' · integrate.api.nvidia.com',
     }
     $('launchKeyLabel').textContent = t(keyLabels[provider] || 'OpenAI API 密钥')
+    $('launchCreateKey').hidden = qwen
+    $('launchKey').placeholder = qwen && caps.qwenLive
+      ? pick('Leave blank to use the existing key', '留空使用已配置的密钥', 'Vacío para usar la clave actual')
+      : t('粘贴 API 密钥')
     $('launchCreateKey').textContent = t(createKeyLabels[provider] || '创建 OpenAI API 密钥')
     $('launchKeyHint').textContent = keyHints[provider] || keyHints.openai
-    $('launchTestNote').textContent =
-      provider === 'anthropic' || provider === 'openrouter'
+    $('launchTestNote').textContent = qwen
+      ? pick('Text only. Microphone and screen sharing start off. API fees may apply.',
+        '默认文字对话，麦克风和画面共享关闭。可能产生 API 费用。',
+        'Solo texto. Micrófono y pantalla desactivados. Pueden aplicarse cargos.')
+      : provider === 'anthropic' || provider === 'openrouter'
         ? t('测试会给主模型发送固定短文本，不含画面或声音。可能产生费用。兼容性测试通过只表示能处理测试请求。')
         : t('测试只发送内置图片和固定短文本，可能产生 API 费用。兼容性测试通过只表示能处理测试请求。')
     for (const [id, name] of Object.entries(apiProviderButtons)) {
@@ -1398,9 +1423,18 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     renderCodexPanel(codexMode)
     renderLocalModels(localMode)
 
-    $('rememberRow').hidden = !canPersist
+    $('rememberRow').hidden = qwen ? !caps.qwenConnection?.canPersist || (!!caps.qwenLive && !$('launchKey').value.trim()) : !canPersist
     $('launchCustomRememberRow').hidden = !canPersist
-    $('launchSaveApiKey').hidden = (!switching && !caps.macOnboarding) || !keyMode
+    $('launchSaveApiKey').hidden = !keyMode || (!qwen && !switching && !caps.macOnboarding)
+    $('launchSaveApiKey').classList.toggle('qwenConnect', qwen)
+    const unlockQwen = qwen && !caps.qwenLive && caps.qwenConnection?.source === 'locked' && !$('launchKey').value.trim()
+    $('launchSaveApiKey').textContent = unlockQwen
+      ? pick('Unlock and connect', '解锁并连接', 'Desbloquear y conectar')
+      : qwen ? pick('Connect Qwen Live', '连接 Qwen Live', 'Conectar Qwen Live') : t('应用连接')
+    if (unlockQwen) {
+      $('rememberRow').hidden = true
+      $('launchKeyHint').textContent = t('解锁已保存的连接')
+    }
     $('launchCustomApply').hidden = !customMode
     $('launchFallbackRow').hidden = !editing || !intent
     $('launchCancelSwitch').hidden = !switching
@@ -1414,7 +1448,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
           t('保存或解锁可能需要允许访问钥匙串。')
     }
 
-    $('launchConnected').hidden = needsKey
+    $('launchConnected').hidden = qwen || needsKey
     $('launchReady').hidden = !ready
     $('launchSwitchConnection').hidden = needsKey || compact || switching
     $('launchUnlock').hidden = !locked
@@ -1455,7 +1489,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
           return span
         }),
       )
-      summary.hidden = chips.length === 0
+      summary.hidden = qwen || chips.length === 0
     }
     const localPlanner = ready && slot === 'chat' && !!model?.local
     $('brainHint').textContent =
@@ -1494,7 +1528,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
             : model?.ollamaCloud
               ? 'Ollama Cloud (' + endpoint + ')'
               : endpoint
-    const canGuide = !switching && (keyMode || customMode || ready)
+    const canGuide = !qwen && !switching && (keyMode || customMode || ready)
     const displays = Array.isArray(caps.displays) ? caps.displays : []
     selectedDisplayId = syncDisplayOptions($('launchDisplay'), caps.displays, selectedDisplayId)
     const missingDisplay = selectedDisplayId === ''
@@ -1525,14 +1559,14 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     else if (guideRequired) $('launchGuide').checked = true
     const guideEnabled = canGuide && $('launchGuide').checked
     const axPlatformReady =
-      !!caps?.axTree?.supported && !switching && (keyMode || customMode || (ready && axSlotSupported(slot, model)))
+      !qwen && !!caps?.axTree?.supported && !switching && (keyMode || customMode || (ready && axSlotSupported(slot, model)))
     const canAx = axPlatformReady && brain === 'single' && !missingDisplay
     $('launchAxRow').hidden = !axPlatformReady
     if (!canAx) $('launchAx').checked = false
     $('launchAxNote').hidden = !axPlatformReady || brain !== 'dual'
     $('launchAxNote').textContent = axPlatformReady && brain === 'dual' ? axDisclosure(caps, { dual: true }) : ''
     const axEnabled = canAx && $('launchAx').checked
-    const canPolicy = !guideEnabled && !switching && (keyMode || customMode || ready)
+    const canPolicy = !qwen && !guideEnabled && !switching && (keyMode || customMode || ready)
     $('launchAskPolicyRow').hidden = !canPolicy
     const canLaunchTurbo = brain !== 'dual' || (slot !== 'valen' && !!caps?.fastDecider)
     const turboOpt = $('launchAskPolicy').querySelector('[value=turbo]')
@@ -1543,7 +1577,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     $('launchPolicyHint').textContent = canPolicy
       ? askPolicyNote(askPolicy, { dual: brain === 'dual', migrated: pref.migrated && askPolicy === pref.policy })
       : ''
-    $('launchDisclosure').hidden = switching || (!ready && !keyMode && !customMode)
+    $('launchDisclosure').hidden = qwen || switching || (!ready && !keyMode && !customMode)
     const modelLabel = ready ? model?.model || recipient : recipient
     const clickFocusNote = wayland
       ? t('Wayland 指针操作会移动系统光标，无法自动归位，键盘输入已禁用。')
@@ -1588,7 +1622,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       guideEnabled || axEnabled || switching || (needsKey ? !keyMode || provider !== 'deepseek' : slot !== 'deepseek')
     if ($('launchPrelocateRow').hidden) $('launchPrelocate').checked = false
 
-    const hasKey = !!$('launchKey').value.trim()
+    const enteredKey = !!$('launchKey').value.trim()
+    const hasKey = enteredKey || (qwen && !!caps.qwenLive)
     const localChat = $('launchCustomProtocol').value === 'chat' && isLoopbackUrl($('launchCustomBaseUrl').value)
     $('launchCustomKey').placeholder = localChat ? pick('Optional', '可选', 'Opcional') : t('粘贴 API 密钥')
     const customReadyToSend =
@@ -1597,16 +1632,17 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       (localChat || !!$('launchCustomKey').value.trim()) &&
       !needsCustomConfirm
     if (missingDisplay) {
+      if (qwen) $('launchDisplayRow').hidden = false
       $('launchDisclosure').textContent = en
         ? 'Select a display to continue. Screen sharing is paused.'
         : '请重新选择要共享的屏幕。'
     }
     $('launchStart').disabled =
-      busy || choosingModel ||
+      busy || choosingModel || qwen ||
       missingDisplay ||
       (!ready && !((keyMode && hasKey && !needsKeyConfirm) || (customMode && customReadyToSend)))
-    $('launchTest').disabled = busy || !hasKey || needsKeyConfirm
-    $('launchSaveApiKey').disabled = busy || !hasKey || needsKeyConfirm
+    $('launchTest').disabled = busy || !enteredKey || needsKeyConfirm
+    $('launchSaveApiKey').disabled = busy || (!hasKey && !unlockQwen) || needsKeyConfirm || (qwen && missingDisplay)
     $('launchCustomTest').disabled = busy || !customReadyToSend
     $('launchCustomApply').disabled = busy || !customReadyToSend
 
@@ -1855,7 +1891,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
   $('launchAx').onchange = () => update()
   $('launchAskPolicy').onchange = () => update()
   $('launchKey').oninput = () => {
-    confirmedKeyProvider = null
+    confirmedKeyProvider = provider === 'qwen' && /^sk-ws-/.test($('launchKey').value.trim()) ? 'qwen' : null
     $('launchError').hidden = true
     resetTest()
     update()
@@ -1903,6 +1939,13 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     result.hidden = false
     update()
     try {
+      if (provider === 'qwen') {
+        const ok = await call('testQwen', qwenDraft())
+        result.dataset.error = ok ? 'no' : 'yes'
+        result.textContent = ok ? pick('Connected successfully', '测试连接成功', 'Conexión correcta')
+          : pick('Check your key and endpoint.', '连接失败，请检查密钥和接入点。', 'Revisa la clave y el servidor.')
+        return
+      }
       const code = await call('testConnection', apiDraft())
       const ok = code === 'vision' || (code === 'text' && (provider === 'anthropic' || provider === 'openrouter'))
       result.dataset.error = ok ? 'no' : 'yes'
@@ -1920,7 +1963,35 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
       update()
     }
   }
+  async function connectQwen() {
+    if (busy || keyNeedsConfirmation() || selectedDisplayId === '') return
+    busy = true
+    $('launchError').hidden = true
+    update()
+    try {
+      const draft = qwenDraft()
+      if (draft.token || !caps.qwenLive) {
+        const next = draft.token
+          ? await call('saveQwen', { ...draft, persist: !$('rememberRow').hidden && $('launchPersist').checked })
+          : await call('unlockQwen')
+        clearSecrets()
+        connected(next)
+      }
+      await call('configure', {
+        desktop: true, mode: 'qwen-live', displayId: selectedDisplayId, region: launchRegion,
+        speed: 'fast', brain: 'single', askPolicy: 'always', moveTakeover: preferredMoveTakeover(),
+      })
+      if (getCfg().mode === 'qwen-live') await connectQwenText()
+    } catch (e) {
+      $('launchError').textContent = connectionMessage(e.message)
+      $('launchError').hidden = false
+    } finally {
+      busy = false
+      update()
+    }
+  }
   $('launchSaveApiKey').onclick = () => {
+    if (provider === 'qwen') return connectQwen()
     if (!$('launchKey').value.trim() || keyNeedsConfirmation()) return
     saveInlineConnection(apiDraft(), !$('rememberRow').hidden && $('launchPersist').checked)
   }
@@ -2065,7 +2136,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     }
   }
 
-  $('launchSettings').onclick = () =>
+  $('launchSettings').onclick = () => {
+    if (!$('launchCredentials').hidden && provider === 'qwen') return openSettings(null, 'qwen-live')
     openSettings(
       $('launchReady').hidden ? null : caps.defaultVisionSlot,
       intent === 'codex'
@@ -2076,6 +2148,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
             ? 'proxy'
             : provider,
     )
+  }
   function openTrial() {
     closeSettings?.()
     const needsTeardown = Boolean(getCfg?.()?.desktop && !trial.isActive())

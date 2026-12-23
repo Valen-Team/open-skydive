@@ -2029,7 +2029,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   // Gemini Live UI: off by default, explicit disclosure, separate voice & screen share controls.
   await $('config').click()
   assert(await $('liveBox').isVisible())
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   const disclosure = await $('liveDisclosure').textContent()
   assert.match(disclosure, /Google Gemini/i)
   assert.match(disclosure, /16\s*kHz/i)
@@ -2047,7 +2047,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('apply').click()
   await page.waitForSelector('body.desktop')
   await $('config').click()
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   assert.equal(await $('liveScreenToggle').isDisabled(), true)
   // Switch to vision mode -> cloud Live screen share is now allowed separately.
   await emit('displays', displays)
@@ -2055,7 +2055,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('mode').selectOption('deepseek')
   await $('apply').click()
   await $('config').click()
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   assert.match(await $('liveDisclosure').innerText(), /Side/)
   assert.doesNotMatch(await $('liveDisclosure').innerText(), /主屏|primary screen/i)
   await emit('displays', [displays[0]])
@@ -2229,7 +2229,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
     liveStarts: beforeChoice.liveStarts,
   })
   await $('config').click()
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   // Stop live voice resets status & hides panel badge.
   await $('liveVoiceToggle').click()
   await page.waitForFunction(() => (window.liveStops ?? 0) >= 1)
@@ -2273,7 +2273,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   })
   assert.deepEqual(await otherSubmissions(), baseline)
   await $('config').click()
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   // Switching engine while active MUST immediately stop the running session to prevent dual capture.
   const stopsBeforeSwitch = await page.evaluate(() => window.liveStops ?? 0)
   await $('liveProvider').selectOption('gemini')
@@ -2302,7 +2302,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.waitForSelector('body[data-ready=yes]')
   await openPractice(page)
   await $('config').click()
-  await $('liveBox').locator('summary').click()
+  await $('liveBox').locator(':scope > summary').click()
   await $('liveProvider').selectOption('openai')
   assert.equal(await $('liveKeyStatus').getAttribute('data-ready'), 'no')
   assert.equal(await $('liveVoiceToggle').isDisabled(), true)

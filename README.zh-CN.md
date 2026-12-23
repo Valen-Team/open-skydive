@@ -92,7 +92,7 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 | **Anthropic Claude、OpenRouter 与 NVIDIA NIM** | v0.6.3（含 Claude、OpenRouter 与 NVIDIA NIM 预设） | `ANTHROPIC_API_KEY`（默认 `claude-sonnet-4-5`）、`OPENROUTER_API_KEY` 或设置页中的 NVIDIA NIM 预设 | 截图与上下文发往所选服务商接口，语音留在本机 | 双脑同上，API 按量计费 |
 | **本机 Ollama / LM Studio** | v0.6.2+（v0.6.3 独立只读连接卡片） | 本机视觉模型，Ollama 使用 `127.0.0.1:11434`，LM Studio 使用 `127.0.0.1:1234` | 只在本机处理时，请选用本地部署的模型和单脑模式，并关闭云端功能 | 绝不代为下载模型或启停服务；开启远端双脑复核会把截图发给界面显示的复核方 |
 | **ChatGPT / Codex 账号** | v0.6.2+（v0.6.3 支持按需 SHA-256 校验准备官方组件与隔离 `HOME`） | 通过官方 Codex CLI 登录（**使用 ChatGPT 账号**） | 本机 `codex app-server` 将截图和任务上下文发往 Codex 服务。只读会话禁用外部工具、MCP、网页搜索和本地历史记录。 | 使用 ChatGPT / Codex 额度，取消不覆盖原配置。查看[设置和平台验证情况](docs/getting-started.zh-CN.md#model-setup) |
-| **Qwen Live** | 文字、麦克风或 Windows 模拟语音 | 配置 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_WORKSPACE_ID` | [向阿里云百炼发送输入、选区画面与工具结果](#qwen-live) | 桌面控制需要单独共享画面，可能产生 API 费用。 |
+| **Qwen Live** | 文字、麦克风或 Windows 模拟语音 | 在 **更多设置 → 实时语音** 中选择 Qwen Live | [向阿里云百炼发送输入、选区画面与工具结果](#qwen-live) | 桌面控制需要单独共享画面，可能产生 API 费用。 |
 | **Gemini Live** | v0.6.2+，默认关闭 | `GEMINI_API_KEY`，可选 `GEMINI_LIVE_MODEL`（默认 `gemini-live-1`） | Google 接收实时麦克风音频。共享所选屏幕或选区需要另行确认。 | 纯语音不能操作桌面。共享画面后仍按当前设置核验和审批，可能产生 API 费用。 |
 | **实验性后台浏览器检索** | v0.6.3，默认关闭（`#147`） | 需在设置中显式启用，并逐次审批目标域名与查询词 | 独立无登录临时浏览器仅访问已批准域名执行只读查询 | 不复用个人登录态，不抢焦点不改剪贴板，遇验证码/登录墙/POST/下载立即停止，绝不回退前台 |
 | **自定义服务** | v0.6.2+ | 服务地址（公网须 HTTPS，本机或私有 IP 可用明文 HTTP）、模型 ID、设置页面要求填写 API 密钥 | 截图与上下文发往你配置的服务端（Responses 或 Chat Completions） | 双脑同上，按所选服务计费 |
@@ -103,10 +103,11 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 
 [百炼 WebSocket 文档](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access)中的默认示例模型是 `qwen3.8-omni-flash-realtime`。北京地域地址为 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`。仅当你的控制台明确提供 `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime` 时，才把该完整地址填入 `QWEN_REALTIME_URL`，并省略业务空间 ID。应用不会在地址之间自动切换。
 
-1. 在项目根目录的 `.env` 中填写 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_WORKSPACE_ID`，重启应用。
-2. 如需控制桌面，在设置中选择桌面、显示器或工作区，输入方式选 **Qwen Live**，应用设置。此模式逐次审批，不需要另一个视觉模型。
-3. 打开 **连接 Live**，选择文字、麦克风或模拟语音，然后连接。文字和模拟语音使用主输入框，不打开麦克风。模拟语音是可选的正式功能，通过 Windows PowerShell 调用本机 System.Speech 合成，最多 300 个字符。
-4. 需要模型看屏时，另行勾选 **共享选区画面**。直接关闭设置即可下达指令。重新应用设置会断开会话。按 Esc 停止会话，也可在 Live 中中断当前指令。
+1. 在 **使用 API Key → Qwen Live** 中直接填写密钥，点击 **连接 Qwen Live** 开始文字对话。已配置密钥时可以留空。麦克风和画面共享默认关闭。
+2. 如需调整默认值，在 **更多设置 → 实时语音 → Qwen Live** 中展开 **千问连接设置**，选择控制台对应的接入点，填写 API Key。从下拉列表选择实时模型和音色，或选择 **自定义** 输入 ID。**试听** 会发送固定短句并播放模型生成的语音，可能产生费用。使用 `aliyuncs.com` 时还需填写业务空间 ID。点击 **测试连接** 可验证会话握手，不会发送屏幕或麦克风数据。点击 **应用千问连接** 后仅本次生效，勾选 **在本机加密保存连接** 可单独记住千问配置。macOS 重启应用后需在此处解锁。也可沿用项目根目录的 `.env` 配置。
+3. 选择指令来源。只对话可直接点击 **连接**。如需控制桌面，核对显示器或工作区后点击 **应用桌面设置并连接**。此模式逐次审批，不需要另一个视觉模型。
+4. 也可先应用桌面设置，再打开 **连接 Live** 选择文字、麦克风或模拟语音并连接。文字和模拟语音使用主输入框，不打开麦克风。模拟语音是可选的正式功能，通过 Windows PowerShell 调用本机 System.Speech 合成，最多 300 个字符。
+5. 需要模型看屏时，另行勾选 **共享选区画面**。直接关闭设置即可下达指令。重新应用设置会断开会话。按 Esc 停止会话，也可在 Live 中中断当前指令。
 
 画面共享期间默认每秒采样一次，跳过不变画面。文字指令会重新采集最新画面，并附加静音音频以满足服务端要求。生成动作和等待审批时固定参考帧，动作成功后重新观察，单条指令最多连续调用 12 次工具。过期或无法匹配的画面不会用来执行输入。连接断开后需要手动重连并重新授权共享。
 

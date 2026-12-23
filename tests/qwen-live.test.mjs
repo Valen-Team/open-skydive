@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises'
+import { probeQwen } from '../desktop/live/qwen-probe.mjs'
 import { qwenConfig, publicQwenConfig } from '../desktop/live/config.mjs'
 import { liveOptions, LiveSession, submitLiveProposal } from '../desktop/live/index.mjs'
 import { executionSettings } from '../desktop/native-route.mjs'
@@ -879,4 +880,43 @@ test('Qwen waits for the matching recording before allowing microphone proposals
     await finish(id, [call('call-' + id)])
     assert.equal(results().at(-1).reason, 'read_only_followup')
   }
+})
+
+test('Qwen probe cancels during handshake and never uploads media', async () => {
+  let socket
+  class ProbeSocket extends Socket {
+    constructor(...args) {
+      super(...args)
+      socket = this
+    }
+  }
+  const controller = new AbortController()
+  const pending = probeQwen(qwenConfig(env), { Socket: ProbeSocket, signal: controller.signal })
+  socket.emit('open')
+  controller.abort()
+  assert.equal(await pending, false)
+  assert.equal(socket.readyState, 3)
+  await socket.deliver('session.updated')
+  assert.deepEqual(socket.sent.map((e) => e.type), ['session.update'])
+})
+
+test('Qwen voice preview uses the selected voice and returns bounded PCM without any screen or mic input', async () => {
+  let socket
+  class PreviewSocket extends Socket {
+    constructor(...args) {
+      super(...args)
+      socket = this
+    }
+  }
+  const pending = probeQwen(qwenConfig({ ...env, QWEN_REALTIME_VOICE: 'Mia', LIVE_AUDIO_OUTPUT: 'false' }),
+    { preview: true, Socket: PreviewSocket })
+  socket.emit('open')
+  await socket.deliver('session.updated')
+  assert.equal(socket.sent[0].session.voice, 'Mia')
+  assert.deepEqual(socket.sent.map((e) => e.type), ['session.update', 'conversation.item.create', 'response.create'])
+  await socket.deliver('response.created', { response: { id: 'r1' } })
+  await socket.deliver('response.audio.delta', { response_id: 'r1', delta: 'AAAAAA==' })
+  await socket.deliver('response.done', { response: { id: 'r1', status: 'completed', output: [] } })
+  assert.deepEqual(await pending, { data: 'AAAAAA==', sampleRate: 24000 })
+  assert.equal(socket.readyState, 3)
 })

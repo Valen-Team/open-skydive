@@ -16,7 +16,7 @@ import { tmpdir, devNull } from 'node:os'
 import { join } from 'node:path'
 import { defaultVisionSlot, hasExplicitOpenAiKey, loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
 import { isPrivateNetworkUrl } from '../desktop/chat-vision.mjs'
-import { createSetup } from '../desktop/setup.mjs'
+import { createSetup, createQwenSetup } from '../desktop/setup.mjs'
 
 const base = loadConfig(devNull, {
   BASE_URL: 'https://old.invalid',
@@ -548,4 +548,45 @@ test('OpenAI Realtime explicitOpenAiKey is strictly isolated to official OpenAI 
     assert.equal(cfg.explicitOpenAiKey, '')
     assert.equal(modelMenu(cfg).openaiRealtime, undefined)
   }
+})
+
+const qwen = {
+  destination: 'console', token: 'test-qwen-only', model: 'qwen3.8-omni-flash-realtime', voice: 'Tina', persist: true,
+}
+
+test('Qwen has independent encrypted settings, explicit Mac unlock and temporary overrides', (t) => {
+  const { start, safeStorage, directory } = fixture(t)
+  start().save(proxy)
+  const load = () => createQwenSetup({ directory, safeStorage, base: null, platform: 'darwin' })
+  load().save(qwen)
+  assert(!readFileSync(join(directory, 'qwen-live.json'), 'utf8').includes(qwen.token))
+  const settings = load()
+  assert.equal(settings.status().source, 'locked')
+  assert.equal(settings.config, null)
+  settings.unlock()
+  assert.equal(settings.config.apiKey, qwen.token)
+  assert(!JSON.stringify(settings).includes(qwen.token))
+  settings.save({ ...qwen, token: '', voice: 'Mia', persist: false })
+  assert.equal(settings.config.voice, 'Mia')
+  settings.clear()
+  assert.equal(settings.status().source, 'locked')
+  settings.unlock()
+  assert.equal(settings.config.voice, 'Tina')
+  settings.clear()
+  assert.equal(load().config, null)
+  assert.equal(start().config.token, proxy.token)
+})
+
+test('Qwen rejects key reuse across hosts or workspaces and refuses plaintext persistence', (t) => {
+  const { directory, safeStorage } = fixture(t)
+  const settings = createQwenSetup({ directory, safeStorage, base: null, platform: 'linux' })
+  settings.save(qwen)
+  const other = { ...qwen, destination: 'workspace', workspace: 'ws-a', token: '' }
+  assert.throws(() => settings.save(other))
+  settings.save({ ...other, token: 'new-only' })
+  assert.throws(() => settings.save({ ...other, workspace: 'ws-b' }))
+  assert.throws(() => settings.save({ ...other, workspace: 'ws-a.example' }))
+  safeStorage.isEncryptionAvailable = () => false
+  assert.throws(() => settings.save(qwen))
+  assert.equal(settings.config.apiKey, 'new-only')
 })

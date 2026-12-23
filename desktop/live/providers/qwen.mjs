@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { declined } from '../../../src/local.mjs'
 import { changeIntent, questionKind } from '../../../src/paused-questions.mjs'
 import { containsSecretOrSensitive } from '../../../src/workflows.mjs'
+import { QWEN_FREE_TIER_ERROR } from '../config.mjs'
 import { LiveFollowUpGuard } from '../follow-up.mjs'
 import { synthesize } from '../streams/synthetic.mjs'
 import { formatToolOutcome, isLiveInput } from '../tools.mjs'
@@ -426,7 +427,12 @@ export class QwenRealtime {
   receive(event) {
     const { type } = event
     if (type === 'session.updated') return { setupComplete: true }
-    if (type === 'error') return { error: true }
+    // DashScope can reject setup with a top-level code and no event type.
+    if ((event.code ?? event.error?.code) === 'AllocationQuota.FreeTierOnly') {
+      this.fail(QWEN_FREE_TIER_ERROR)
+      return
+    }
+    if (type === 'error' || (!type && event.code)) return { error: true }
     if (type === 'input_audio_buffer.committed' && this.inputMode === 'microphone') {
       const pending = this.pendingCommits.shift()
       if (pending && pending === this.request && event.item_id) pending.inputId = event.item_id

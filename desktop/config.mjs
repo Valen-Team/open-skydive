@@ -1,4 +1,4 @@
-import { qwenConfig, publicQwenConfig } from './live/config.mjs'
+import { qwenConfig, qwenPreferences, publicQwenConfig } from './live/config.mjs'
 import { parseEnv } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL } from './valen-decision.mjs'
@@ -144,6 +144,7 @@ export function loadConfig(file, env = process.env) {
     geminiKey,
     geminiLiveModel,
     qwenLive: qwenConfig(opts),
+    qwenPreferences: qwenPreferences(opts),
     geminiModel,
     anthropicKey,
     anthropicModel,

@@ -1,3 +1,5 @@
+import { connectionForm } from './connection-form.mjs'
+import { createQwenSettings } from './qwen-settings.mjs'
 import { installStudio } from './studio.mjs'
 import { codexEffortFor, DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, isLoopbackUrl, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
@@ -133,7 +135,7 @@ let acting,
   axReservedWidth = 0,
   launch,
   desktopFromLaunch = false,
-  probeVersion = 0,
+  providerForm,
   voiceState = 'idle',
   voiceProgress = '',
   voiceError = '',
@@ -1198,6 +1200,7 @@ function notice() {
           : '允许画布截图'
       : t(desktop ? '开启桌面控制' : mode === 'local' ? '应用' : '同意并启用')
   if (desktop && mode === 'local' && $('guide').checked) $('apply').textContent = t('启用桌面标注')
+  if (native) refreshLive()
 }
 
 function showSettings(desktop = cfg.desktop) {
@@ -1228,6 +1231,8 @@ function showSettings(desktop = cfg.desktop) {
   $('localOcr').checked = !!cfg.localOcr
   $('quick').checked = cfg.quick !== false
   $('modelHelp').hidden = !native || cfg.desktop
+  qwenSettings.refresh(caps)
+  refreshLive()
   if ($('reopenLaunchBox')) $('reopenLaunchBox').hidden = !native
   $('settings').scrollTop = 0
   const sameDesktop = desktop === cfg.desktop
@@ -1257,6 +1262,8 @@ function closeSettings(restoreFocus = false) {
   resetProbe()
   $('modelHelp').open = false
   $('liveBox').open = false
+  $('qwenSetup').open = false
+  qwenSettings.reset()
   $('apiKey').value = ''
   $('providerKeyDetect').hidden = true
   $('providerKeyDetect').replaceChildren()
@@ -2265,7 +2272,7 @@ document.addEventListener('keydown', (e) => {
 })
 
 function resetProbe() {
-  probeVersion++
+  providerForm?.invalidate()
   $('testResult').hidden = true
   $('testResult').textContent = ''
 }
@@ -2351,6 +2358,28 @@ function refreshVoice() {
       'Descarga 134 MB desde GitHub o importa un archivo local .tar.bz2 para voz sin conexión (chino e inglés). Puedes omitirlo si prefieres escribir.',
     )
 }
+
+const qwenSettings = createQwenSettings({
+  $, call, changed: refreshLive,
+  applied(response, op, stale = false) {
+    caps = response
+    if (stale) {
+      refreshModels()
+      return
+    }
+    liveProviderChoice = 'qwen'
+    refreshModels()
+    if (op !== 'clearQwen') {
+      $('target').value = 'desktop'
+      $('mode').value = 'qwen-live'
+      changeScope()
+      changeRoute()
+    } else {
+      if (!caps.qwenLive && $('mode').value === 'qwen-live') $('mode').value = 'local'
+      notice()
+    }
+  },
+})
 
 function refreshModels() {
   const primary = $('mode').querySelector('[value=vision]')
@@ -2470,6 +2499,50 @@ function liveName(provider) {
   return provider === 'openai' ? 'OpenAI Realtime' : provider === 'qwen' ? 'Qwen Live' : 'Gemini Live'
 }
 
+async function toggleLive() {
+  if (liveBusy) return
+  liveBusy = true
+  refreshLive()
+  try {
+    if (liveState.ready || liveState.state === 'connecting') {
+      liveAudio.stop()
+      if (liveState.micActive) endMic()
+      await call('liveStop')
+    } else {
+      const provider = selectedLiveProvider()
+      qwenSettings.reset()
+      const res = await call('liveStart', {
+        provider,
+        consent: true,
+        ...(provider === 'qwen' ? { inputMode: $('liveInput').value } : {}),
+        ...(provider === 'openai' ? { voice: $('liveVoice').value || 'alloy' } : {}),
+      })
+      if (res?.sampleRate) {
+        await openMic(res.sampleRate, {
+          deviceId: micDeviceId,
+          onFallback() {
+            micDeviceId = ''
+            saveMicDeviceId('')
+            $('micDevice').value = ''
+          },
+          onEnded: () => {
+            liveAudio.stop()
+            call('liveStop').catch(() => {})
+          },
+        })
+      }
+    }
+  } catch (e) {
+    liveAudio.stop()
+    if (liveState.micActive) endMic()
+    await call('liveStop').catch(() => {})
+    report(e)
+  } finally {
+    liveBusy = false
+    refreshLive()
+  }
+}
+
 function selectedLiveProvider() {
   if (cfg.mode === 'qwen-live') return 'qwen'
   if (
@@ -2479,6 +2552,7 @@ function selectedLiveProvider() {
     return liveState.provider
   }
   if (liveProviderChoice === 'openai' || liveProviderChoice === 'gemini') return liveProviderChoice
+  if (liveProviderChoice === 'qwen' && caps.qwenConnection && !cfg.desktop) return 'qwen'
   if (caps.qwenLive && (liveProviderChoice === 'qwen' || caps.qwenLive.preferred || !caps.geminiLive && !caps.openaiRealtime)) return 'qwen'
   if (caps.geminiLive?.configured) return 'gemini'
   if (caps.openaiRealtime?.configured) return 'openai'
@@ -2517,14 +2591,17 @@ function refreshLive() {
   const input = $('liveInput')
   const qwenOnly = cfg.mode === 'qwen-live'
   const qwenOption = providerSelect.querySelector('[value="qwen"]')
-  qwenOption.hidden = qwenOption.disabled = !caps.qwenLive
+  qwenOption.hidden = qwenOption.disabled = !caps.qwenLive && (!caps.qwenConnection || cfg.desktop)
   providerSelect.disabled = liveBusy || qwenOnly
   input.disabled = liveBusy || connected || connecting
   const qwen = provider === 'qwen'
-  const info = qwen ? caps.qwenLive : voiceInfo
+  const info = qwen ? caps.qwenLive || { configured: false } : voiceInfo
+  $('qwenSetup').hidden = !qwen || !caps.qwenConnection || cfg.desktop || connected || connecting
+  $('liveTitle').textContent = qwen ? 'Qwen Live' : t('实时语音')
+  $('liveKeyRow').hidden = qwen && !info.configured
   $('liveInputLabel').textContent = pick('Input', '指令来源', 'Entrada')
-  $('liveInputRow').hidden = !qwen
-  if (qwen && !input.options.length) {
+  $('liveInputRow').hidden = !qwen || !info.configured
+  if (qwen && info.configured && !input.options.length) {
     const labels = {
       text: pick('Text', '文字', 'Texto'),
       synthetic: pick('Simulated voice', '模拟语音', 'Voz sintetizada'),
@@ -2567,7 +2644,11 @@ function refreshLive() {
   const area = !cfg.desktop ? t('桌面选区') : cfg.region
     ? screen + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height
     : screen
-  if (qwen) {
+  if (qwen && !info.configured) {
+    $('liveDisclosure').textContent = pick('Apply a Qwen connection first.', '请先应用千问连接或解锁已保存的密钥。', 'Configura o desbloquea la conexión de Qwen.')
+    $('liveBadge').textContent = t('未开启')
+    $('liveStatus').textContent = t('未连接')
+  } else if (qwen) {
     const recipient = pick('Alibaba Cloud', '阿里云百炼', 'Alibaba Cloud')
     const inputData = !typed
       ? pick('16 kHz microphone audio', '16 kHz 麦克风音频', 'audio del micrófono a 16 kHz')
@@ -2581,7 +2662,11 @@ function refreshLive() {
     )
     const status = sharing ? t('已连接 · 画面共享') : connected ? pick('Connected', '已连接', 'Conectado') : connecting ? t('连接中…') : t('未开启')
     $('liveBadge').textContent = status
+    const fps = 1000 / info.frameIntervalMs
     $('liveStatus').textContent = name + ' · ' + status
+    if (Number.isFinite(fps)) $('liveStatus').textContent += pick(
+      ' · up to ' + fps + ' fps', ' · 共享上限 ' + fps + ' 帧/秒', ' · hasta ' + fps + ' fps',
+    )
   } else {
     $('liveDisclosure').textContent = isOpenAi
       ? pick(
@@ -2611,7 +2696,15 @@ function refreshLive() {
   }
   const toggle = $('liveVoiceToggle')
   toggle.textContent = connected || connecting ? pick('Disconnect', '断开连接', 'Desconectar') : pick('Connect', '连接', 'Conectar')
-  toggle.disabled = liveBusy || (!connected && !connecting && !info.configured)
+  const pending = qwen && !cfg.desktop && qwenSettings.pending
+  const desktopConnect = $('qwenDesktopConnect')
+  desktopConnect.hidden = !qwen || cfg.desktop || connected || connecting || !info.configured ||
+    $('target').value !== 'desktop' || $('mode').value !== 'qwen-live'
+  desktopConnect.disabled = pending || liveBusy || $('apply').disabled
+  desktopConnect.textContent = pick(
+    'Apply desktop settings and connect · ', '应用桌面设置并连接 · ', 'Aplicar escritorio y conectar · ',
+  ) + source
+  toggle.disabled = liveBusy || (!connected && !connecting && (!info.configured || pending))
   $('liveInterrupt').hidden = !speaking && !(connected && qwen)
   $('liveInterrupt').textContent = pick('Interrupt', '中断', 'Interrumpir')
   const screenToggle = $('liveScreenToggle')
@@ -2619,7 +2712,9 @@ function refreshLive() {
   screenToggle.checked = sharing
   screenToggle.disabled = liveBusy || !connected || (!sharing && !canShareScreen)
   const note = $('liveNote')
-  if (!info.configured) {
+  if (qwen && (!info.configured || pending)) {
+    note.textContent = pending ? pick('Apply your changes before connecting.', '请先应用修改，再连接。', 'Aplica los cambios antes de conectar.') : ''
+  } else if (!info.configured) {
     note.textContent = isOpenAi
       ? t('请先在模型设置中配置官方 OpenAI API 密钥（不支持代理网关或 ChatGPT 订阅登录），再开启 OpenAI Realtime。')
       : t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
@@ -2953,6 +3048,11 @@ if (native) {
     micDevice: () => micDeviceId,
     getCfg: () => cfg,
     closeSettings,
+    async connectQwenText() {
+      if (liveBusy || liveState.ready || liveState.state === 'connecting') return
+      $('liveInput').value = 'text'
+      await toggleLive()
+    },
     connected(next) {
       caps = next
       refreshModels()
@@ -2960,6 +3060,20 @@ if (native) {
     settings(slot, brain, provider) {
       if (settingsOpen) return closeSettings()
       showSettings(true)
+      if (provider === 'qwen-live') {
+        liveProviderChoice = 'qwen'
+        refreshLive()
+        $('liveBox').open = true
+        if ($('qwenSetup').hidden) {
+          $('liveVoiceToggle').focus()
+          return
+        }
+        $('qwenSetup').open = true
+        const field = $('unlockQwen').hidden ? $('qwenKey') : $('unlockQwen')
+        field.focus()
+        $('qwenSetup').scrollIntoView({ block: 'nearest' })
+        return
+      }
       if (!$('launchAudio').hidden && !caps.voice && voiceState !== 'idle') {
         openSpeechSetup()
         return
@@ -3065,7 +3179,7 @@ if (native) {
   function syncSettingsKeyLock() {
     const blocked = connectionLocked || settingsKeyNeedsConfirm()
     $('testConnection').disabled = blocked
-    $('saveConnection').disabled = blocked || (localProvider($('provider').value) && verifiedLocalVersion !== probeVersion)
+    $('saveConnection').disabled = blocked || (localProvider($('provider').value) && verifiedLocalVersion !== providerForm?.version)
   }
   function renderSettingsKeyDetect() {
     const box = $('providerKeyDetect')
@@ -3645,10 +3759,9 @@ if (native) {
       $(id).disabled = disabled
     if (!disabled) syncSettingsKeyLock()
   }
-  async function updateConnection(op) {
+  async function updateConnection(op, version) {
     if ((op === 'testConnection' || op === 'saveConnection') && settingsKeyNeedsConfirm()) return
     lockConnection(true)
-    const version = ++probeVersion
     $('connectionError').hidden = true
     const desktop = $('target').value === 'desktop'
     const selection = region
@@ -3663,7 +3776,7 @@ if (native) {
         result.scrollIntoView({ block: 'nearest' })
         const input = draft()
         const code = await call(op, input)
-        if (version !== probeVersion) return
+        if (version !== providerForm.version) return
         if (localProvider(input.provider) && code === 'vision') verifiedLocalVersion = version
         result.dataset.error = code === 'text' || code === 'vision' ? 'no' : 'yes'
         result.textContent = probeMessage(code, input.provider, input.protocol)
@@ -3690,7 +3803,7 @@ if (native) {
       changeRoute()
       $('mode').focus()
     } catch (e) {
-      if (version !== probeVersion) return
+      if (version !== providerForm.version) return
       resetProbe()
       $('connectionError').hidden = false
       $('connectionError').textContent = connectionMessage(e.message)
@@ -3700,18 +3813,13 @@ if (native) {
       lockConnection(false)
     }
   }
-  $('providerForm').onsubmit = (e) => {
-    e.preventDefault()
-    if (!$('saveConnection').disabled) updateConnection('saveConnection')
-  }
-  $('testConnection').onclick = () => {
-    if ($('providerForm').reportValidity()) updateConnection('testConnection')
-  }
-  $('clearConnection').onclick = () => {
-    if (caps.connection.source !== 'session' && !window.confirm(t('确定要从本机删除已保存的连接吗？'))) return
-    updateConnection('clearConnection')
-  }
-  $('unlockConnection').onclick = () => updateConnection('unlockConnection')
+  providerForm = connectionForm({
+    form: $('providerForm'), test: $('testConnection'), save: $('saveConnection'),
+    clear: $('clearConnection'), unlock: $('unlockConnection'),
+    source: () => caps.connection.source,
+    confirmRemoval: () => window.confirm(t('确定要从本机删除已保存的连接吗？')),
+    run: updateConnection,
+  })
   $('doctorBox').hidden = false
   async function loadDoctor() {
     const list = $('doctorList')
@@ -3782,10 +3890,24 @@ if (native) {
     $('updateBox').scrollIntoView({ block: 'center' })
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
+  $('liveBox').ontoggle = () => {
+    if (!$('liveBox').open && settingsOpen) {
+      qwenSettings.refresh(caps)
+      refreshLive()
+    }
+  }
+  $('qwenSetup').ontoggle = () => {
+    if (!$('qwenSetup').open && settingsOpen) {
+      qwenSettings.refresh(caps)
+      refreshLive()
+    }
+  }
   $('liveInput').onchange = refreshLive
   $('liveProvider').onchange = async () => {
     const nextProvider = $('liveProvider').value
+    qwenSettings.refresh(caps)
     liveProviderChoice = nextProvider
+    if (nextProvider === 'qwen') $('qwenSetup').open = true
     if (liveState.ready || liveState.state === 'connecting') {
       liveBusy = true
       refreshLive()
@@ -3804,48 +3926,22 @@ if (native) {
   $('liveVoice').onchange = () => {
     liveVoiceTouched = true
   }
-  $('liveVoiceToggle').onclick = async () => {
-    if (liveBusy) return
+  $('qwenDesktopConnect').onclick = async () => {
+    if (liveBusy || qwenSettings.pending || $('apply').disabled || $('mode').value !== 'qwen-live' ||
+        $('target').value !== 'desktop' || selectedLiveProvider() !== 'qwen') return
+    const input = $('liveInput').value
     liveBusy = true
     refreshLive()
     try {
-      if (liveState.ready || liveState.state === 'connecting') {
-        liveAudio.stop()
-        if (liveState.micActive) endMic()
-        await call('liveStop')
-      } else {
-        const provider = selectedLiveProvider()
-        const res = await call('liveStart', {
-          provider,
-          consent: true,
-          ...(provider === 'qwen' ? { inputMode: $('liveInput').value } : {}),
-          ...(provider === 'openai' ? { voice: $('liveVoice').value || 'alloy' } : {}),
-        })
-        if (res?.sampleRate) {
-          await openMic(res.sampleRate, {
-            deviceId: micDeviceId,
-            onFallback() {
-              micDeviceId = ''
-              saveMicDeviceId('')
-              $('micDevice').value = ''
-            },
-            onEnded: () => {
-              liveAudio.stop()
-              call('liveStop').catch(() => {})
-            },
-          })
-        }
-      }
-    } catch (e) {
-      liveAudio.stop()
-      if (liveState.micActive) endMic()
-      await call('liveStop').catch(() => {})
-      report(e)
+      if (!await applySettings() || !cfg.desktop || cfg.mode !== 'qwen-live') return
     } finally {
       liveBusy = false
       refreshLive()
     }
+    if (!liveState.ready && liveState.state !== 'connecting' && input === $('liveInput').value)
+      await toggleLive()
   }
+  $('liveVoiceToggle').onclick = toggleLive
   $('liveScreenToggle').onchange = async () => {
     const want = $('liveScreenToggle').checked
     liveBusy = true
@@ -4117,7 +4213,8 @@ $('compose').onsubmit = (e) => {
   submit(field.value)
 }
 field.oninput = refresh
-$('apply').onclick = async () => {
+$('apply').onclick = applySettings
+async function applySettings() {
   $('apply').disabled = true
   try {
     const choice = $('mode').value
@@ -4160,6 +4257,7 @@ $('apply').onclick = async () => {
     if (!$('moveTakeoverBox').hidden)
       localStorage.setItem('moveTakeover', $('moveTakeover').checked ? 'on' : 'off')
     if (!$('launch').hidden && !cfg.desktop) launch.show(false)
+    return true
   } catch (e) {
     closeSettings()
     if ($('launch').hidden) report(e)
