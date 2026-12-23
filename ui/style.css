@@ -874,7 +874,8 @@ h2 {
 .setting,
 .disclosure,
 #preferences,
-#speechHotwordsBox {
+#speechHotwordsBox,
+#launchSpeechHotwordsBox {
   font-size: 13px;
 }
 .setting {
@@ -884,7 +885,8 @@ h2 {
 }
 select,
 textarea,
-#speechHotwords {
+#speechHotwords,
+#launchSpeechHotwords {
   background: #f2f5f9;
   border: none;
   border-radius: 8px;
@@ -906,11 +908,13 @@ textarea {
   display: block;
   margin: 11px 0 0;
 }
-#speechHotwordsBox:not([hidden]) {
+#speechHotwordsBox:not([hidden]),
+#launchSpeechHotwordsBox:not([hidden]) {
   display: block;
   margin: 10px 0 4px;
 }
-#speechHotwords {
+#speechHotwords,
+#launchSpeechHotwords {
   display: block;
   margin-top: 6px;
   width: 100%;

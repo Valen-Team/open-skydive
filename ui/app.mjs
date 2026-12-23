@@ -951,7 +951,10 @@ function configure(settings) {
   launch?.onTrialConfigured?.(cfg)
   const inTrial = Boolean(launch?.isTrialActive?.())
   if (inTrial && cfg.desktop) requestAnimationFrame(fitLaunchPanel)
-  if (!inTrial && leaving && caps.macOnboarding && desktopFromLaunch) launch.show(true, 'bar')
+  if (!inTrial && leaving && caps.macOnboarding && desktopFromLaunch) {
+    const resumeVision = Boolean(caps.defaultVisionSlot) && localStorage.getItem('macLastDesktop') === 'vision'
+    launch.show(true, resumeVision ? 'desktop' : 'bar')
+  }
   else if (!inTrial && (cfg.desktop || leaving)) launch?.show(leaving && desktopFromLaunch && cfg.mode === 'local', 'desktop')
   if (!inTrial && cfg.desktop && (cfg.axTree || cfg.localAx)) reserveAxDock()
   if ($('launch').hidden) field.focus({ preventScroll: true })
@@ -2376,11 +2379,15 @@ function refreshSpeechPrefs() {
   $('speechPackBox').hidden = !native
   $('speechPackNote').hidden = !native
   if ($('speechHotwordsBox')) $('speechHotwordsBox').hidden = !native || speechPack !== 'qwen3'
+  if ($('launchSpeechHotwordsBox')) $('launchSpeechHotwordsBox').hidden = !native || speechPack !== 'qwen3'
   if (native) {
     $('speechLanguage').value = speechLanguage
     $('speechPack').value = speechPack
     if ($('speechHotwords') && document.activeElement !== $('speechHotwords')) {
       $('speechHotwords').value = speechHotwords
+    }
+    if ($('launchSpeechHotwords') && document.activeElement !== $('launchSpeechHotwords')) {
+      $('launchSpeechHotwords').value = speechHotwords
     }
     const engine =
       speechPack === 'qwen3'
@@ -2429,6 +2436,7 @@ function refreshVoice() {
   const isMulti = speechPack === 'multilingual'
   caps.speechPack = speechPack
   caps.speechLanguage = speechLanguage
+  caps.speechHotwords = speechHotwords
   launch?.refresh(caps, voiceState)
   const busy = voiceState === 'loading' || voiceState === 'importing'
   const failed = voiceState === 'failed' || voiceState === 'importFailed'
@@ -2440,6 +2448,7 @@ function refreshVoice() {
   $('launchSpeechLang').disabled = $('launchSpeechPack').disabled = busy
   $('speechLanguage').disabled = $('speechPack').disabled = busy
   if ($('speechHotwords')) $('speechHotwords').disabled = busy
+  if ($('launchSpeechHotwords')) $('launchSpeechHotwords').disabled = busy
   $('downloadVoice').textContent = t(voiceState === 'loading' ? '正在下载…' : voiceState === 'failed' ? '重新下载' : '下载语音包')
   const note = $('voiceNote')
   note.dataset.error = failed ? 'yes' : 'no'
@@ -4216,6 +4225,9 @@ if (native) {
   if ($('speechHotwords')) {
     $('speechHotwords').onchange = () => syncSpeechPrefs({ nextHotwords: $('speechHotwords').value })
   }
+  if ($('launchSpeechHotwords')) {
+    $('launchSpeechHotwords').onchange = () => syncSpeechPrefs({ nextHotwords: $('launchSpeechHotwords').value })
+  }
   $('launchSpeechLang').onchange = () => syncSpeechPrefs({ nextLanguage: $('launchSpeechLang').value })
   $('speechPack').onchange = () => syncSpeechPrefs({ nextPack: $('speechPack').value })
   $('launchSpeechPack').onchange = () => syncSpeechPrefs({ nextPack: $('launchSpeechPack').value })
@@ -4312,6 +4324,14 @@ $('apply').onclick = async () => {
     }
     if (!$('moveTakeoverBox').hidden)
       localStorage.setItem('moveTakeover', $('moveTakeover').checked ? 'on' : 'off')
+    if ($('target').value === 'desktop') {
+      try {
+        localStorage.setItem('macLastDesktop', visionProfile(choice) ? 'vision' : 'local')
+        if (selectedDisplayId != null && selectedDisplayId !== '') {
+          localStorage.setItem('lastDisplayId', String(selectedDisplayId))
+        }
+      } catch {}
+    }
     if (!$('launch').hidden && !cfg.desktop) launch.show(false)
   } catch (e) {
     closeSettings()

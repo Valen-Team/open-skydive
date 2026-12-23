@@ -1496,6 +1496,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
               : endpoint
     const canGuide = !switching && (keyMode || customMode || ready)
     const displays = Array.isArray(caps.displays) ? caps.displays : []
+    if (selectedDisplayId == null && displays.length) {
+      try {
+        const savedDisplay = localStorage.getItem('lastDisplayId')
+        if (savedDisplay && displays.some((d) => String(d.id) === savedDisplay)) selectedDisplayId = savedDisplay
+      } catch {}
+    }
     selectedDisplayId = syncDisplayOptions($('launchDisplay'), caps.displays, selectedDisplayId)
     const missingDisplay = selectedDisplayId === ''
     if (missingDisplay) {
@@ -1652,6 +1658,10 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const speechPack = currentSpeechPack()
     if ($('launchSpeechLang').value !== speechLang) $('launchSpeechLang').value = speechLang
     if ($('launchSpeechPack').value !== speechPack) $('launchSpeechPack').value = speechPack
+    if ($('launchSpeechHotwordsBox')) $('launchSpeechHotwordsBox').hidden = speechPack !== 'qwen3'
+    if ($('launchSpeechHotwords') && document.activeElement !== $('launchSpeechHotwords')) {
+      $('launchSpeechHotwords').value = caps?.speechHotwords || ''
+    }
     const phraseKey = `${Boolean(caps.voice)}:${speechPack}:${speechLang}`
     if ($('checkPhrase').disabled !== !caps.voice || (!micCheck && phraseKey !== lastPhraseKey)) {
       $('phraseResult').textContent = caps.voice ? phraseHint() : missingPack()
@@ -1818,6 +1828,12 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
         countdown: false,
       })
       if (savePolicy) saveAskPolicy(askPolicy)
+      try {
+        localStorage.setItem('macLastDesktop', 'vision')
+        if (selectedDisplayId != null && selectedDisplayId !== '') {
+          localStorage.setItem('lastDisplayId', String(selectedDisplayId))
+        }
+      } catch {}
       if (command) await call('submit', command)
     } catch (e) {
       if (compact) step('desktop')

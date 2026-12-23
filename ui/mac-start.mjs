@@ -4,6 +4,7 @@ import { paint } from './art.mjs'
 
 const $ = (id) => document.getElementById(id)
 const progressKey = 'macSetupV4'
+const lastDesktopKey = 'macLastDesktop'
 const pages = ['hello', 'access', 'voice', 'keys', 'ready']
 
 export function createMacStart({ call, show, getCaps, listen, practice }) {
@@ -24,7 +25,13 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
       const access = await call('permissions')
       restoring = !access.accessibility || !access.screen
     }
-    show(true, finished() && !restoring ? 'bar' : 'intro')
+    const preferSavedModel =
+      boot &&
+      finished() &&
+      !restoring &&
+      Boolean(getCaps().defaultVisionSlot) &&
+      localStorage.getItem(lastDesktopKey) === 'vision'
+    show(true, finished() && !restoring ? (preferSavedModel ? 'desktop' : 'bar') : 'intro')
   }
   const notice = (text) => {
     $('macNotice').textContent = text
@@ -177,6 +184,9 @@ export function createMacStart({ call, show, getCaps, listen, practice }) {
     $('macBarError').hidden = true
     try {
       await call('configure', { mode: 'local', desktop: true, quick: true, askPolicy: 'always' })
+      try {
+        localStorage.setItem(lastDesktopKey, 'local')
+      } catch {}
       if (voice) await listen()
       else await call('submit', text)
     } catch (error) {
