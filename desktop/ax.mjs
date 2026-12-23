@@ -493,6 +493,7 @@ export async function captureAxPreview(control, collector, focusOrPid, signal, o
     sessionType: options.sessionType ?? null,
   })
   if (!target) return null
+  const budgetMs = options.budgetMs != null ? options.budgetMs : platform === 'win32' ? undefined : 65
   const result = await collector.snapshot(
     {
       ...target,
@@ -501,7 +502,7 @@ export async function captureAxPreview(control, collector, focusOrPid, signal, o
       display: options.display ?? control.display,
       ...(Array.isArray(options.displays) ? { displays: options.displays } : {}),
       ...(options.sessionType ? { sessionType: options.sessionType } : {}),
-      budgetMs: 65,
+      ...(budgetMs != null ? { budgetMs } : {}),
     },
     signal,
   )

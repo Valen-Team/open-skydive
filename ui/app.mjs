@@ -1261,6 +1261,7 @@ function showSettings(desktop = cfg.desktop) {
   refreshMicDevices()
 }
 function closeSettings(restoreFocus = false) {
+  if (native && $('localGuide')?.dataset.busy) void call('cancelLocalGuide')
   settingsOpen = false
   setRecordingSlot(null)
   shortcutErrorText = ''
@@ -1635,6 +1636,10 @@ async function submit(value) {
       render({phase:'idle',text:pick('Dictation','听写','Dictado') + ' · Control + Option + V · ' + entries.size})
     } catch (error) { report(error) }
     return
+  }
+  if (native && /^\s*\/handoff\b/i.test(value)) {
+    field.value = ''
+    return openWindowPreview(call, true).catch(report)
   }
   if (native && /^\s*\/window\b/i.test(value)) {
     field.value = ''
@@ -3583,6 +3588,29 @@ if (native) {
   }
   $('codexLogin').onclick = () => runSettingsCodexLogin()
   $('codexRelogin').onclick = () => runSettingsCodexLogin()
+  const guide = $('localGuide')
+  const suggest = pick('Recommend a local model', '按硬件推荐本机模型', 'Recomendar modelo local')
+  guide.textContent = suggest
+  guide.onclick = async () => {
+    if (guide.dataset.busy) return call('cancelLocalGuide')
+    const provider = $('provider').value
+    const status = $('localDiscoverStatus')
+    guide.dataset.busy = '1'
+    guide.textContent = pick('Cancel', '取消', 'Cancelar')
+    status.textContent = pick('Checking…', '正在检查…', 'Comprobando…')
+    try {
+      const result = await call('localGuide', provider)
+      if ($('provider').value !== provider) return
+      status.textContent = !result ? '' : result.model + ' · ' + (result.ok ?
+        pick('Target found. Scan local models to select.', '定位通过，请检测本机模型后选用。', 'Objetivo encontrado. Buscar modelos.') :
+        pick('Target missed', '定位未通过', 'Objetivo no encontrado'))
+    } catch (error) {
+      status.textContent = error.message
+    } finally {
+      delete guide.dataset.busy
+      guide.textContent = suggest
+    }
+  }
   $('discoverLocal').onclick = async () => {
     const provider = $('provider').value
     const status = $('localDiscoverStatus')
@@ -3642,6 +3670,7 @@ if (native) {
   }
   $('provider').onchange = () => {
     codexStatusVersion++
+    if (guide.dataset.busy) void call('cancelLocalGuide')
     const provider = $('provider').value
     const openai = provider === 'openai'
     const codex = provider === 'codex'

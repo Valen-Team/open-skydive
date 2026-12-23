@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { generateBridgeToken, startBridge, writeBridgeDiscovery } from '../desktop/bridge.mjs'
-import { createBridgeClient, createMcpServer, getMcpStatus } from '../desktop/mcp.mjs'
+import { createBridgeClient, createMcpServer, getMcpStatus, MAX_IMAGE_BYTES, readImageFile, splitDataUrl } from '../desktop/mcp.mjs'
 import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } from '../desktop/valen-decision.mjs'
 
 const SAMPLE_IMG =
@@ -1385,4 +1386,352 @@ test('locate never annotates a new session with coordinates from a previous capt
   assert.deepEqual(sent, ['GET'])
   await server.runTool('skydive_locate', args)
   assert.deepEqual(sent, ['GET', 'GET', 'POST'])
+})
+
+test('splitDataUrl and image_url enforce type, canonical base64, MIME normalization, and 10 MiB limit', async () => {
+  // Exact 10 MiB boundary (10,485,760 bytes => 13,981,014 base64 chars + "==") is allowed.
+  const exactMaxData = 'A'.repeat((Math.floor(MAX_IMAGE_BYTES / 3) * 4) + 2) + '=='
+  const exactParsed = splitDataUrl(`data:image/png;base64,${exactMaxData}`)
+  assert.equal(exactParsed.mimeType, 'image/png')
+  assert.equal(exactParsed.data.length, exactMaxData.length)
+
+  // 10 MiB + 1 byte and 10 MiB + 2 bytes must be rejected before decoding or forwarding.
+  const overByOne = `data:image/png;base64,${'A'.repeat((Math.floor(MAX_IMAGE_BYTES / 3) * 4) + 3)}=`
+  const overByTwo = `data:image/png;base64,${'A'.repeat((Math.floor(MAX_IMAGE_BYTES / 3) + 1) * 4)}`
+  assert.throws(() => splitDataUrl(overByOne), /10 MiB/)
+  assert.throws(() => splitDataUrl(overByTwo), /10 MiB/)
+
+  // Non-string values must never be coerced via String(...).
+  const spoofingObj = { toString: () => SAMPLE_IMG }
+  for (const bad of [null, undefined, 123, true, {}, [], [SAMPLE_IMG], spoofingObj]) {
+    assert.throws(() => splitDataUrl(bad), /base64/)
+  }
+
+  // Malformed base64 payloads, padding, whitespace, empty payloads, and disallowed MIME types must be rejected.
+  for (const badUrl of [
+    '',
+    'data:image/png;base64,',
+    'data:image/png;base64,A',
+    'data:image/png;base64,AA',
+    'data:image/png;base64,AAA',
+    'data:image/png;base64,A==',
+    'data:image/png;base64,AA=',
+    'data:image/png;base64,====',
+    'data:image/png;base64,A===',
+    'data:image/png;base64,AA=A',
+    'data:image/png;base64,==AA',
+    'data:image/png;base64,AAAA=',
+    'data:image/png;base64,AA== ',
+    'data:image/png;base64, AA==',
+    'data:image/png;base64,AA\n==',
+    'data:image/png;base64,not!!valid==',
+    'data:image/png;base64,AA-_',
+    'data:image/svg+xml;base64,AAAA',
+    'data:image/gif;base64,AAAA',
+    'data:image/png;charset=utf-8;base64,AAAA',
+  ]) {
+    assert.throws(() => splitDataUrl(badUrl), /base64/, `Expected rejection for ${JSON.stringify(badUrl)}`)
+  }
+
+  // image/jpg (including mixed case) normalizes to image/jpeg across splitDataUrl, skydive_observe, and skydive_locate.
+  assert.deepEqual(splitDataUrl('DATA:IMAGE/JPG;BASE64,AQID'), { mimeType: 'image/jpeg', data: 'AQID' })
+  assert.deepEqual(splitDataUrl('data:image/webp;base64,AA=='), { mimeType: 'image/webp', data: 'AA==' })
+
+  const calls = []
+  const locatedImages = []
+  const server = createMcpServer({
+    bridge: null,
+    capture: async () => {
+      calls.push('capture')
+      return SAMPLE_IMG
+    },
+    ocr: {
+      scan: async () => {
+        calls.push('ocr')
+        return []
+      },
+      clear() {},
+    },
+    valen: {
+      locate: async ({ image }) => {
+        locatedImages.push(image)
+        return { x: 10, y: 20, width: 30, height: 40 }
+      },
+    },
+  })
+
+  await assert.rejects(
+    server.runTool('skydive_locate', { target: 'Save', image_url: overByOne }),
+    /10 MiB/,
+  )
+  await assert.rejects(
+    server.runTool('skydive_observe', { image_url: spoofingObj }),
+    /base64/,
+  )
+  await assert.rejects(
+    server.runTool('skydive_observe', { image_url: 'data:image/png;base64,A===' }),
+    /base64/,
+  )
+  assert.deepEqual(calls, [])
+  assert.deepEqual(locatedImages, [])
+
+  const observed = await server.runTool('skydive_observe', { image_url: 'data:image/jpg;base64,AQID' })
+  assert.equal(observed.content[0].mimeType, 'image/jpeg')
+  assert.equal(observed.content[0].data, 'AQID')
+  assert.equal(JSON.parse(observed.content[1].text).mimeType, 'image/jpeg')
+
+  await server.runTool('skydive_locate', { target: 'Save', image_url: 'data:image/jpg;base64,AQID' })
+  assert.deepEqual(locatedImages, ['data:image/jpeg;base64,AQID'])
+})
+
+test('readImageFile accepts normal tmpdir images and rejects symlinks, symlinked parents, and empty files', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'skydive-mcp-img-'))
+  try {
+    const realDir = join(base, 'real')
+    const nestedDir = join(realDir, 'nested')
+    await mkdir(nestedDir, { recursive: true })
+
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    const pngFile = join(realDir, 'ok.png')
+    const jpgFile = join(nestedDir, 'photo.JPG')
+    const emptyFile = join(realDir, 'empty.png')
+    await writeFile(pngFile, pngBytes)
+    await writeFile(jpgFile, Buffer.from('jpeg-data'))
+    await writeFile(emptyFile, Buffer.alloc(0))
+
+    // Normal tmpdir paths work directly and through skydive_observe.
+    assert.equal(await readImageFile(pngFile), `data:image/png;base64,${pngBytes.toString('base64')}`)
+    assert.equal(
+      await readImageFile(jpgFile),
+      `data:image/jpeg;base64,${Buffer.from('jpeg-data').toString('base64')}`,
+    )
+
+    const server = createMcpServer({
+      bridge: null,
+      capture: async () => {
+        throw Error('capture should not run')
+      },
+    })
+    const obs = await server.runTool('skydive_observe', { image_path: pngFile })
+    assert.equal(obs.content[0].mimeType, 'image/png')
+    assert.equal(obs.content[0].data, pngBytes.toString('base64'))
+    assert.equal(JSON.parse(obs.content[1].text).source, 'input')
+
+    // Reject empty 0-byte file and invalid paths/extensions.
+    await assert.rejects(readImageFile(emptyFile), /empty/)
+    await assert.rejects(readImageFile(''), /non-empty string/)
+    await assert.rejects(readImageFile('   '), /non-empty string/)
+    await assert.rejects(readImageFile(null), /non-empty string/)
+    await assert.rejects(readImageFile(join(realDir, 'note.svg')), /Unsupported image extension/)
+
+    // Reject symlinked parent directories (junction on Windows, dir symlink on POSIX).
+    const linkDir = join(base, 'link-dir')
+    await symlink(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+    await assert.rejects(readImageFile(join(linkDir, 'ok.png')), /symlinked directories/)
+    await assert.rejects(readImageFile(join(linkDir, 'nested', 'photo.JPG')), /symlinked directories/)
+    await assert.rejects(
+      server.runTool('skydive_observe', { image_path: join(linkDir, 'ok.png') }),
+      /symlinked directories/,
+    )
+
+    // Reject leaf file symlink on OSes that allow creating file symlinks, plus via injected lstat everywhere.
+    const leafLink = join(base, 'leaf-link.png')
+    let createdLeafLink = false
+    try {
+      await symlink(pngFile, leafLink)
+      createdLeafLink = true
+    } catch (err) {
+      if (process.platform !== 'win32' || (err.code !== 'EPERM' && err.code !== 'EACCES')) throw err
+    }
+    if (createdLeafLink) {
+      await assert.rejects(readImageFile(leafLink), /regular file/)
+    }
+    await assert.rejects(
+      readImageFile(pngFile, undefined, {
+        lstat: async (p) =>
+          p.endsWith('ok.png')
+            ? { isFile: () => false, isSymbolicLink: () => true, size: 4 }
+            : { isFile: () => false, isSymbolicLink: () => false, size: 0 },
+        read: async () => {
+          throw Error('read must not be called for leaf symlink')
+        },
+      }),
+      /regular file/,
+    )
+
+    // On POSIX, verify macOS /var system symlink exemption allows /var/folders/... while still blocking user symlinks.
+    if (process.platform !== 'win32') {
+      const macPath = '/var/folders/xx/T/ok.png'
+      const macUrl = await readImageFile(macPath, undefined, {
+        platform: 'darwin',
+        lstat: async (p) =>
+          p === macPath
+            ? { isFile: () => true, isSymbolicLink: () => false, size: 3 }
+            : { isFile: () => false, isSymbolicLink: () => p === '/var', size: 0 },
+        read: async () => Buffer.from([1, 2, 3]),
+      })
+      assert.equal(macUrl, 'data:image/png;base64,AQID')
+
+      await assert.rejects(
+        readImageFile('/var/folders/xx/link/ok.png', undefined, {
+          platform: 'darwin',
+          lstat: async (p) => ({
+            isFile: () => p.endsWith('ok.png'),
+            isSymbolicLink: () => p === '/var' || p === '/var/folders/xx/link',
+            size: 3,
+          }),
+          read: async () => Buffer.from([1, 2, 3]),
+        }),
+        /symlinked directories/,
+      )
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('readImageFile enforces post-read TOCTOU size/empty guards and propagates AbortSignal', async () => {
+  const dirStat = { isFile: () => false, isSymbolicLink: () => false, size: 0 }
+  const fakePath = join(tmpdir(), 'skydive-toctou.png')
+
+  // Pre-read oversized file rejects before calling read.
+  let preReadCalled = false
+  await assert.rejects(
+    readImageFile(fakePath, undefined, {
+      lstat: async (p) => (p.endsWith('skydive-toctou.png') ? { isFile: () => true, isSymbolicLink: () => false, size: MAX_IMAGE_BYTES + 1 } : dirStat),
+      read: async () => {
+        preReadCalled = true
+        return Buffer.alloc(1)
+      },
+    }),
+    /10 MiB/,
+  )
+  assert.equal(preReadCalled, false)
+
+  // Post-read TOCTOU growth (lstat saw 16 bytes, read returned > 10 MiB) must be rejected.
+  await assert.rejects(
+    readImageFile(fakePath, undefined, {
+      lstat: async (p) => (p.endsWith('skydive-toctou.png') ? { isFile: () => true, isSymbolicLink: () => false, size: 16 } : dirStat),
+      read: async () => Buffer.alloc(MAX_IMAGE_BYTES + 1),
+    }),
+    /10 MiB/,
+  )
+
+  // Post-read TOCTOU truncation to 0 bytes must be rejected.
+  await assert.rejects(
+    readImageFile(fakePath, undefined, {
+      lstat: async (p) => (p.endsWith('skydive-toctou.png') ? { isFile: () => true, isSymbolicLink: () => false, size: 16 } : dirStat),
+      read: async () => Buffer.alloc(0),
+    }),
+    /empty/,
+  )
+
+  // AbortSignal is forwarded to readFile and aborts mid-read cleanly.
+  const controller = new AbortController()
+  const readStarted = Promise.withResolvers()
+  let receivedSignal = null
+  const pendingRead = readImageFile(fakePath, controller.signal, {
+    lstat: async (p) => (p.endsWith('skydive-toctou.png') ? { isFile: () => true, isSymbolicLink: () => false, size: 16 } : dirStat),
+    read: async (_file, opts) => {
+      receivedSignal = opts?.signal
+      readStarted.resolve()
+      return new Promise((_resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true })
+      })
+    },
+  })
+  await readStarted.promise
+  assert.equal(receivedSignal, controller.signal)
+  controller.abort(Error('aborted image read'))
+  await assert.rejects(pendingRead, /aborted image read/)
+
+  // Pre-aborted signal aborts before stat or read is called.
+  const preAborted = new AbortController()
+  preAborted.abort(Error('already cancelled'))
+  let touchedFs = false
+  await assert.rejects(
+    readImageFile(fakePath, preAborted.signal, {
+      lstat: async () => {
+        touchedFs = true
+        return dirStat
+      },
+      read: async () => {
+        touchedFs = true
+        return Buffer.alloc(1)
+      },
+    }),
+    /already cancelled/,
+  )
+  assert.equal(touchedFs, false)
+
+  // End-to-end tool call propagates signal into getImage -> readImageFile.
+  const server = createMcpServer({ bridge: null, capture: async () => SAMPLE_IMG })
+  await assert.rejects(
+    server.runTool('skydive_observe', { image_path: fakePath }, preAborted.signal),
+    /already cancelled/,
+  )
+})
+
+test('skydive_locate with annotate: true and supplied image fails fast on bridge error before uploading to Valen', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'skydive-mcp-annotate-err-'))
+  try {
+    const imgPath = join(base, 'supplied.png')
+    await writeFile(imgPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+    let valenCalls = 0
+    const strictServer = createMcpServer({
+      env: { SKYDIVE_MCP_BRIDGE_ONLY: '1' },
+      bridgeDir: join(base, 'missing-bridge-dir'),
+      valen: {
+        locate: async () => {
+          valenCalls++
+          return { x: 10, y: 20, width: 30, height: 40 }
+        },
+      },
+    })
+
+    await assert.rejects(
+      strictServer.runTool('skydive_locate', { target: 'Save', image_url: SAMPLE_IMG, annotate: true }),
+      /refusing to fall back/i,
+    )
+    await assert.rejects(
+      strictServer.runTool('skydive_locate', { target: 'Save', image_path: imgPath, annotate: true }),
+      /refusing to fall back/i,
+    )
+    assert.equal(valenCalls, 0)
+
+    // Untrusted/corrupted discovery file also fails fast before uploading to Valen.
+    const corruptServer = createMcpServer({
+      env: {},
+      bridgeDir: '/virtual/mcp',
+      discovery: () => ({ ok: false, reason: 'invalid', error: 'Corrupt bridge discovery file.' }),
+      valen: {
+        locate: async () => {
+          valenCalls++
+          return { x: 10, y: 20, width: 30, height: 40 }
+        },
+      },
+    })
+
+    await assert.rejects(
+      corruptServer.runTool('skydive_locate', { target: 'Save', image_url: SAMPLE_IMG, annotate: true }),
+      /Corrupt bridge discovery file/,
+    )
+    await assert.rejects(
+      corruptServer.runTool('skydive_locate', { target: 'Save', image_path: imgPath, annotate: true }),
+      /Corrupt bridge discovery file/,
+    )
+    assert.equal(valenCalls, 0)
+
+    // Without annotate: true, supplied image still succeeds without needing a bridge.
+    const okRes = await corruptServer.runTool('skydive_locate', {
+      target: 'Save',
+      image_url: SAMPLE_IMG,
+      annotate: false,
+    })
+    assert.equal(valenCalls, 1)
+    assert.equal(JSON.parse(okRes.content[0].text).source, 'input')
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
 })

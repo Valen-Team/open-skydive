@@ -159,6 +159,20 @@ export function requestText(task) {
   })
 }
 
+// Standard OpenAI long-context rates in USD/M tokens. Ignore cache discounts.
+// Text UTF-8 bytes plus a fixed image allowance are a planning estimate.
+const rates = new Map([
+  ['gpt-6.1-terra', [2, 7.5]], ['gpt-6.2-sol', [4, 15]], ['gpt-6-luna', [0.2, 0.75]],
+])
+export function responseEstimate(config, body) {
+  if (String(config.responses) !== 'https://api.openai.com/v1/responses') return
+  const price = rates.get(config.model)
+  if (!price) return
+  const [input, output] = price
+  const text = JSON.stringify(body, (key, value) => key === 'image_url' ? '' : value)
+  return { input, output, reserve: Math.ceil((Buffer.byteLength(text) + 4096) * input + 4096 * output) }
+}
+
 export async function infer(config, task, image, signal, send = fetch) {
   if (!config.token) throw Error('未配置视觉模型密钥')
   const body = {
@@ -177,6 +191,11 @@ export async function infer(config, task, image, signal, send = fetch) {
       },
     ],
   }
+  let estimate
+  if (task.activity?.budget?.unit === 'usd') {
+    body.max_output_tokens = 4096
+    estimate = responseEstimate(config, body)
+  }
   const { signal: combined, expiresAt } = planDeadline(signal)
   let res, data, axContext
   try {
@@ -188,7 +207,7 @@ export async function infer(config, task, image, signal, send = fetch) {
         signal: combined,
         redirect: 'error',
       })
-    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'responses', expiresAt }))
+    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'responses', expiresAt, estimate }))
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e

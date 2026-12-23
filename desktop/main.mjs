@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
 import { createWindowsInputVerifier } from './windows-input-verifier.mjs'
@@ -22,14 +23,18 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
+import { searchNotes } from './notes-search.mjs'
 import { appPreferences, bindPreferences } from './app-preferences.mjs'
+import { clientCommand, registration } from './mcp-clients.mjs'
 import { createQwenSetup, createSetup } from './setup.mjs'
 import { probeConnection, probeQwenConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
-import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
+import { handoffToCodex, cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
+import { fittingTiers, guideLocalModel, sampleToolbar } from './local-guide.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
+import { parseBudget } from '../src/activity.mjs'
 import { viewport } from '../src/viewport.mjs'
 import { createVoiceTest } from '../src/voice-test.mjs'
 import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs'
@@ -45,6 +50,7 @@ import {
   observeDesktopFrame,
 } from './ax.mjs'
 import { createGrid } from './grid.mjs'
+import { narrowTarget, chooseTarget, controlStrip } from './narrow-target.mjs'
 import { createControlNumberController } from './control-numbers.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
@@ -894,6 +900,52 @@ function activeApplication() {
   const app = id == null ? '' : control.driver.focusName?.(id)?.trim()
   if (app) return { id, app }
 }
+let notesSearch
+async function backgroundNotes(query) {
+  const owner = control
+  if (!canDictate() || session.config.region || demonstration || arranging || notesSearch)
+    throw Error('请开启 macOS 整屏控制和本地辅助功能读取，并结束当前任务')
+  const front = owner.focusToken()
+  let returned = false
+  session.interrupt()
+  const pending = notesSearch = new AbortController()
+  const { signal } = pending
+  const scope = () => {
+    signal.throwIfAborted()
+    if (owner !== control || !canDictate() || session.config.region || demonstration || arranging)
+      throw Error('桌面授权已变化')
+    owner.assertDisplay()
+    return { area: owner.area, front: returned ? owner.driver.foreground() : owner.focusToken() }
+  }
+  try {
+    const ok = await searchNotes(query, {
+      scope,
+      async choose(labels) {
+        const { response } = await dialog.showMessageBox(win, {
+          message: '后台搜索备忘录 · ' + query,
+          detail: '仅填写所选窗口的空搜索框。确认后请在 10 秒内回到原应用。不会读取笔记内容。',
+          buttons: ['Cancel', ...labels], defaultId: 0, cancelId: 0, signal,
+        })
+        return response - 1
+      },
+      async waitForFront(id) {
+        if (front !== id) throw Error('前台应用已变化')
+        for (let i = 0; i < 100; i++) {
+          await delay(100, signal)
+          if (owner.driver.foreground() === id && !win.isFocused()) {
+            returned = true
+            return
+          }
+        }
+        throw Error('未回到原应用，请重新发起搜索')
+      },
+    })
+    if (ok && !signal.aborted) session.update('done', '已填写备忘录搜索框，请在备忘录中查看结果')
+  } finally {
+    notesSearch = null
+  }
+}
+
 async function managePreferences(text) {
   const active = activeApplication()
   if (!active || session.task) throw Error('请先在桌面模式聚焦目标应用并停止当前任务')
@@ -914,6 +966,28 @@ async function managePreferences(text) {
     message: active.app + ' · ' + notes.length + '/5',
     detail: notes.map((note, i) => (i + 1) + '. ' + note).join('\n') || '/prefs add …',
   })
+}
+
+async function manageMcp(client) {
+  if (!app.isPackaged) throw Error('请使用安装版，源码模式请运行 npm run mcp -- --print-config codex')
+  if (!client) {
+    const { response } = await dialog.showMessageBox(win, {
+      message: 'MCP · 选择客户端', buttons: ['Cancel', 'Codex', 'Cursor'], defaultId: 0, cancelId: 0,
+    })
+    if (!response) return
+    client = response === 1 ? 'codex' : 'cursor'
+  }
+  const change = registration(client, clientCommand(process.execPath, process.env))
+  const verb = change.remove ? 'Remove' : 'Register'
+  const { response } = await dialog.showMessageBox(win, {
+    message: verb + ' · Open Skydive MCP · ' + client,
+    detail: change.path + '\n\n' + change.diff + '\n\n仅通过桌面共享桥接。视觉验证可发送图片到配置的模型服务。请重启客户端使配置生效。',
+    buttons: ['Cancel', verb], defaultId: 0, cancelId: 0,
+  })
+  if (response === 1) {
+    change.apply()
+    await dialog.showMessageBox(win, { message: client + ' · 配置已更新，请重启客户端。桌面桥接需在设置中单独开启。' })
+  }
 }
 
 const host = {
@@ -1054,6 +1128,38 @@ const host = {
   },
   resolveControlNumber(cmd, signal) {
     return controlNumbers.resolveNumber(cmd.number, cmd.gesture, signal)
+  },
+  resolveNarrowTarget(cmd, signal) {
+    const settings = session.config, owner = control, connection = config
+    const provider = settings.axTree && ['primary', 'alternate', 'chat'].includes(settings.modelSlot)
+      ? selectModel(connection, settings.modelSlot) : null
+    const allow = () => provider && !provider.textOnly && settings.mode === 'vision' && settings.brain !== 'dual' &&
+      settings === session.config && config === connection && owner === control && !selecting && !sharedLive &&
+      !trayController.captureBlocked() && !settings.dryRun
+    return narrowTarget(cmd, signal, {
+      numbers: controlNumbers, allow,
+      async confirm(data, strip) {
+        signal.throwIfAborted()
+        if (!allow()) return false
+        const task = session.task
+        task.choosingTarget = true
+        try {
+          const { response } = await dialog.showMessageBox(win, {
+            message: provider.model + ' · ' + new URL(provider.chatUrl || provider.responses).host,
+            detail: (strip ? '仍不明确。发送这些控件内部的局部图和候选信息？' : '只发送以下候选信息和提示？') +
+              '\n' + JSON.stringify(data, null, 1),
+            ...(strip && { icon: electron.nativeImage.createFromDataURL(strip) }),
+            buttons: ['手动选择 / Manual', strip ? '发送局部图 / Send crops' : '仅发送文字 / Text only'],
+            defaultId: 0, cancelId: 0, signal,
+          })
+          return response === 1
+        } finally {
+          task.choosingTarget = false
+        }
+      },
+      ask: (data, strip) => chooseTarget(provider, data, strip, signal),
+      crop: async items => controlStrip(electron.nativeImage, await image(signal), owner.area, items),
+    })
   },
   resolveControlName(cmd, signal) {
     return controlNumbers.resolveByName(cmd.label, cmd.gesture, signal)
@@ -1387,6 +1493,7 @@ const host = {
   },
   cancel(reason) {
     lastUndo = null
+    notesSearch?.abort()
     selection?.close()
     grid.clear()
     endDemo()
@@ -2628,7 +2735,7 @@ async function configure(options, notify = true) {
             !shouldTakeOver({
               phase: session.state.phase,
               countdownMs: session.state.countdownMs,
-              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser || session.task?.observing),
+              navigation: Boolean(session.task?.navigation || session.task?.backgroundBrowser || session.task?.observing || session.task?.choosingTarget),
               guide: Boolean(session.config.guide),
               moveTakeover: Boolean(session.config.moveTakeover),
               onPanel,
@@ -2972,7 +3079,7 @@ function register() {
   // Bind a successful image test to this exact connection without retaining the key.
   const localProbeId = ({ provider, baseUrl, model, token }) =>
     digest(JSON.stringify([provider, baseUrl, model, token]))
-  let discovering = null
+  let discovering = null, localGuide
   const valid = (e) =>
     !win.isDestroyed() &&
     e.sender === win.webContents &&
@@ -3159,6 +3266,39 @@ function register() {
           if (data === 'openrouter') await shell.openExternal('https://openrouter.ai/keys')
           if (data === 'nvidia') await shell.openExternal('https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b')
           break
+        case 'cancelLocalGuide':
+          localGuide?.abort()
+          return
+        case 'localGuide': {
+          if (localGuide || control || selecting || session.task || sharedLive) throw Error('请先结束当前任务')
+          const { signal } = localGuide = new AbortController()
+          try {
+            return await guideLocalModel(data, signal, {
+              sample: () => sampleToolbar(electron.nativeImage),
+              async choose({ ram, disk, vram, unified }, choices, status) {
+                const info = [
+                  'RAM ' + ram.toFixed(1) + ' GiB · ' + (unified ? 'Unified' : vram ? 'VRAM ' + vram.toFixed(1) + ' GiB' : 'VRAM ?') +
+                    ' · Disk ~' + disk.toFixed(1) + ' GB',
+                  'Qwen3-VL 2B / 4B / 8B · ~1.9 / 3.3 / 6.2 GB',
+                  ...(!choices.length ? fittingTiers({ ram, disk }).map(c => c.tag + ' · ' + c.use) : []),
+                  ...choices.map(c => c.model + ' · ' + c.use + ' · ' + (c.gpu ? 'GPU' : 'CPU') + ' · ~' + c.gb + ' GB'),
+                  status === 'unavailable' ? 'Start the local service manually · 请手动启动本机服务' :
+                    choices.length ? 'Test a synthetic toolbar only · 仅测试合成工具栏，下载将联网' :
+                      'Free memory or disk, or load a small local model · 请释放内存或磁盘，或手动加载小模型',
+                ]
+                const { response } = await dialog.showMessageBox(win, {
+                  message: data + ' · Available resources / 可用资源', detail: info.join('\n'),
+                  buttons: ['Cancel', ...choices.map(c => (c.download ? 'Download + test ' : 'Test ') + c.model)],
+                  defaultId: 0, cancelId: 0, signal,
+                })
+                if (control || selecting || session.task || sharedLive) return -1
+                return response - 1
+              },
+            })
+          } finally {
+            localGuide = null
+          }
+        }
         case 'discoverLocalModels':
           if (control || selecting) throw Error('请先退出桌面控制')
           if (!discovering) {
@@ -3323,12 +3463,27 @@ function register() {
             supersedeSpeech()
             return session.startTutorial(tutorial.title, tutorialReader(tutorial))
           }
+          if (typeof data === 'string' && /^\s*\/target\b/i.test(data)) {
+            const args = data.trim().match(/^\/target\s+([^|\r\n]{1,80})\|([^|\r\n]{1,160})$/i)
+            if (!args || op !== 'submit' || !control || sharedLive || selecting || mic || ptt.isActive())
+              throw Error('/target Save | right panel')
+            supersedeSpeech()
+            return session.submitTarget(args[1].trim(), args[2].trim())
+          }
           if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
           if (typeof data === 'string' && /^\s*\/undo\b/i.test(data)) {
             if (data.trim().toLowerCase() !== '/undo' || op !== 'submit') throw Error('请输入 /undo')
             return await undoLast()
           }
+          if (typeof data === 'string' && /^\s*\/mcp\b/i.test(data)) {
+            if (op !== 'submit' || session.task || sharedLive) throw Error('请先结束当前任务或实时会话')
+            return await manageMcp(data.trim().slice(4).trim().toLowerCase())
+          }
           if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
+          if (typeof data === 'string' && /^\s*\/notes-search\b/i.test(data)) {
+            if (op !== 'submit') throw Error('请在单次模式使用')
+            return await backgroundNotes(data.trim().slice('/notes-search'.length).trim())
+          }
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
             const { region, ocrLang } = session.config
             const owner = control
@@ -3349,6 +3504,13 @@ function register() {
               if (electron.Notification.isSupported()) new electron.Notification({ title: 'Open Skydive', body }).show()
               return body
             })
+          }
+          if (typeof data === 'string' && /^\s*\/budget\b/i.test(data)) {
+            if (op !== 'submit' || sharedLive || session.config.mode !== 'vision' || mic || ptt.isActive())
+              throw Error('请在单次或双脑视觉模式下用文字设置任务预算')
+            const options = parseBudget(data)
+            supersedeSpeech()
+            return session.budgetCommand(options)
           }
           if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
             const live = sharedLive
@@ -3459,15 +3621,29 @@ function register() {
             const settings = session.config
             const connection = config
             const slot = settings.modelSlot
-            if (settings.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(slot) || settings.localOcr)
+            const handoff = data.handoff === true
+            if (!handoff && (settings.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(slot) || settings.localOcr))
               throw Error('Select a Single vision connection (Responses or Chat) with OCR off')
-            const provider = selectModel(config, slot)
+            const provider = handoff ? null : selectModel(config, slot)
             if (settings.brain === 'dual' || settings.desktop || process.platform === 'linux')
               throw Error('Use Single on the practice canvas on macOS or Windows')
             windowViewer = windowShare({
               sources: options => electron.desktopCapturer.getSources(options),
               ownId: win.getMediaSourceId(), bitmap: electron.nativeImage,
-              plan: nativePlanner(slot, provider), model: provider.model,
+              plan: handoff ? null : nativePlanner(slot, provider),
+              model: handoff ? 'Codex' : provider.model,
+              handoff: handoff && {
+                async choose() {
+                  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+                    title: 'Codex · 选择可信项目', properties: ['openDirectory'],
+                  })
+                  return canceled ? null : realpathSync(filePaths[0])
+                },
+                async send(project, prompt, frame, signal) {
+                  if (realpathSync(project) !== project) throw Error('项目路径已变化')
+                  return handoffToCodex(project, prompt, frame, signal)
+                },
+              },
               allowed: () => {
                 checkDesktopStart()
                 return !control && !sharedLive && !selecting && !session.task && !mic && !ptt.isActive() &&

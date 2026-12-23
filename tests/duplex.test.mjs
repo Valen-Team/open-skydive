@@ -588,3 +588,88 @@ test('discarding an echo restores the watchdog for an earlier pending final', as
     assert.equal(session.voiceHold, null)
   }
 })
+
+test('offline paused follow-up continuation releases its acoustic guard and 20s watchdog', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const scenario of ['complete', 'mismatch']) {
+    const events = []
+    let releases = 0
+    let guardActive = true
+    let owner = { id: 'task-1', runId: 1 }
+    const turns = new SpeechTurns({
+      preview: { partial: (text) => events.push('preview:' + text), cancel: () => events.push('clear') },
+      takeover: () => events.push('takeover'),
+      transcript: () => {},
+      timing: () => {},
+      holdInput: () => () => releases++,
+      followUpOwner: () => owner,
+      submit: (text, route) => events.push(['submit', text, route]),
+      stop: () => events.push('stop'),
+    })
+
+    // Seed a pending paused follow-up repair prefix.
+    turns.local('Click Sunset, actually click', true)
+    assert.ok(turns.followUp)
+    events.length = 0
+
+    if (scenario === 'mismatch') owner = { id: 'task-2', runId: 2 }
+
+    // Offline onset creates this.acoustic with a 20s offlineWatchdogMs timer.
+    assert.equal(turns.onset(() => guardActive, { streaming: false, onsetId: 1 }), true)
+    assert.ok(turns.acoustic)
+
+    // Complete or drop the follow-up via offline final.
+    turns.local('Sunrise', true, { offline: true, onsetId: 1 })
+    assert.equal(turns.acoustic, null, scenario)
+    assert.equal(turns.followUp, null, scenario)
+    assert.equal(releases, 1, scenario)
+    if (scenario === 'complete') assert.deepEqual(events, [['submit', 'click Sunrise', undefined]])
+    else assert.deepEqual(events, [])
+
+    // Start an active turn on a new command; the 20s watchdog must not fire expire()/reset().
+    owner = null
+    guardActive = false
+    const activeTurn = turns.begin()
+    turns.partial('Open Settings', activeTurn)
+    t.mock.timers.tick(20000)
+    assert.equal(turns.current, activeTurn, scenario)
+    assert.equal(turns.discardSegment, false, scenario)
+    turns.finish(activeTurn, 'Open Settings')
+    assert.deepEqual(events.at(-1), ['submit', 'Open Settings', undefined], scenario)
+
+    // A subsequent offline segment without a fresh onset must not be dropped by a stale !guard.active().
+    turns.local('Click Help', true, { offline: true, onsetId: 2 })
+    assert.equal(turns.discardSegment, false, scenario)
+    assert.deepEqual(events.at(-1), ['submit', 'Click Help', undefined], scenario)
+  }
+})
+
+test('offline paused follow-up does not drop a subsequent offline segment when prior guard becomes inactive', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const events = []
+  let guardActive = true
+  let owner = { id: 'task-1', runId: 1 }
+  const turns = new SpeechTurns({
+    preview: { partial() {}, cancel() {} },
+    takeover() {},
+    transcript() {},
+    timing() {},
+    followUpOwner: () => owner,
+    submit: (text) => events.push(text),
+    stop() {},
+  })
+
+  turns.local('Click Sunset, actually click', true)
+  assert.equal(turns.onset(() => guardActive, { streaming: false, onsetId: 1 }), true)
+  turns.local('Sunrise', true, { offline: true, onsetId: 1 })
+  assert.deepEqual(events, ['click Sunrise'])
+
+  // Prior task completes (guard predicate flips false) before the 20s timeout;
+  // a subsequent offline segment without a fresh onset must still submit.
+  owner = null
+  guardActive = false
+  turns.local('Open Settings', true, { offline: true, onsetId: 2 })
+  assert.deepEqual(events, ['click Sunrise', 'Open Settings'])
+  t.mock.timers.tick(20000)
+  assert.equal(turns.discardSegment, false)
+})

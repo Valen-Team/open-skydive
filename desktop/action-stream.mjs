@@ -501,7 +501,7 @@ export async function requestPlan(
   task,
   signal,
   send,
-  { protocol, resolveTag, prepare, buffered, optionalParams, mapCanvas, expiresAt = Infinity } = {},
+  { protocol, resolveTag, prepare, buffered, optionalParams, mapCanvas, expiresAt = Infinity, estimate } = {},
 ) {
   // A short ID is meaningful only in the observation that started this request.
   // Keep it across streaming, transport fallback and final JSON parsing.
@@ -526,7 +526,7 @@ export async function requestPlan(
   const request = async (stream) => {
     signal.throwIfAborted()
     if (axContext && (!axContext.active || axContext.consumed)) throw Error('无障碍观测已失效')
-    let record = task.activity?.request?.()
+    let record = task.activity?.request?.(estimate)
     const finish = (usage) => {
       record?.(usage)
       record = null

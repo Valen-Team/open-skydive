@@ -255,10 +255,16 @@ export function macAxApi() {
     const bundleSel = sel('bundleIdentifier')
     const utf8Sel = sel('UTF8String')
     if (runningApp) {
-      bundleIdForPid = (pid) => {
+      const executableSel = sel('executableURL'), pathSel = sel('path')
+      bundleIdForPid = (pid, requiredPath) => {
         const pool = poolPush()
         try {
           const target = lookup(runningApp, lookupSel, pid)
+          if (requiredPath) {
+            const url = target && objMsg(target, executableSel)
+            const path = url && objMsg(url, pathSel)
+            if (!path || utf8Msg(path, utf8Sel) !== requiredPath) return ''
+          }
           const bundle = target && objMsg(target, bundleSel)
           return bundle ? utf8Msg(bundle, utf8Sel) || '' : ''
         } finally {
@@ -361,6 +367,13 @@ export function macAxApi() {
       const out = [null]
       const err = copyAttr(elem, key(attrName), out)
       return err !== AX_ERR_SUCCESS || !out[0] ? { err, value: null } : { err: AX_ERR_SUCCESS, ...decodeAttr(out[0]) }
+    },
+    bundleIdForPid,
+    setSearchValue(elem, query) {
+      const value = strCreate(null, query, UTF8)
+      if (!value) return false
+      try { return setAttr(elem, key('AXValue'), value) === AX_ERR_SUCCESS }
+      finally { release(value) }
     },
     raiseWindow(elem) {
       return perform(elem, key('AXRaise')) === AX_ERR_SUCCESS

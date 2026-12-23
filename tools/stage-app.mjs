@@ -39,6 +39,7 @@ const sources = {
     'app-preferences.mjs',
     'ax-linux.mjs',
     'ax-macos.mjs',
+    'notes-search.mjs',
     'ax-windows.mjs',
     'windows-input-verifier.mjs',
     'window-layout.mjs',
@@ -46,6 +47,9 @@ const sources = {
     'ax.mjs',
     'background-browser.mjs',
     'bridge.mjs',
+    'start.mjs',
+    'mcp.mjs',
+    'mcp-clients.mjs',
     'capture.mjs',
     'window-share.mjs',
     'chat-vision.mjs',
@@ -55,6 +59,7 @@ const sources = {
     'control.mjs',
     'control-index.mjs',
     'control-numbers.mjs',
+    'narrow-target.mjs',
     'demonstration.mjs',
     'deepseek-vision.mjs',
     'decision-answer.mjs',
@@ -86,6 +91,7 @@ const sources = {
     'jev-decision.mjs',
     'landmarks.mjs',
     'local-discovery.mjs',
+    'local-guide.mjs',
     'selection.mjs',
     'setup.mjs',
     'single-instance.mjs',
@@ -228,7 +234,7 @@ export function stageApp(target, app, options = {}) {
     env = process.env,
   } = options || {}
   const { name, productName, version, license, type, main } = manifest
-  if (!/^\d+\.\d+\.\d+$/.test(version) || lock[''].version !== version || main !== 'desktop/main.mjs')
+  if (!/^\d+\.\d+\.\d+$/.test(version) || lock[''].version !== version || main !== 'desktop/start.mjs')
     throw Error('Unexpected package metadata or stale lockfile')
   const native = realpathSync(process.env.SKYDIVE_NATIVE_MODULES || modules)
   const koffi = '@koromix/koffi-' + target

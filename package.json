@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "description": "Steer a desktop with speech, text and live annotations.",
   "type": "module",
-  "main": "desktop/main.mjs",
+  "main": "desktop/start.mjs",
   "bin": {
     "open-skydive-mcp": "./desktop/mcp.mjs"
   },

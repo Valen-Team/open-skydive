@@ -68,7 +68,18 @@ export function rankLocalModels(models) {
   })
 }
 
-function loopbackGet(service, signal) {
+export function ollamaInventory(signal) {
+  return loopbackRequest(LOCAL_SERVICES[0], AbortSignal.any([signal, AbortSignal.timeout(3000)]))
+}
+
+export function localModelPost(provider, path, body, signal) {
+  const service = LOCAL_SERVICES.find(s => s.provider === provider)
+  if (!service || !(path === '/v1/chat/completions' || (provider === 'ollama' && path === '/api/pull')))
+    throw Error('Invalid local model operation')
+  return loopbackRequest({ ...service, path }, signal, JSON.stringify(body))
+}
+
+function loopbackRequest(service, signal, payload) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason || Error('aborted'))
@@ -89,9 +100,9 @@ function loopbackGet(service, signal) {
         host: service.host,
         port: service.port,
         path: service.path,
-        method: 'GET',
+        method: payload ? 'POST' : 'GET',
         agent: false,
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', ...(payload && { 'Content-Type': 'application/json' }) },
       },
       (res) => {
         resRef = res
@@ -130,7 +141,7 @@ function loopbackGet(service, signal) {
     }
     signal.addEventListener('abort', onAbort, { once: true })
     req.on('error', () => done(Error('network')))
-    req.end()
+    req.end(payload)
   })
 }
 
@@ -205,7 +216,7 @@ async function probeService(service, { send, timeoutMs, signal }) {
   try {
     const data = send
       ? await fetchViaCustomTransport(send, service, combined)
-      : await loopbackGet(service, combined)
+      : await loopbackRequest(service, combined)
     const models = parseServiceModels(service.provider, data)
     if (!models) {
       return {
