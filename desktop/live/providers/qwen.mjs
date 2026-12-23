@@ -71,7 +71,7 @@ export class QwenRealtime {
 
   bind(live, write, fail) {
     this.live = live
-    this.pendingStarts = []
+    this.inFlight = null
     this.pendingCommits = []
     this.fail = fail
     this.paused = null
@@ -151,6 +151,7 @@ export class QwenRealtime {
   }
 
   dispose() {
+    this.inFlight = null
     this.reset()
     this.clearPaused()
     this.lastGoal = ''
@@ -159,7 +160,6 @@ export class QwenRealtime {
 
   interrupt() {
     const active = this.request
-    if (active && !active.id) active.cancelled = true
     const buffered = this.buffered
     const callId = this.callId
     const wasSpeaking = Boolean(this.live?.speaking)
@@ -215,7 +215,7 @@ export class QwenRealtime {
           output: JSON.stringify(formatToolOutcome(outcome)),
         })
       }
-      if (active?.id) this.emit('response.cancel', { response_id: active.id })
+      if (active?.id) this.emit('response.cancel', {})
       if (buffered) this.emit('input_audio_buffer.clear', {})
     } catch {
       this.fail('Qwen Live 连接已断开')
@@ -414,9 +414,19 @@ export class QwenRealtime {
       if (!this.video || !this.live.frameContext?.reliable) throw Error('没有可用的共享画面，请重新下令')
     }
     signal.throwIfAborted()
+    // Qwen cancels the current response. Keep the wire slot until response.done,
+    // even when a newer turn has superseded it before response.created.
+    this.request = { text, recording }
+    this.responseTimer = setTimeout(() => this.fail('Qwen Live 响应超时，已停止'), 45000)
+    this.responseTimer.unref?.()
+    if (!this.inFlight) this.#startResponse()
+  }
+
+  #startResponse() {
+    const { text, recording } = this.request
+    this.request = {}
     // Screen-only follow-ups commit silence too. Preserve their FIFO slots,
     // including cancelled requests, so a late transcript cannot unlock input.
-    this.request = {}
     if (this.buffered) {
       if (this.inputMode === 'microphone') this.pendingCommits.push(recording ? this.request : null)
       this.emit('input_audio_buffer.commit', {})
@@ -424,12 +434,8 @@ export class QwenRealtime {
     this.buffered = this.video = false
     this.frameCount = 0
     if (text) this.item({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] })
-    // response.created has no client event ID. Preserve FIFO slots for
-    // interrupted requests so their late events cannot bind to a new turn.
-    this.pendingStarts.push(this.request)
     this.emit('response.create', { response: {} })
-    this.responseTimer = setTimeout(() => this.fail('Qwen Live 响应超时，已停止'), 45000)
-    this.responseTimer.unref?.()
+    this.inFlight = this.request
   }
 
   receive(event) {
@@ -448,18 +454,32 @@ export class QwenRealtime {
       return content({ inputTranscription: { text: event.transcript } })
     }
     if (type === 'response.created') {
-      const pending = this.pendingStarts.shift()
-      if (pending && pending === this.request) {
-        if (!event.response?.id) return { error: true }
-        pending.id = event.response.id
-      } else if (pending?.cancelled && event.response?.id && this.live.ready && !this.live.closed) {
+      if (!this.inFlight || this.inFlight.id) return
+      if (!event.response?.id) return { error: true }
+      this.inFlight.id = event.response.id
+      if (this.inFlight !== this.request && this.live.ready && !this.live.closed) {
         try {
-          this.emit('response.cancel', { response_id: event.response.id })
+          this.emit('response.cancel', {})
         } catch {
           this.fail('Qwen Live 连接已断开')
         }
       }
       return
+    }
+    if (type === 'response.done' && this.inFlight?.id && event.response?.id === this.inFlight.id) {
+      const retired = this.inFlight !== this.request
+      this.inFlight = null
+      if (retired) {
+        // Never deliver an interrupted turn's output, even if completion raced cancellation.
+        if (this.request && this.live.ready && !this.live.closed) {
+          try {
+            this.#startResponse()
+          } catch {
+            this.fail('Qwen Live 发送失败')
+          }
+        }
+        return
+      }
     }
     if (!this.request?.id || (event.response_id ?? event.response?.id) !== this.request.id) return
     if (type === 'response.audio.delta')

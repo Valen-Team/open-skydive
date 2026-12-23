@@ -65,6 +65,7 @@ class Socket extends EventEmitter {
   readyState = 1
   bufferedAmount = 0
   sent = []
+  autoCancel = true
   constructor(url, { headers }) {
     super()
     assert.equal(headers.Authorization, 'Bearer test-only')
@@ -74,11 +75,15 @@ class Socket extends EventEmitter {
     const event = JSON.parse(data)
     this.sent.push(event)
     if (event.type === 'response.create') this.emit('next')
+    if (event.type === 'response.cancel' && this.autoCancel && this.activeId)
+      void this.deliver('response.done', { response: { id: this.activeId, status: 'cancelled', output: [] } })
   }
   close() {
     this.readyState = 3
   }
   async deliver(type, fields = {}) {
+    if (type === 'response.created') this.activeId = fields.response.id
+    if (type === 'response.done' && fields.response.id === this.activeId) this.activeId = null
     this.emit('message', JSON.stringify({ type, ...fields }))
     await tick()
   }
@@ -925,59 +930,66 @@ test('#179: records strict event ordering (interruption -> audio stop -> last na
   assert.deepEqual(events, ['audio_stop', 'interruption', 'proposal:c-fresh', 'native_input:600'])
 })
 
-test('Qwen waits for the matching recording before allowing microphone proposals', async (t) => {
-  const { live, socket, finish, call, results } = await connect(t, {
-    onProposeActions: () => assert.fail('Unattributed speech reached proposal review'),
-  }, 'microphone')
-  assert.equal(socket.sent[0].session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
-  live.setMicActive(true)
+test('early interrupt serializes replacement after the matching response.done', async (t) => {
+  let proposals = 0
+  const { live, socket, finish, call } = await connect(t, { onProposeActions: () => proposals++ })
+  socket.autoCancel = false
   live.setScreenSharing(true)
-  for (const id of ['first', 'second']) {
-    live.pushAudio(new Float32Array(1600).fill(0.1))
-    live.pushAudio(new Float32Array(12800))
-    await tick()
-    await socket.deliver('input_audio_buffer.committed', { item_id: id })
-    await socket.deliver('response.created', { response: { id } })
-    await socket.deliver('conversation.item.input_audio_transcription.completed', {
-      item_id: 'first', transcript: id === 'first' ? 'Which one did you click?' : 'Click Save',
-    })
-    await finish(id, [call('call-' + id)])
-    assert.equal(results().at(-1).reason, 'read_only_followup')
-  }
-})
-
-test('early interrupt before response.created cancels the orphaned response when its ID arrives', async (t) => {
-  const { live, socket, finish } = await connect(t)
-  live.setScreenSharing(true)
-
-  // Case 1: explicit interrupt before response.created arrives.
+  const events = () => socket.sent.filter((e) => e.type.startsWith('response.')).map((e) => e.type)
   await live.protocol.submit('First request')
-  assert.equal(socket.sent.at(-1).type, 'response.create')
   live.interrupt('user_interrupt')
-  assert.equal(
-    socket.sent.filter((e) => e.type === 'response.cancel').length,
-    0,
-    'cannot cancel before server assigns a response ID',
-  )
-  await socket.deliver('response.created', { response: { id: 'orphan-1' } })
-  const cancels1 = socket.sent.filter((e) => e.type === 'response.cancel')
-  assert.equal(cancels1.length, 1)
-  assert.equal(cancels1[0].response_id, 'orphan-1')
-
-  // Case 2: superseding submit() before the first response.created arrives.
   await live.protocol.submit('Superseded request')
   await live.protocol.submit('Replacement request')
-  await socket.deliver('response.created', { response: { id: 'orphan-2' } })
-  const cancels2 = socket.sent.filter((e) => e.type === 'response.cancel')
-  assert.equal(cancels2.length, 2)
-  assert.equal(cancels2[1].response_id, 'orphan-2')
+  assert.deepEqual(events(), ['response.create'])
+  await socket.deliver('response.created', { response: { id: 'orphan' } })
+  assert.deepEqual(events(), ['response.create', 'response.cancel'])
+  assert.equal(Object.hasOwn(socket.sent.at(-1), 'response_id'), false)
+  await socket.deliver('response.created', { response: { id: 'orphan' } })
+  await finish('unrelated', [])
+  assert.deepEqual(events(), ['response.create', 'response.cancel'])
   assert.equal(live.protocol.request.id, undefined)
 
-  await socket.deliver('response.created', { response: { id: 'current-2' } })
-  assert.equal(live.protocol.request.id, 'current-2')
-  await finish('current-2', [])
+  // Completion can race cancellation. Ignore its tool, then start only the newest turn.
+  await finish('orphan', [call('late')])
+  assert.equal(proposals, 0)
+  assert.deepEqual(events(), ['response.create', 'response.cancel', 'response.create'])
+  const messages = socket.sent.filter((e) => e.item?.type === 'message')
+  assert.deepEqual(messages.map((e) => e.item.content[0].text), ['First request', 'Replacement request'])
+  await socket.deliver('response.created', { response: { id: 'current' } })
+  assert.equal(live.protocol.request.id, 'current')
+  await finish('current', [])
   assert.equal(live.ready, true)
   assert.equal(live.protocol.busy, false)
+})
+
+test('interrupting a queued replacement drops it even if the original cancellation arrives late', async (t) => {
+  const { live, socket, start, finish } = await connect(t)
+  socket.autoCancel = false
+  live.setScreenSharing(true)
+  await start('first')
+  await live.protocol.submit('Replacement')
+  assert.equal(socket.sent.filter((e) => e.type === 'response.cancel').length, 1)
+  live.interrupt('user_interrupt')
+  await finish('first', [])
+  assert.equal(socket.sent.filter((e) => e.type === 'response.create').length, 1)
+  assert.equal(live.protocol.busy, false)
+  await start('fresh')
+  assert.equal(live.protocol.request.id, 'fresh')
+  await finish('fresh', [])
+})
+
+test('a failed response.create does not block the next request', async (t) => {
+  const { live, socket, start, finish } = await connect(t)
+  const send = socket.send.bind(socket)
+  socket.send = (raw) => {
+    if (JSON.parse(raw).type === 'response.create') throw Error('write failed')
+    send(raw)
+  }
+  await assert.rejects(live.protocol.submit('First'), /发送失败/)
+  socket.send = send
+  await start('next')
+  assert.equal(live.protocol.request.id, 'next')
+  await finish('next', [])
 })
 
 test('QwenRealtime.send catches setup, video, and audio write/congestion failures without mutating state', async (t) => {
@@ -1065,5 +1077,26 @@ test('QwenRealtime.send catches setup, video, and audio write/congestion failure
     const speech = new Float32Array(1600).fill(0.1)
     assert.equal(live.pushAudio(speech), false)
     assert.deepEqual(observed, [{ reason: 'Qwen Live 发送失败', busy: false, recording: false }])
+  }
+})
+
+test('Qwen waits for the matching recording before allowing microphone proposals', async (t) => {
+  const { live, socket, finish, call, results } = await connect(t, {
+    onProposeActions: () => assert.fail('Unattributed speech reached proposal review'),
+  }, 'microphone')
+  assert.equal(socket.sent[0].session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
+  live.setMicActive(true)
+  live.setScreenSharing(true)
+  for (const id of ['first', 'second']) {
+    live.pushAudio(new Float32Array(1600).fill(0.1))
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    await socket.deliver('input_audio_buffer.committed', { item_id: id })
+    await socket.deliver('response.created', { response: { id } })
+    await socket.deliver('conversation.item.input_audio_transcription.completed', {
+      item_id: 'first', transcript: id === 'first' ? 'Which one did you click?' : 'Click Save',
+    })
+    await finish(id, [call('call-' + id)])
+    assert.equal(results().at(-1).reason, 'read_only_followup')
   }
 })
