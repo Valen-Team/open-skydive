@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { deflateSync } from 'node:zlib'
+import manifest from '../package.json' with { type: 'json' }
 import {
   ACTION_OUTPUT_SCHEMA,
   ALLOWED_ITEM_TYPES,
@@ -964,6 +965,7 @@ test('Codex blocks non-OpenAI routes, non-ChatGPT auth and changed thread settin
   const env = { CODEX_HOME: 'temp', PATH: 'bin', OPENAI_BASE_URL: 'http://127.0.0.1', OPENAI_API_KEY: 'fake', NODE_OPTIONS: 'fake' }
   assert.equal(await probeCodex({ binary: 'mock', image: BLUE_PNG, spawn: fake.spawn, env }), 'vision')
   assert.deepEqual(fake.spawns[0].env, { CODEX_HOME: 'temp', PATH: 'bin' })
+  assert.equal(fake.spawns[0].received.find((m) => m.method === 'initialize').params.clientInfo.version, manifest.version)
   assert.equal(fake.spawns[0].received.find((m) => m.method === 'thread/start').params.modelProvider, 'openai')
 
   // On POSIX, isolate HOME to the empty cwd while pinning CODEX_HOME to the real Codex profile.

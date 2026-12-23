@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, posix } from 'node:path'
 import { promisify } from 'node:util'
+import manifest from '../package.json' with { type: 'json' }
 import { parseResult } from '../src/actions.mjs'
 import { isCodexEffort } from '../src/openai-models.mjs'
 import {
@@ -753,7 +754,7 @@ export function closeAllCodexServers() {
 
 async function openIsolatedServer({ binary, spawn = spawnChild, env = process.env, platform, signal, timeoutMs = 12000 } = {}) {
   const initParams = {
-    clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: '0.6.3' },
+    clientInfo: { name: 'open-skydive', title: 'Open Skydive', version: manifest.version },
     capabilities: { experimentalApi: false },
   }
 

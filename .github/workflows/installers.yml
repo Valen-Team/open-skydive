@@ -387,15 +387,24 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      # Do not merge the unsigned SignPath input into the final release.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: linux-installers
           path: out
-          pattern: '{linux-installers,mac-installers,windows-installer}'
-          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-installer
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-installers
+          path: out
       - name: Build release manifest, standalone HTML and checksums
         run: |
           version="$(node -p "require('./package.json').version")"
           test "v${version}" = "$GITHUB_REF_NAME"
+          test -s "out/Open-Skydive-${version}-windows-x64.exe.sha256"
           npm run build:demo
           node tools/release-manifest.mjs out --version "$version" --repo "$GITHUB_REPOSITORY"
           (cd out && sha256sum -c SHA256SUMS.txt)
