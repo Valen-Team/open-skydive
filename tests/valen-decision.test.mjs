@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
 import { askValen, locateWithValen, planValen, queryValen } from '../desktop/valen-decision.mjs'
 import { createGoalVerifier, planWithGoalCheck } from '../desktop/goal-check.mjs'
+import { Activity, TaskBudget } from '../src/activity.mjs'
 import { needsReview } from '../src/actions.mjs'
 import { Session } from '../src/session.mjs'
 
@@ -591,4 +592,221 @@ test('locateWithValen requires target to be a non-empty string without object co
   assert.equal(sentInstructions, 'Save button')
   assert.equal(located.x, 200)
   assert.equal(located.y, 300)
+})
+
+test('planValen formats revised object goals, enforces mark/type revision rules, and rejects non-goal objects', async () => {
+  const provider = selectModel(loadConfig('/missing', {}), 'valen')
+  const signal = new AbortController().signal
+  const clickPayload = async () => ({
+    ok: true,
+    json: async () => ({
+      answers: [
+        { name: 'target', type: 'bbox', bbox: [0.2, 0.2, 0.4, 0.3], point: [0.3, 0.25], confidence: 0.92 },
+        { name: 'intent', type: 'choice', choice: 'click' },
+        { name: 'risky', type: 'predicate', probability: 0.05 },
+      ],
+    }),
+  })
+
+  // Round 1 + post-action verification with a revised object goal must never serialize "[object Object]".
+  const seenBodies = []
+  const revisedGoal = { originalRequest: 'Click Save', revisions: ['Click Cancel instead'] }
+  await planValen(provider, { goal: revisedGoal, config: { desktop: true } }, IMAGE, signal, async (_url, init) => {
+    seenBodies.push(JSON.parse(init.body))
+    return clickPayload()
+  })
+  await planValen(
+    provider,
+    { goal: revisedGoal, history: [{ name: 'click', x: 300, y: 250 }], config: { desktop: true } },
+    IMAGE,
+    signal,
+    async (_url, init) => {
+      seenBodies.push(JSON.parse(init.body))
+      return {
+        ok: true,
+        json: async () => ({
+          answers: [{ name: 'completed', type: 'predicate', probability: 0.95 }],
+        }),
+      }
+    },
+  )
+  assert.equal(seenBodies.length, 2)
+  for (const body of seenBodies) {
+    const raw = JSON.stringify(body)
+    assert.doesNotMatch(raw, /\[object Object\]/)
+    assert.match(raw, /Click Save/)
+    assert.match(raw, /Click Cancel instead/)
+  }
+
+  // Revising a click goal to a Chinese mark goal must enforce mark and label with the latest revision.
+  const revisedToMark = await planValen(
+    provider,
+    { goal: { originalRequest: '点击保存', revisions: ['圈出取消按钮'] }, config: { desktop: true } },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.equal(revisedToMark[0].name, 'mark')
+  assert.equal(revisedToMark[0].label, '圈出取消按钮')
+
+  // Revising only the target of a mark goal preserves mark safeguard; explicitly switching to click allows click.
+  const keepMark = await planValen(
+    provider,
+    { goal: { originalRequest: 'Circle Save', revisions: ['Use Cancel instead'] }, config: { desktop: true } },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.equal(keepMark[0].name, 'mark')
+
+  const multiRevisionMark = await planValen(
+    provider,
+    {
+      goal: { originalRequest: 'Click Save', revisions: ['Circle the Open button', 'Use Cancel instead'] },
+      config: { desktop: true },
+    },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.equal(multiRevisionMark[0].name, 'mark')
+
+  const switchToClick = await planValen(
+    provider,
+    { goal: { originalRequest: 'Circle Save', revisions: ['Click Cancel instead'] }, config: { desktop: true } },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.equal(switchToClick[0].name, 'click')
+
+  // Quoted type text prefers the latest revision and falls back to the original request when only the target changed.
+  const replacedType = await planValen(
+    provider,
+    {
+      goal: { originalRequest: 'Click search then type "old"', revisions: ['Actually type "new"'] },
+      config: { desktop: true },
+    },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.deepEqual(replacedType.map((a) => a.name), ['click', 'type'])
+  assert.equal(replacedType[1].text, 'new')
+
+  const keptType = await planValen(
+    provider,
+    {
+      goal: { originalRequest: 'Click search then type "hello"', revisions: ['Use the top search box instead'] },
+      config: { desktop: true },
+    },
+    IMAGE,
+    signal,
+    clickPayload,
+  )
+  assert.deepEqual(keptType.map((a) => a.name), ['click', 'type'])
+  assert.equal(keptType[1].text, 'hello')
+
+  // Empty or non-goal objects must be rejected rather than coerced.
+  let calls = 0
+  for (const badGoal of [null, undefined, '', '   ', {}, { originalRequest: '  ', revisions: [] }, 42]) {
+    await assert.rejects(
+      planValen(provider, { goal: badGoal, config: { desktop: true } }, IMAGE, signal, async () => {
+        calls++
+        return clickPayload()
+      }),
+      /请提供要执行的指令/,
+    )
+  }
+  assert.equal(calls, 0)
+})
+
+test('planValen settles activity timing and request callbacks on failed round-1 and post-action requests', async () => {
+  const provider = selectModel(loadConfig('/missing', {}), 'valen')
+  const signal = new AbortController().signal
+
+  for (const history of [[], [{ name: 'click', x: 500, y: 500 }]]) {
+    let now = 100
+    const activity = new Activity(() => (now += 25))
+    activity.budget = new TaskBudget({ unit: 'calls', limit: 3 }, () => {})
+
+    await assert.rejects(
+      planValen(provider, { goal: 'Click Save', history, activity, config: { desktop: true } }, IMAGE, signal, async () =>
+        new Response('', { status: 502 }),
+      ),
+      /HTTP 502/,
+    )
+    const report = activity.report()
+    assert.equal(report.requests.length, 1)
+    assert.equal(typeof report.requests[0].ms, 'number')
+    assert.ok(report.requests[0].ms >= 0)
+    assert.equal(report.requests[0].usage, null)
+  }
+
+  // Also verify settlement invokes TaskBudget's settle callback when a custom request hook is used.
+  let settledCount = 0
+  const activity = {
+    request: () => (usage) => {
+      settledCount++
+      assert.equal(usage, undefined)
+    },
+  }
+  await assert.rejects(
+    planValen(provider, { goal: 'Click Save', activity, config: { desktop: true } }, IMAGE, signal, async () => {
+      throw Error('network down')
+    }),
+    /连接失败/,
+  )
+  assert.equal(settledCount, 1)
+})
+
+test('askValen and queryValen abort stalled res.json() body reads on caller abort or 30s timeout and cancel the body', async (t) => {
+  const provider = selectModel(loadConfig('/missing', {}), 'valen')
+  const question = { name: 'ok', type: 'predicate', instructions: 'Ready?' }
+  const payload = { text: 'Status check', questions: [question] }
+  const makeStalled = () => {
+    const state = { cancelled: false }
+    return {
+      state,
+      send: async () => ({
+        ok: true,
+        bodyUsed: true,
+        body: { cancel: async () => { state.cancelled = true } },
+        json: () => new Promise(() => {}),
+      }),
+    }
+  }
+
+  // Caller abort during stalled body read in queryValen and askValen.
+  for (const run of [
+    (signal, send) => queryValen(provider, payload, signal, send),
+    (signal, send) => askValen({ text: 'Status check', questions: [question], signal, fetcher: send }),
+  ]) {
+    const controller = new AbortController()
+    const { state, send } = makeStalled()
+    const pending = run(controller.signal, send)
+    await new Promise((r) => setImmediate(r))
+    controller.abort(new DOMException('user stopped', 'AbortError'))
+    await assert.rejects(pending, { name: 'AbortError' })
+    assert.equal(state.cancelled, true)
+  }
+
+  // 30s timeout during stalled body read in queryValen and askValen.
+  for (const [run, expected] of [
+    [(send) => queryValen(provider, payload, new AbortController().signal, send), /30 秒内没有响应/],
+    [(send) => askValen({ text: 'Status check', questions: [question], fetcher: send }), { name: 'TimeoutError' }],
+  ]) {
+    const timeoutController = new AbortController()
+    const timeoutMock = t.mock.method(AbortSignal, 'timeout', () => timeoutController.signal)
+    const { state, send } = makeStalled()
+    try {
+      const pending = run(send)
+      await new Promise((r) => setImmediate(r))
+      timeoutController.abort(new DOMException('timed out', 'TimeoutError'))
+      await assert.rejects(pending, expected)
+      assert.equal(state.cancelled, true)
+    } finally {
+      timeoutMock.mock.restore()
+    }
+  }
 })

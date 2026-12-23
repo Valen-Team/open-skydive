@@ -6,9 +6,41 @@ export const DEFAULT_VALEN_MODEL = 'valen-2b'
 
 const MARK_INTENT =
   /^(?:(?:圈出|标出|指出|高亮|标注)|(?:circle|mark|highlight|point(?:\s+out)?|show\s+me)\b)/i
+const ACTION_OVERRIDE =
+  /\b(?:click|double[- ]?click|right[- ]?click|type|enter|write|press|open|submit|send)\b|点击|单击|双击|右键|输入|填入|打字|按下|打开|发送/i
 const TYPE_QUOTED =
   /(?:(?:\b(?:then\s+|and\s+)?(?:type|enter|write)\b|(?:输入|填入|打字))\s*(?:"([^"\u0000-\u001f\u007f]{1,500})"|'([^'\u0000-\u001f\u007f]{1,500})'|“([^”\u0000-\u001f\u007f]{1,500})”|「([^」\u0000-\u001f\u007f]{1,500})」|『([^』\u0000-\u001f\u007f]{1,500})』))/i
 const VALID_GESTURES = new Set(['click', 'doubleClick', 'rightClick'])
+
+function cancelBody(res) {
+  try {
+    return Promise.resolve(res.body?.cancel?.()).catch(() => {})
+  } catch {
+    return Promise.resolve()
+  }
+}
+
+async function readJson(res, signal) {
+  if (signal.aborted) {
+    await cancelBody(res)
+    throw signal.reason
+  }
+  let onAbort
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => {
+      void cancelBody(res)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  const reading = Promise.resolve().then(() => res.json())
+  reading.catch(() => {})
+  try {
+    return await Promise.race([reading, aborted])
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
+}
 
 export function decisionsUrl(base = DEFAULT_VALEN_URL) {
   const url = new URL(base)
@@ -57,9 +89,41 @@ function parseBox(ans) {
   }
 }
 
-function extractTypedText(goal) {
-  const m = TYPE_QUOTED.exec(goal)
-  return m ? m[1] || m[2] || m[3] || m[4] || m[5] || '' : ''
+function normalizeGoal(raw) {
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    return text ? { text, latest: text, requests: [text] } : null
+  }
+  if (!isPlainObject(raw)) return null
+  const original = typeof raw.originalRequest === 'string' ? raw.originalRequest.trim() : ''
+  const revisions = Array.isArray(raw.revisions)
+    ? raw.revisions.map((r) => (typeof r === 'string' ? r.trim() : '')).filter(Boolean)
+    : []
+  const requests = original ? [original, ...revisions] : revisions
+  if (!requests.length) return null
+  const latest = requests.at(-1)
+  const text =
+    revisions.length && original
+      ? `${original} (revisions in order, latest overrides conflicts: ${revisions.join('; ')})`
+      : requests.join('; ')
+  return { text, latest, requests }
+}
+
+function hasMarkIntent(requests) {
+  for (let i = requests.length - 1; i >= 0; i--) {
+    if (MARK_INTENT.test(requests[i])) return true
+    if (ACTION_OVERRIDE.test(requests[i])) return false
+  }
+  return false
+}
+
+function extractTypedText(requests) {
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const m = TYPE_QUOTED.exec(requests[i])
+    const text = m ? m[1] || m[2] || m[3] || m[4] || m[5] || '' : ''
+    if (text) return text
+  }
+  return ''
 }
 
 export async function askValen({
@@ -118,7 +182,7 @@ export async function askValen({
   }
   let data
   try {
-    data = await res.json()
+    data = await readJson(res, combined)
   } catch (e) {
     signal?.throwIfAborted()
     combined.throwIfAborted()
@@ -201,7 +265,7 @@ export async function queryValen(provider, { image, text, questions }, signal, s
       redirect: 'error',
       signal: combined,
     })
-    if (res.ok) data = await res.json()
+    if (res.ok) data = await readJson(res, combined)
     else await discardErrorBody(res)
   } catch (e) {
     signal?.throwIfAborted()
@@ -226,13 +290,24 @@ export async function planValen(provider, task, image, signal, send = fetch) {
   if (typeof image !== 'string' || !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(image)) {
     throw Error('Valen-Decision 截图无效')
   }
-  const goal = String(task?.goal || '').trim()
-  if (!goal) throw Error('请提供要执行的指令')
-  const record = task?.activity?.request?.()
+  const normalized = normalizeGoal(task?.goal)
+  if (!normalized) throw Error('请提供要执行的指令')
+  const { text: goal, latest, requests } = normalized
+  const callValen = async (...args) => {
+    const record = task?.activity?.request?.()
+    let usage
+    try {
+      const data = await queryValen(...args)
+      usage = data.usage
+      return data
+    } finally {
+      record?.(usage)
+    }
+  }
 
   if (Array.isArray(task?.history) && task.history.length > 0) {
     const doneSteps = task.history.map(describe).join('; ')
-    const data = await queryValen(
+    const data = await callValen(
       provider,
       {
         image,
@@ -248,7 +323,6 @@ export async function planValen(provider, task, image, signal, send = fetch) {
       signal,
       send,
     )
-    record?.(data.usage)
     const ans = data.answers.find((a) => a?.name === 'completed' && a?.type === 'predicate')
     const prob = validUnit(ans?.probability) ? ans.probability : 0
     return [
@@ -264,7 +338,7 @@ export async function planValen(provider, task, image, signal, send = fetch) {
 
   const extra = task?.config?.instructions ? ` (${String(task.config.instructions).trim()})` : ''
   const targetInstructions = `${goal}${extra}`.slice(0, 2000)
-  const data = await queryValen(
+  const data = await callValen(
     provider,
     {
       image,
@@ -294,18 +368,17 @@ export async function planValen(provider, task, image, signal, send = fetch) {
     signal,
     send,
   )
-  record?.(data.usage)
 
   const box = parseBox(data.answers.find((a) => a?.name === 'target' && a?.type === 'bbox'))
   const intent = data.answers.find((a) => a?.name === 'intent' && a?.type === 'choice')?.choice
   const riskyProb = data.answers.find((a) => a?.name === 'risky' && a?.type === 'predicate')?.probability
-  const guideOnly = Boolean(task?.config?.guide) || intent === 'mark' || MARK_INTENT.test(goal)
+  const guideOnly = Boolean(task?.config?.guide) || intent === 'mark' || hasMarkIntent(requests)
 
   if (!box || (!guideOnly && !VALID_GESTURES.has(intent)) || box.confidence < (guideOnly ? 0.12 : 0.15)) {
     return [action({ name: 'done', text: '未在当前画面找到匹配目标，请换个说法或手动操作' })]
   }
 
-  const label = cleanLabel(goal)
+  const label = cleanLabel(latest)
   if (guideOnly) {
     const mark = action({
       name: 'mark',
@@ -329,7 +402,7 @@ export async function planValen(provider, task, image, signal, send = fetch) {
 
   const primary = action({ name: intent, x: box.x, y: box.y, ...(review && { review }) })
   const list = [primary]
-  const typed = extractTypedText(goal)
+  const typed = extractTypedText(requests)
   if (typed) list.push(action({ name: 'type', text: typed }))
   return list
 }
