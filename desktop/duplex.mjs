@@ -326,7 +326,11 @@ export class SpeechTurns {
       // A label may sound like a standalone "Stop" or "Resume".
       if (guard && !queued && !intent && (repair || expectsLabel(text))) {
         guard.prefix = text
-        guard.wait = setTimeout(() => this.reset(), 1200)
+        clearTimeout(guard.wait)
+        guard.wait = setTimeout(() => {
+          if (this.acoustic === guard) this.reset()
+        }, 1200)
+        guard.wait.unref?.()
         return
       }
       const incomplete = unfinished(text) || amendSpeech(text).pending
@@ -348,6 +352,7 @@ export class SpeechTurns {
       // Never reinterpret a late suffix for a different task.
       if (final) {
         this.clearFollowUp()
+        this.takeGuard()?.release?.()
         this.transcript('', true)
       }
       return
@@ -358,7 +363,7 @@ export class SpeechTurns {
       if (!pending) {
         this.takeover()
         this.reset(true)
-      }
+      } else this.takeGuard()?.release?.()
       if (owner.runId !== runId || this.followUpOwner(text) !== owner) return
       text = continueSpeech(pending?.prefix, text)
       this.transcript(final ? '' : text, final)
