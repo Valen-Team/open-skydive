@@ -61,6 +61,7 @@ import {
 } from './virtual-pointer.mjs'
 import { defaultVisionSlot, loadConfig, modelMenu, selectModel } from './config.mjs'
 import { createOcrReader, resolveLabel, watchRegion } from './ocr.mjs'
+import { windowShare } from './window-share.mjs'
 import { screenRows, textPlan } from './text-model.mjs'
 import { inspectWalkthroughScreen, nativePlanner as createNativePlanner, supportsAxTree, verifyScreenGoal, visualReviewer } from './native-route.mjs'
 import { GuidedWalkthrough, isWalkthroughPauseCommand, isWalkthroughRequest, parseWalkthroughRevision, sanitizeWalkthroughProposal } from './walkthrough.mjs'
@@ -1376,7 +1377,16 @@ function speakState(state) {
   void tts.speakStatus(state, win)
 }
 
+let windowViewer
+function endWindowShare() {
+  if (!windowViewer) return
+  windowViewer.close()
+  windowViewer = null
+  send('windowClosed')
+}
+
 function escapeSession() {
+  endWindowShare()
   if (selecting) return
   stopLive('escape')
   stopSpeaking('escape')
@@ -2051,6 +2061,7 @@ function supersedeSpeech({ pause = false } = {}) {
 }
 
 function dispose({ keepSpeech = false } = {}) {
+  endWindowShare()
   pendingPortal?.abort()
   pendingPortal = null
   backgroundBrowser.cancel()
@@ -3110,6 +3121,32 @@ function register() {
             await shell.openExternal(data)
           }
           break
+        case 'windowShare': {
+          if (data.action === 'close') return endWindowShare()
+          if (data.action === 'list') {
+            endWindowShare()
+            const settings = session.config
+            const connection = config
+            const slot = settings.modelSlot
+            if (settings.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(slot) || settings.localOcr)
+              throw Error('Select a Single vision connection (Responses or Chat) with OCR off')
+            const provider = selectModel(config, slot)
+            if (settings.brain === 'dual' || settings.desktop || process.platform === 'linux')
+              throw Error('Use Single on the practice canvas on macOS or Windows')
+            windowViewer = windowShare({
+              sources: options => electron.desktopCapturer.getSources(options),
+              ownId: win.getMediaSourceId(), bitmap: electron.nativeImage,
+              plan: nativePlanner(slot, provider), model: provider.model,
+              allowed: () => {
+                checkDesktopStart()
+                return !control && !sharedLive && !selecting && !session.task && !mic && !ptt.isActive() &&
+                  !trayController?.captureBlocked() && settings === session.config && connection === config
+              },
+            })
+          }
+          if (!windowViewer) throw Error('Window sharing ended')
+          return await windowViewer.request(data)
+        }
         case 'trialRunScroll': {
           if (!control || control.closed || !session.config.desktop || session.config.dryRun || session.config.guide) {
             throw Error('请先开启真实桌面控制后再实际执行')
@@ -3131,6 +3168,7 @@ function register() {
           mark({ name: 'clear' })
           break
         case 'stop':
+          endWindowShare()
           pendingPortal?.abort()
           controlNumbers.invalidate('stopped')
           stopLive('stop')

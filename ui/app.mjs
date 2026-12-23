@@ -61,6 +61,8 @@ import {
   validateShortcutMap,
 } from '../src/shortcuts.mjs'
 
+import { openWindowPreview } from './window-preview.mjs'
+
 const $ = (id) => document.getElementById(id)
 const field = $('prompt')
 const revisionPrefix = pick('Revise: ', '改口：', 'Modificar: ')
@@ -1581,6 +1583,10 @@ async function continueLive(turn, revision) {
 
 async function submit(value) {
   if (!value.trim()) return
+  if (native && /^\s*\/window\b/i.test(value)) {
+    field.value = ''
+    return openWindowPreview(call).catch(report)
+  }
   if (liveRevision) {
     const revision = revisionText(value)
     if (value === field.value && revision) await continueLive(liveRevision, revision)
@@ -1787,6 +1793,9 @@ function event(op, data) {
   switch (op) {
     case 'state':
       render(data)
+      break
+    case 'windowClosed':
+      document.querySelector('#windowPreview')?.close()
       break
     case 'configured':
       configure(data)
