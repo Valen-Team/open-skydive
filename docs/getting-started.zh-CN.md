@@ -58,6 +58,7 @@
 - **Gemini Vision。** 粘贴 Google AI Studio 密钥后点 **测试连接**，内置 `gemini-helium`（默认）、`gemini-4-hydrogen`、`gemini-4-neon` 和 `gemini-4-carbon` 预设。也可以设置 `GEMINI_API_KEY` 和可选的 `GEMINI_MODEL`。
 - **Anthropic Claude、OpenRouter 和 NVIDIA NIM。** 使用 `ANTHROPIC_API_KEY`、`OPENROUTER_API_KEY` 或 v0.6.3 中的 **NVIDIA NIM** 视觉预设。
 - **本机模型（Ollama / LM Studio）：**
+  - **按硬件推荐本机模型。** 在更多设置中选择 Ollama 或 LM Studio。根据空闲内存、Apple 统一内存或可识别的 NVIDIA 空闲显存，以及主目录或 `OLLAMA_MODELS` 所在磁盘估算 [Qwen3-VL](https://ollama.com/library/qwen3-vl) 档位。实际存储位置、上下文和缓存会影响资源需求。可复用已安装模型，或确认 [Ollama 联网下载](https://docs.ollama.com/api/pull) 后测试合成蓝色按钮定位。取消会终止请求，缓存可能保留。不会读取真实桌面、启动服务或切换模型。通过后请检测并自行选用。
   - **手动设置。** 先在本机启动 Ollama 或 LM Studio，填入已安装的视觉模型 ID 并沿用预填本机地址，无需鉴权时密钥可留空。
   - **自动发现。** 在欢迎页依次点 **连接真实桌面 → 连接已有本机服务**，应用会只读探测 `127.0.0.1:11434`（Ollama）和 `127.0.0.1:1234`（LM Studio），不经过代理，不跟随重定向，也绝不代你下载模型或启停本机服务。点 **重新检测** 刷新，点 **验证并选用** 测试图片输入。在 **更多设置 → 模型连接** 中可点 **检测本机模型**。如需在本机处理，请使用本地部署的模型，选择 **单脑** 并关闭云端功能。开启远端 **双脑** 复核会把截图发给界面显示的复核方。
 - **ChatGPT / Codex 账号。** 在 v0.6.2 中需自行安装官方 Codex CLI，选择 **Codex（本机 CLI）** 后点 **登录 Codex 账号**。在 **v0.6.3** 中，选择 **使用 ChatGPT 账号** 可由用户手动触发 **准备官方登录组件**（按需下载固定版本的官方 Codex CLI 并校验 SHA-256，绝不修改系统 `PATH` 或 `~/.codex`）或 **离线导入组件包**，随后点 **登录 ChatGPT 账号**（若已登录则可直接 **沿用已有登录**）。测试会向 OpenAI 发送内置蓝方块图片和固定短文本。规划时，`codex app-server` 会把截图和任务上下文发往 Codex 服务，消耗账号额度。只读会话禁用外部工具、MCP、网页搜索和本地历史记录。暂不支持流式预览或 AX。已在 macOS 上验证 `codex-cli 0.172.0`，Windows 和 Linux 待验证。 在 **更多设置 → 模型连接** 中先选 Codex 模型，再从该模型支持的选项中选择 **Codex 推理强度**。

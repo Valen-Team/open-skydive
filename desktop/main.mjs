@@ -27,6 +27,7 @@ import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
 import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
+import { fittingTiers, guideLocalModel, sampleToolbar } from './local-guide.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
@@ -2968,7 +2969,7 @@ function register() {
   // Bind a successful image test to this exact connection without retaining the key.
   const localProbeId = ({ provider, baseUrl, model, token }) =>
     digest(JSON.stringify([provider, baseUrl, model, token]))
-  let discovering = null
+  let discovering = null, localGuide
   const valid = (e) =>
     !win.isDestroyed() &&
     e.sender === win.webContents &&
@@ -3155,6 +3156,39 @@ function register() {
           if (data === 'openrouter') await shell.openExternal('https://openrouter.ai/keys')
           if (data === 'nvidia') await shell.openExternal('https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b')
           break
+        case 'cancelLocalGuide':
+          localGuide?.abort()
+          return
+        case 'localGuide': {
+          if (localGuide || control || selecting || session.task || sharedLive) throw Error('请先结束当前任务')
+          const { signal } = localGuide = new AbortController()
+          try {
+            return await guideLocalModel(data, signal, {
+              sample: () => sampleToolbar(electron.nativeImage),
+              async choose({ ram, disk, vram, unified }, choices, status) {
+                const info = [
+                  'RAM ' + ram.toFixed(1) + ' GiB · ' + (unified ? 'Unified' : vram ? 'VRAM ' + vram.toFixed(1) + ' GiB' : 'VRAM ?') +
+                    ' · Disk ~' + disk.toFixed(1) + ' GB',
+                  'Qwen3-VL 2B / 4B / 8B · ~1.9 / 3.3 / 6.2 GB',
+                  ...(!choices.length ? fittingTiers({ ram, disk }).map(c => c.tag + ' · ' + c.use) : []),
+                  ...choices.map(c => c.model + ' · ' + c.use + ' · ' + (c.gpu ? 'GPU' : 'CPU') + ' · ~' + c.gb + ' GB'),
+                  status === 'unavailable' ? 'Start the local service manually · 请手动启动本机服务' :
+                    choices.length ? 'Test a synthetic toolbar only · 仅测试合成工具栏，下载将联网' :
+                      'Free memory or disk, or load a small local model · 请释放内存或磁盘，或手动加载小模型',
+                ]
+                const { response } = await dialog.showMessageBox(win, {
+                  message: data + ' · Available resources / 可用资源', detail: info.join('\n'),
+                  buttons: ['Cancel', ...choices.map(c => (c.download ? 'Download + test ' : 'Test ') + c.model)],
+                  defaultId: 0, cancelId: 0, signal,
+                })
+                if (control || selecting || session.task || sharedLive) return -1
+                return response - 1
+              },
+            })
+          } finally {
+            localGuide = null
+          }
+        }
         case 'discoverLocalModels':
           if (control || selecting) throw Error('请先退出桌面控制')
           if (!discovering) {

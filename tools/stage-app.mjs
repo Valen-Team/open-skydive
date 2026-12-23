@@ -86,6 +86,7 @@ const sources = {
     'jev-decision.mjs',
     'landmarks.mjs',
     'local-discovery.mjs',
+    'local-guide.mjs',
     'selection.mjs',
     'setup.mjs',
     'single-instance.mjs',
