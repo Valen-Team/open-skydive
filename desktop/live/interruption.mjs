@@ -20,7 +20,7 @@ function summary(text) {
 
 // Match the requested label, not a substring ("Active" vs "Inactive").
 // Coordinates and the actual control still need review on the new frame.
-function target(text) {
+export function target(text) {
   return text.trim().toLowerCase().replace(/[.!。！]+$/, '')
     .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成|换成|改为)/, '')
     .replace(/\s+instead$/, '').replace(/^["“]|["”]$/g, '').trim()

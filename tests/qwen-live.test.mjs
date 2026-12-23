@@ -456,7 +456,16 @@ test('#179: 4-turn flow (Choose Completed -> Wait. What did you just click? -> U
     item_id: 'm2',
     transcript: 'Use Active instead.',
   })
-  await mic.finish('m2', [mic.call('mic-revised')])
+  await mic.finish('m2', [
+    mic.call(
+      'mic-revised',
+      JSON.stringify({
+        frameId: mic.live.frameContext.frameId,
+        goal: 'Choose Active',
+        actions: [{ name: 'click', x: 500, y: 500 }],
+      }),
+    ),
+  ])
   assert.equal(micProposals, 1)
   assert.equal(mic.results().at(-1).status, 'executed')
 })
@@ -944,4 +953,442 @@ test('Qwen waits for the matching recording before allowing microphone proposals
     await finish(id, [call('call-' + id)])
     assert.equal(results().at(-1).reason, 'read_only_followup')
   }
+})
+
+test('#223: target corrections reject stale/substring goals and accept only exact revised target (text & mic, EN & ZH)', async (t) => {
+  const cases = [
+    {
+      name: 'EN Use Active instead',
+      initial: 'Choose Completed.',
+      correction: 'Use Active instead.',
+      staleGoals: ['Click Completed', 'Click Inactive', 'click'],
+      validGoal: 'Click Active',
+    },
+    {
+      name: 'ZH 改成进行中',
+      initial: '选择已完成',
+      correction: '改成进行中',
+      staleGoals: ['点击已完成', '点击进行'],
+      validGoal: '点击进行中',
+    },
+    {
+      name: 'ZH 换成进行中',
+      initial: '选择已完成',
+      correction: '换成进行中',
+      staleGoals: ['点击已完成', '点击进行'],
+      validGoal: '点击进行中',
+    },
+    {
+      name: 'ZH 改为进行中',
+      initial: '选择已完成',
+      correction: '改为进行中',
+      staleGoals: ['点击已完成', '点击进行'],
+      validGoal: '点击进行中',
+    },
+    {
+      name: 'ZH 等一下，改成进行中',
+      initial: '选择已完成',
+      correction: '等一下，改成进行中',
+      staleGoals: ['点击已完成', '点击进行'],
+      validGoal: '点击进行中',
+    },
+    {
+      name: 'ZH 不对，改成进行中',
+      initial: '选择已完成',
+      correction: '不对，改成进行中',
+      staleGoals: ['点击已完成', '点击进行'],
+      validGoal: '点击进行中',
+    },
+  ]
+
+  for (const inputMode of ['text', 'microphone']) {
+    for (const c of cases) {
+      const proposals = []
+      const { live, socket, start, finish, call, results } = await connect(
+        t,
+        {
+          onProposeActions: (entry) => {
+            proposals.push(entry.goal)
+            return { status: 'executed', executed: true, verified: true, executedActions: entry.actions }
+          },
+        },
+        inputMode,
+      )
+      const say = async (id, transcript) => {
+        if (inputMode === 'text') return start(id, transcript)
+        live.pushAudio(new Float32Array(1600).fill(0.1))
+        live.pushAudio(new Float32Array(12800))
+        await tick()
+        await socket.deliver('input_audio_buffer.committed', { item_id: id })
+        await socket.deliver('response.created', { response: { id } })
+        await socket.deliver('conversation.item.input_audio_transcription.completed', { item_id: id, transcript })
+      }
+      if (inputMode === 'microphone') live.setMicActive(true)
+      live.setScreenSharing(true)
+
+      await say('init', c.initial)
+      live.interrupt('user_interrupt')
+
+      // Deliver correction; model erroneously returns stale/substring goals first.
+      for (const [idx, staleGoal] of c.staleGoals.entries()) {
+        const turnId = idx === 0 ? 'rev' : 'cont-' + idx
+        await say(turnId, idx === 0 ? c.correction : 'Continue.')
+        const staleCallId = `stale-${inputMode}-${idx}`
+        await finish(turnId, [
+          call(
+            staleCallId,
+            JSON.stringify({
+              frameId: live.frameContext.frameId,
+              goal: staleGoal,
+              actions: [{ name: 'click', x: 200, y: 200 }],
+            }),
+          ),
+        ])
+        assert.equal(proposals.length, 0, `${inputMode} ${c.name}: stale goal "${staleGoal}" must not reach onProposeActions`)
+        assert.equal(results().at(-1).status, 'rejected')
+        assert.equal(results().at(-1).reason, 'stale_goal')
+        assert.equal(live.seenCallIds.has(staleCallId), true)
+      }
+
+      // Now model proposes the exact revised target -> accepted and executed, clearing the lock.
+      await say('ok', 'Continue.')
+      await finish('ok', [
+        call(
+          'valid-call',
+          JSON.stringify({
+            frameId: live.frameContext.frameId,
+            goal: c.validGoal,
+            actions: [{ name: 'click', x: 600, y: 200 }],
+          }),
+        ),
+      ])
+      assert.deepEqual(proposals, [c.validGoal], `${inputMode} ${c.name}: exact revised target must be accepted`)
+      assert.equal(results().at(-1).status, 'executed')
+      assert.equal(live.protocol.requiredTarget, '', 'revised-target lock must clear after execution')
+    }
+  }
+})
+
+test('#223: ambiguous/empty corrections keep paused.active, unclearIntent, and readOnlyHold (text & mic)', async (t) => {
+  const ambiguous = [
+    '改成',
+    '换成',
+    '改成哪个？',
+    '换成那个',
+    '换那个',
+    '不对',
+    '不对，改成哪个？',
+    '等等，换成那个',
+    'Change it',
+    'Use instead',
+    'Use that instead',
+    'Type secret123 instead',
+  ]
+  for (const phrase of ambiguous) {
+    const cls = classifyQwenUtterance(phrase)
+    assert.equal(cls.readOnly, true, `"${phrase}" must be read-only`)
+    assert.equal(cls.unclearIntent, true, `"${phrase}" must set unclearIntent`)
+  }
+
+  for (const inputMode of ['text', 'microphone']) {
+    const proposals = []
+    const { live, socket, start, finish, call, results } = await connect(
+      t,
+      { onProposeActions: (entry) => proposals.push(entry) },
+      inputMode,
+    )
+    const say = async (id, transcript) => {
+      if (inputMode === 'text') return start(id, transcript)
+      live.pushAudio(new Float32Array(1600).fill(0.1))
+      live.pushAudio(new Float32Array(12800))
+      await tick()
+      await socket.deliver('input_audio_buffer.committed', { item_id: id })
+      await socket.deliver('response.created', { response: { id } })
+      await socket.deliver('conversation.item.input_audio_transcription.completed', { item_id: id, transcript })
+    }
+    if (inputMode === 'microphone') live.setMicActive(true)
+    live.setScreenSharing(true)
+
+    await say('r0', 'Choose Completed.')
+    live.interrupt('user_interrupt')
+
+    for (const [i, phrase] of ambiguous.entries()) {
+      const id = `amb-${i}`
+      await say(id, phrase)
+      const paused = live.protocol.pausedState()
+      assert.equal(paused?.active, true, `${inputMode} "${phrase}": paused.active must remain true`)
+      assert.equal(paused?.unclearIntent, true, `${inputMode} "${phrase}": unclearIntent must be true`)
+      assert.equal(live.protocol.readOnlyHold, true, `${inputMode} "${phrase}": readOnlyHold must stay true`)
+      await finish(id, [
+        call(
+          `call-amb-${i}`,
+          JSON.stringify({
+            frameId: live.frameContext.frameId,
+            goal: 'Click Completed',
+            actions: [{ name: 'click', x: 200, y: 200 }],
+          }),
+        ),
+      ])
+      assert.equal(proposals.length, 0, `${inputMode} "${phrase}": zero proposals allowed`)
+      assert.equal(results().at(-1).reason, 'read_only_followup')
+    }
+  }
+})
+
+test('#223: paused.uncertain stays true across Continue and ambiguous edits until clear fresh instruction or revision', async (t) => {
+  for (const inputMode of ['text', 'microphone']) {
+    const clicks = []
+    const proposals = []
+    let performGate = Promise.withResolvers()
+    let performEntered = Promise.withResolvers()
+    const session = new Session(
+      {
+        focusToken: () => 'window',
+        plan(task) {
+          task.observe({ hash: 'unc-' + clicks.length })
+          return task.rounds === 1 ? task.live.actions : [{ name: 'done', text: 'OK' }]
+        },
+        async perform(action) {
+          if (performGate) {
+            performEntered.resolve()
+            await performGate.promise
+          }
+          clicks.push(action.x)
+        },
+      },
+      () => {},
+    )
+    session.config = executionSettings(
+      { mode: 'qwen-live', desktop: true, askPolicy: 'always' },
+      { qwenLive: qwenConfig(env) },
+    )
+    t.after(() => session.stop())
+
+    let pendingProposal = null
+    const { live, socket, start, finish, call, results } = await connect(
+      t,
+      {
+        onProposeActions: (entry) => {
+          proposals.push(entry.goal)
+          pendingProposal = submitLiveProposal(session, entry)
+          return pendingProposal
+        },
+      },
+      inputMode,
+    )
+    const say = async (id, transcript) => {
+      if (inputMode === 'text') return start(id, transcript)
+      live.pushAudio(new Float32Array(1600).fill(0.1))
+      live.pushAudio(new Float32Array(12800))
+      await tick()
+      await socket.deliver('input_audio_buffer.committed', { item_id: id })
+      await socket.deliver('response.created', { response: { id } })
+      await socket.deliver('conversation.item.input_audio_transcription.completed', { item_id: id, transcript })
+    }
+    if (inputMode === 'microphone') live.setMicActive(true)
+    live.setScreenSharing(true)
+
+    // Start an action and interrupt mid-flight -> paused.uncertain === true.
+    await say('u0', 'Choose Completed.')
+    await finish('u0', [
+      call(
+        'c-u0',
+        JSON.stringify({
+          frameId: live.frameContext.frameId,
+          goal: 'Click Completed',
+          actions: [{ name: 'click', x: 200, y: 200 }],
+        }),
+      ),
+    ])
+    session.review(session.state.id, true)
+    await performEntered.promise
+    live.interrupt('user_interrupt')
+    performGate.resolve()
+    performGate = null
+    await pendingProposal
+    await tick()
+    assert.equal(live.protocol.pausedState()?.uncertain, true)
+
+    // Bare Continue and ambiguous edits must preserve paused.uncertain === true with zero proposals.
+    for (const [idx, phrase] of ['Continue.', '改成', '换成那个', 'Change it', 'Use instead'].entries()) {
+      await say('u-block-' + idx, phrase)
+      assert.equal(live.protocol.pausedState()?.active, true)
+      assert.equal(live.protocol.pausedState()?.uncertain, true, `${inputMode} "${phrase}" must preserve uncertain`)
+      await finish('u-block-' + idx, [
+        call(
+          'c-ublock-' + idx,
+          JSON.stringify({
+            frameId: live.frameContext.frameId,
+            goal: 'Click Completed',
+            actions: [{ name: 'click', x: 200, y: 200 }],
+          }),
+        ),
+      ])
+      assert.equal(proposals.length, 1)
+      assert.equal(results().at(-1).reason, 'read_only_followup')
+    }
+
+    // Clear revision clears uncertain, rejects stale Completed, and accepts Active.
+    await say('u-rev', 'Use Active instead.')
+    assert.equal(live.protocol.pausedState(), null)
+    await finish('u-rev', [
+      call(
+        'c-ustale',
+        JSON.stringify({
+          frameId: live.frameContext.frameId,
+          goal: 'Click Completed',
+          actions: [{ name: 'click', x: 200, y: 200 }],
+        }),
+      ),
+    ])
+    assert.equal(proposals.length, 1, 'stale Completed must be rejected after revision')
+    assert.equal(results().at(-1).reason, 'stale_goal')
+
+    await say('u-ok', 'Continue.')
+    await finish('u-ok', [
+      call(
+        'c-uok',
+        JSON.stringify({
+          frameId: live.frameContext.frameId,
+          goal: 'Click Active',
+          actions: [{ name: 'click', x: 600, y: 200 }],
+        }),
+      ),
+    ])
+    assert.equal(proposals.length, 2)
+    session.review(session.state.id, true)
+    await pendingProposal
+    await tick()
+    assert.deepEqual(clicks, [200, 600])
+  }
+})
+
+test('#223: late mic transcripts after Stop or screen-share revocation cannot revive lastGoal; fresh command still works', async (t) => {
+  for (const retire of ['stop', 'revoke']) {
+    const proposals = []
+    const { live, socket, finish, call, results } = await connect(
+      t,
+      {
+        onProposeActions: (entry) => {
+          proposals.push(entry.goal)
+          return { status: 'executed', executed: true, verified: true, executedActions: entry.actions }
+        },
+      },
+      'microphone',
+    )
+    live.setMicActive(true)
+    live.setScreenSharing(true)
+
+    // User speaks, commit arrives, then user hits Stop or revokes screen share BEFORE transcript arrives.
+    live.pushAudio(new Float32Array(1600).fill(0.1))
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    await socket.deliver('input_audio_buffer.committed', { item_id: 'old-item' })
+    await socket.deliver('response.created', { response: { id: 'old-resp' } })
+    live.interrupt('user_interrupt')
+
+    if (retire === 'stop') {
+      live.dismissPaused()
+    } else {
+      live.setScreenSharing(false)
+      live.setScreenSharing(true)
+    }
+
+    // Late transcript for the retired recording arrives after Stop / revocation.
+    await socket.deliver('conversation.item.input_audio_transcription.completed', {
+      item_id: 'old-item',
+      transcript: 'Choose Completed.',
+    })
+    assert.equal(live.protocol.lastGoal, '', retire + ': late transcript must not revive lastGoal')
+
+    // Bare Continue cannot revive the retired goal.
+    live.pushAudio(new Float32Array(1600).fill(0.1))
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    await socket.deliver('input_audio_buffer.committed', { item_id: 'cont-item' })
+    await socket.deliver('response.created', { response: { id: 'cont-resp' } })
+    await socket.deliver('conversation.item.input_audio_transcription.completed', {
+      item_id: 'cont-item',
+      transcript: 'Continue.',
+    })
+    await finish('cont-resp', [
+      call(
+        'stale-' + retire,
+        JSON.stringify({
+          frameId: live.frameContext.frameId,
+          goal: 'Click Completed',
+          actions: [{ name: 'click', x: 200, y: 200 }],
+        }),
+      ),
+    ])
+    assert.equal(proposals.length, 0, retire + ': bare Continue after late transcript must produce 0 proposals')
+    assert.equal(results().at(-1).reason, 'read_only_followup')
+
+    // Fresh explicit instruction succeeds with current screen-share consent and fresh frame.
+    live.pushAudio(new Float32Array(1600).fill(0.1))
+    live.pushAudio(new Float32Array(12800))
+    await tick()
+    await socket.deliver('input_audio_buffer.committed', { item_id: 'fresh-item' })
+    await socket.deliver('response.created', { response: { id: 'fresh-resp' } })
+    await socket.deliver('conversation.item.input_audio_transcription.completed', {
+      item_id: 'fresh-item',
+      transcript: 'Click Save.',
+    })
+    await finish('fresh-resp', [
+      call(
+        'fresh-' + retire,
+        JSON.stringify({
+          frameId: live.frameContext.frameId,
+          goal: 'Click Save',
+          actions: [{ name: 'click', x: 500, y: 500 }],
+        }),
+      ),
+    ])
+    assert.deepEqual(proposals, ['Click Save'], retire + ': fresh explicit instruction must succeed')
+    assert.equal(results().at(-1).status, 'executed')
+  }
+})
+
+test('#223: fresh command replaces revised-target lock, and clearPaused/dispose clear it', async (t) => {
+  const proposals = []
+  const { live, start, finish, call, results } = await connect(t, {
+    onProposeActions: (entry) => {
+      proposals.push(entry.goal)
+      return { status: 'executed', executed: true, verified: true, executedActions: entry.actions }
+    },
+  })
+  live.setScreenSharing(true)
+
+  await start('r1', 'Choose Completed.')
+  live.interrupt('user_interrupt')
+  await start('r2', 'Use Active instead.')
+  assert.equal(live.protocol.requiredTarget, 'active')
+  await finish('r2', [])
+
+  // Fresh command replaces the revised-target lock so a different target succeeds.
+  await start('r3', 'Click Settings.')
+  assert.equal(live.protocol.requiredTarget, '')
+  await finish('r3', [
+    call(
+      'c-settings',
+      JSON.stringify({
+        frameId: live.frameContext.frameId,
+        goal: 'Click Settings',
+        actions: [{ name: 'click', x: 300, y: 300 }],
+      }),
+    ),
+  ])
+  assert.deepEqual(proposals, ['Click Settings'])
+  assert.equal(results().at(-1).status, 'executed')
+
+  // clearPaused() and dispose() clear requiredTarget.
+  await start('r4', 'Use Active instead.')
+  assert.equal(live.protocol.requiredTarget, 'active')
+  live.protocol.clearPaused()
+  assert.equal(live.protocol.requiredTarget, '')
+
+  await start('r5', '改成进行中')
+  assert.equal(live.protocol.requiredTarget, '进行中')
+  live.protocol.dispose()
+  assert.equal(live.protocol.requiredTarget, '')
 })

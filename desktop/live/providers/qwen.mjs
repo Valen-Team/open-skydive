@@ -2,8 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { declined } from '../../../src/local.mjs'
 import { changeIntent, questionKind } from '../../../src/paused-questions.mjs'
+import { goalCorrection } from '../../../src/session.mjs'
 import { containsSecretOrSensitive } from '../../../src/workflows.mjs'
+import { voiceLabel } from '../../voice-intent.mjs'
 import { LiveFollowUpGuard } from '../follow-up.mjs'
+import { target } from '../interruption.mjs'
 import { synthesize } from '../streams/synthetic.mjs'
 import { formatToolOutcome, isLiveInput } from '../tools.mjs'
 
@@ -13,13 +16,30 @@ const content = (serverContent) => ({ serverContent })
 const CONTINUE_RE =
   /^(?:(?:please |ok(?:ay)?[,\s]+|好[的吧]?[，,\s]*|请)?(?:continue|resume|proceed|go ahead|keep going|carry on|继续(?:执行|操作)?|接着(?:做|来)?))(?:[。.!！…\s]*)$/i
 const REVISION_RE =
-  /^(?:(?:wait|hold on)\s*[,，.…!！]*\s*)?(?:no\s*[,，.…]+\s*)?(?:actually|instead|change\s+(?:that|it)\s+to|switch\s+(?:that|it\s+)?to|make\s+(?:that|it)|revise\b|不对|不是|其实|改[成为用换]|换[成为用])|(?:\binstead\b|改用|换成)/i
+  /^(?:(?:wait|hold on|等一下|等等|慢着)\s*[,，.…!！:：]*\s*)?(?:no\s*[,，.…]+\s*)?(?:actually|instead|change\s+(?:that|it)(?:\s+to)?|switch\s+(?:that|it\s+)?(?:to)?|make\s+(?:that|it)|revise\b|不对|不是|其实|改[成为用换]|换[成为用]|换(?:那个|这个))|(?:\binstead\b|改用|换成|改成|改为)/i
+const BARE_REVISION_VERBS_RE = /^(?:use|choose|select|pick|click|switch|change|make)$/i
 
 function redactGoal(text) {
   if (typeof text !== 'string') return ''
   const trimmed = text.trim().replace(/\s+/g, ' ')
   if (!trimmed || containsSecretOrSensitive(trimmed) || /\b(?:type|write|enter)\s|输入|写入/i.test(trimmed)) return ''
   return trimmed.slice(0, 120)
+}
+
+function extractRevisionTarget(text) {
+  const edit = goalCorrection(text)
+  const raw = (edit !== undefined ? edit : text)
+    .replace(/^(?:(?:wait|hold on|等一下|等等|慢着)\s*[,，.…!！:：]*\s*)+/i, '')
+    .replace(/^no\s*[,，.…]+\s*/i, '')
+    .replace(/^(?:改用|换用|改换)/, '改成')
+    .replace(/^换(?=[那这]个)/, '换成')
+    .replace(/\s+instead\s+of\s+\S[\s\S]*$/i, '')
+    .trim()
+  if (!raw || questionKind(raw)) return ''
+  if (/^(?:change|switch|make)\s+(?:that|it)(?:[.!。！\s]*)$/i.test(raw)) return ''
+  const label = target(raw)
+  if (!label || BARE_REVISION_VERBS_RE.test(label) || !voiceLabel('点击' + label)) return ''
+  return label
 }
 
 function pendingActionKind(entry) {
@@ -45,8 +65,12 @@ export function classifyQwenUtterance(text) {
   if (q === 'clarify') {
     return { kind: 'unclear', question: q, readOnly: true, unclearIntent: true }
   }
-  if (REVISION_RE.test(trimmed)) {
-    return { kind: 'revise', readOnly: false, unclearIntent: false }
+  if (REVISION_RE.test(trimmed) || goalCorrection(trimmed) !== undefined) {
+    const revTarget = extractRevisionTarget(trimmed)
+    if (!revTarget || !redactGoal(trimmed)) {
+      return { kind: 'unclear', readOnly: true, unclearIntent: true }
+    }
+    return { kind: 'revise', target: revTarget, readOnly: false, unclearIntent: false }
   }
   return { kind: 'command', readOnly: false, unclearIntent: false }
 }
@@ -78,6 +102,7 @@ export class QwenRealtime {
     this.readOnlyHold = false
     this.turnReadOnly = false
     this.lastGoal = ''
+    this.requiredTarget = ''
     this.emit = (type, fields) => {
       if (!write({ event_id: randomUUID(), type, ...fields })) throw Error('Qwen Live 发送失败')
       return true
@@ -95,6 +120,8 @@ export class QwenRealtime {
     this.turnReadOnly = false
     // Stop and screen-share revocation retire the goal, so a bare Continue cannot revive it.
     this.lastGoal = ''
+    this.requiredTarget = ''
+    if (this.request) this.request.inputId = null
   }
 
   #applyUserUtterance(text) {
@@ -105,9 +132,17 @@ export class QwenRealtime {
     if (this.readOnlyHold) guard.waitForInput()
     if (intent.kind === 'continue') {
       if (this.paused?.uncertain || !this.lastGoal) intent.readOnly = true
-    } else {
-      guard.transcript(typeof text === 'string' ? text : '')
-      if (guard.readOnly) intent.readOnly = true
+    } else if (intent.kind === 'revise') {
+      if (!intent.target || !redactGoal(text)) {
+        intent.readOnly = true
+        intent.unclearIntent = true
+      }
+    } else if (!intent.readOnly) {
+      const speechIntent = guard.transcript(typeof text === 'string' ? text : '')
+      if (guard.readOnly) {
+        intent.readOnly = true
+        if (speechIntent !== 'question') intent.unclearIntent = true
+      }
     }
     if (intent.readOnly) {
       this.turnReadOnly = true
@@ -127,8 +162,12 @@ export class QwenRealtime {
     this.turnReadOnly = false
     this.readOnlyHold = false
     this.paused = null
-    if (intent.kind === 'command' || intent.kind === 'revise') {
+    if (intent.kind === 'revise') {
       this.lastGoal = redactGoal(text)
+      this.requiredTarget = intent.target
+    } else if (intent.kind === 'command') {
+      this.lastGoal = redactGoal(text)
+      this.requiredTarget = ''
     }
     return intent
   }
@@ -278,6 +317,7 @@ export class QwenRealtime {
         this.fail('Qwen Live 操作结果发送失败')
         return false
       }
+      if (status === 'executed' && executed) this.requiredTarget = ''
       if (status !== 'executed' || !executed || !this.live.screenSharing || ++this.steps >= 12) {
         this.#suppressPause = true
         try {
@@ -496,7 +536,6 @@ export class QwenRealtime {
       this.reset()
       return content({ turnComplete: true })
     }
-    this.callId = id
     // Invalid arguments follow the normal single-call rejection path. This
     // preserves the socket, records the call ID and returns a tool result.
     let args
@@ -505,6 +544,35 @@ export class QwenRealtime {
     } catch {
       args = null
     }
+    if (this.requiredTarget) {
+      const goalTarget = typeof args?.goal === 'string' ? target(args.goal) : ''
+      const mismatchedType =
+        Array.isArray(args?.actions) &&
+        args.actions.some(
+          (a) => a?.name === 'type' && String(a.text ?? '').trim().toLowerCase() !== this.requiredTarget,
+        )
+      if (!goalTarget || goalTarget !== this.requiredTarget || mismatchedType) {
+        this.live.seenCallIds.add(id)
+        try {
+          this.item({
+            type: 'function_call_output',
+            call_id: id,
+            output: JSON.stringify(
+              formatToolOutcome({
+                status: 'rejected',
+                reason: 'stale_goal',
+                executed: false,
+              }),
+            ),
+          })
+        } catch {
+          this.fail('Qwen Live 操作结果发送失败')
+        }
+        this.reset()
+        return content({ turnComplete: true })
+      }
+    }
+    this.callId = id
     return { toolCall: { functionCalls: [{ id, name: call.name, args }] } }
   }
 }
