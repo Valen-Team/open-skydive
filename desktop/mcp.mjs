@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { lstat, readFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { extname, join } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -19,8 +19,9 @@ import { askValen, DEFAULT_VALEN_MODEL, DEFAULT_VALEN_URL, locateWithValen } fro
 
 const exec = promisify(execFile)
 const PROTOCOL = '2024-11-05'
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const MAX_VERIFY_CHARS = 2000
+const MACOS_SYSTEM_LINKS = new Set(['/tmp', '/var'])
 
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -29,22 +30,62 @@ const MIME_BY_EXT = {
   '.webp': 'image/webp',
 }
 
-function splitDataUrl(dataUrl) {
-  const m = /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/]+=*)$/i.exec(String(dataUrl || ''))
-  if (!m) throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
-  return { mimeType: m[1].toLowerCase(), data: m[2] }
+export function splitDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') {
+    throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
+  }
+  const comma = dataUrl.indexOf(',')
+  if (comma === -1) throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
+  const header = /^data:(image\/(?:png|jpeg|jpg|webp));base64$/i.exec(dataUrl.slice(0, comma))
+  if (!header) throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
+  const data = dataUrl.slice(comma + 1)
+  if (!data || data.length % 4 !== 0) {
+    throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
+  }
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  const bytes = (data.length / 4) * 3 - padding
+  if (bytes > MAX_IMAGE_BYTES) throw Error('Image data URL exceeds 10 MiB limit')
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data) || bytes <= 0) {
+    throw Error('Expected a base64 PNG, JPEG, or WebP image data URL')
+  }
+  const rawMime = header[1].toLowerCase()
+  const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime
+  return { mimeType, data }
 }
 
-async function readImageFile(filePath) {
+export async function readImageFile(
+  filePath,
+  signal,
+  { lstat: stat = lstat, read = readFile, platform = process.platform } = {},
+) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw Error('image_path must be a non-empty string')
   }
   const mime = MIME_BY_EXT[extname(filePath).toLowerCase()]
   if (!mime) throw Error('Unsupported image extension (use .png, .jpg, .jpeg or .webp)')
-  const st = await lstat(filePath)
+  signal?.throwIfAborted()
+  const target = resolve(filePath)
+  const ancestors = []
+  for (let dir = dirname(target), parent = dirname(dir); parent !== dir; dir = parent, parent = dirname(dir)) {
+    ancestors.push(dir)
+  }
+  ancestors.reverse()
+  for (const dir of ancestors) {
+    signal?.throwIfAborted()
+    if (platform === 'darwin' && MACOS_SYSTEM_LINKS.has(dir)) continue
+    const dirStat = await stat(dir)
+    if (dirStat.isSymbolicLink()) {
+      throw Error('image_path must not traverse symlinked directories')
+    }
+  }
+  signal?.throwIfAborted()
+  const st = await stat(target)
   if (!st.isFile()) throw Error('image_path must be a regular file (symlinks are not allowed)')
+  if (st.size === 0) throw Error('image_path must not be empty')
   if (st.size > MAX_IMAGE_BYTES) throw Error('image_path exceeds 10 MiB limit')
-  const buf = await readFile(filePath)
+  const buf = await read(target, { signal })
+  if (buf.length === 0) throw Error('image_path must not be empty')
+  if (buf.length > MAX_IMAGE_BYTES) throw Error('image_path exceeds 10 MiB limit')
   return `data:${mime};base64,${buf.toString('base64')}`
 }
 
@@ -561,9 +602,20 @@ export function createMcpServer({
 
   async function getImage(args = {}, signal) {
     if (args.image_url !== undefined || args.image_path !== undefined) {
-      if (args.image_url !== undefined) splitDataUrl(args.image_url)
-      const client = args.annotate ? resolveBridge().client : null
-      const dataUrl = args.image_url ?? (await readImageFile(args.image_path))
+      let dataUrl
+      if (args.image_url !== undefined) {
+        const { mimeType, data } = splitDataUrl(args.image_url)
+        dataUrl = `data:${mimeType};base64,${data}`
+      }
+      let client = null
+      if (args.annotate) {
+        const resolved = resolveBridge()
+        if (resolved.error) throw Error(resolved.error)
+        client = resolved.client
+      }
+      if (dataUrl === undefined) {
+        dataUrl = await readImageFile(args.image_path, signal)
+      }
       return { dataUrl, source: 'input', captureScope: 'supplied-image', client }
     }
     const resolved = resolveBridge()
