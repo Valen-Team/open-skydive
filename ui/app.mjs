@@ -1583,6 +1583,32 @@ async function continueLive(turn, revision) {
 
 async function submit(value) {
   if (!value.trim()) return
+  if (native && /^\s*\/dictate\b/i.test(value)) {
+    field.value = ''
+    try {
+      const option = value.trim().slice(8).trim()
+      const key = 'skydive.dictation.words'
+      if (option === 'off') {
+        await call('dictation', null)
+        return render({phase:'idle',text:pick('Dictation off','听写已关闭','Dictado desactivado')})
+      }
+      if (option === 'clear') {
+        localStorage.removeItem(key)
+        await call('dictation', 'clear')
+        return render({ phase: 'idle', text: pick('Dictionary cleared', '听写词典已清空', 'Diccionario borrado') })
+      }
+      const entries = new Map(JSON.parse(localStorage.getItem(key) || '[]'))
+      if (option !== 'on') {
+        const split = option.indexOf('=')
+        if (split < 1 || !option.slice(split + 1).trim()) throw Error('/dictate on | off | clear | open sky dive = Open Skydive')
+        entries.set(option.slice(0, split).trim().toLowerCase(), option.slice(split + 1).trim())
+      }
+      await call('dictation', [...entries])
+      localStorage.setItem(key, JSON.stringify([...entries]))
+      render({phase:'idle',text:pick('Dictation','听写','Dictado') + ' · Control + Option + V · ' + entries.size})
+    } catch (error) { report(error) }
+    return
+  }
   if (native && /^\s*\/window\b/i.test(value)) {
     field.value = ''
     return openWindowPreview(call).catch(report)

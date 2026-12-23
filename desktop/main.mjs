@@ -90,6 +90,8 @@ import { macScreenLocked } from './macos.mjs'
 import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { bindInsertion } from './ax-macos.mjs'
+import { dictionary } from './dictation.mjs'
 import { extractWorkflowDraft, parseWorkflowTrigger } from '../src/workflows.mjs'
 import { createWorkflowRunner, createWorkflowStore } from './workflows.mjs'
 import { createBackgroundBrowser } from './background-browser.mjs'
@@ -1639,6 +1641,49 @@ function answerDiscardedQuestion(reason, text) {
   if (reason === 'cancelled') return session.answerDiscardedQuestion(text)
 }
 
+const dictationKey = 'Control+Alt+V'
+let dictationRules, dictationField, fieldTimer
+function canDictate() {
+  return process.platform === 'darwin' && control && session.config.localAx && !session.config.guide &&
+    !session.config.dryRun && !trayController.captureBlocked() && !selecting && !recordingShortcuts &&
+    !session.task && !sharedLive && !mic && !ptt.isActive()
+}
+function releaseField() {
+  clearInterval(fieldTimer)
+  dictationField?.close()
+  dictationField = null
+}
+function disableDictation() {
+  if (!dictationRules) return
+  globalShortcut.unregister(dictationKey)
+  dictationRules = null
+  if (dictationField) void globalPttController.cancel('dictation-disabled')
+  releaseField()
+}
+function startDictation() {
+  if (!canDictate() || !dictationRules) throw Error('听写未启用')
+  const owner = control
+  const replace = dictationRules
+  const field = bindInsertion(() => {
+    if (owner !== control || !dictationRules || session.task || sharedLive || selecting || trayController.captureBlocked())
+      throw Error('听写范围已变化')
+    owner.assertDisplay()
+    owner.assertUnlocked()
+    return { pid: owner.driver.foreground(), area: owner.area, panel: win.getBounds() }
+  })
+  dictationField = field
+  fieldTimer = setInterval(() => {
+    if (!field.current()) void globalPttController.cancel('dictation-focus')
+  }, 200)
+  return text => {
+    const inserted = field.insert(replace(text))
+    send('voiceStage', '')
+    send('transcript', { text: '', final: true, ptt: true })
+    if (!inserted) send('error', '焦点已变化或输入框不支持听写，已停止')
+    return inserted
+  }
+}
+
 const ptt = new PttSession({
   session,
   onPartial: (text) => send('transcript', { text, final: false, ptt: true }),
@@ -2061,6 +2106,7 @@ function supersedeSpeech({ pause = false } = {}) {
 }
 
 function dispose({ keepSpeech = false } = {}) {
+  disableDictation()
   endWindowShare()
   pendingPortal?.abort()
   pendingPortal = null
@@ -2416,7 +2462,7 @@ async function startMic(options = false) {
   liveRun++
   if (mic || ptt.isActive()) stopMic('mic-restart')
   const run = ++voiceRun
-  if (isPtt) ptt.begin(pttId, tts.echo.snapshot())
+  if (isPtt) ptt.begin(pttId, tts.echo.snapshot(), options.literal)
   if (process.platform === 'darwin' && !(await systemPreferences.askForMediaAccess('microphone'))) {
     if (run !== voiceRun) return
     if (isPtt) ptt.cancel('mic-permission-denied')
@@ -3240,6 +3286,19 @@ function register() {
             shortcutConflicts,
           }
         }
+        case 'dictation':
+          if (!data) return disableDictation()
+          if (data === 'clear') {
+            if (dictationRules) dictationRules = dictionary([])
+            return true
+          }
+          if (!canDictate()) throw Error('请在 macOS 桌面启用本地控件读取，关闭引导、预演和实时语音并停止当前任务')
+          const replace = dictionary(data)
+          if (!dictationRules && !globalShortcut.register(dictationKey, () => {
+            if (dictationRules && canDictate()) void globalPttController.trigger(dictationKey)
+          })) throw Error('Control + Option + V 已被占用')
+          dictationRules = replace
+          return true
         case 'setShortcutRecording':
           return setShortcutRecording(data === true)
         case 'globalPttEvent': {
@@ -3504,11 +3563,12 @@ else app.whenReady().then(async () => {
     isCaptureBlocked: () => Boolean(trayController?.captureBlocked() || selecting || recordingShortcuts),
     hasVoicePack: () => activeSpeechConfig().ready,
     isRealtimeActive: () => Boolean(liveMic || (audio.inputOwner && audio.inputOwner.id !== 'local-mic')),
-    onStart: async (pttId) => {
+    onStart: async (pttId, { dictation }) => {
       if (!win || win.isDestroyed() || selecting || recordingShortcuts || standby || (!control && !practiceReady)) {
         return false
       }
-      const sampleRate = await startMic({ ptt: true, pttId, global: true })
+      const literal = dictation ? startDictation() : null
+      const sampleRate = await startMic({ ptt: true, pttId, global: true, literal })
       if (!sampleRate) return false
       // Never focus or activate the Open Skydive window during Global PTT.
       send('globalPttStart', { pttId, sampleRate })
@@ -3522,6 +3582,10 @@ else app.whenReady().then(async () => {
       send('globalPttBlocked', { reason, detail })
     },
     onStateChange: (next) => {
+      if (next.state === 'idle') {
+        releaseField()
+        if (next.reason === 'dictation-focus') send('error', '输入焦点或共享范围已变化，听写已停止')
+      }
       send('globalPttState', next)
       trayController?.refreshMenu()
     },

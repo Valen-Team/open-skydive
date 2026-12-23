@@ -211,6 +211,7 @@ export function macAxApi() {
 
   const isTrusted = as.func('bool AXIsProcessTrusted()')
   const createApp = as.func('void *AXUIElementCreateApplication(int32_t)')
+  const setAttr = as.func('int32_t AXUIElementSetAttributeValue(void *, void *, void *)')
   const copyAttr = as.func('int32_t AXUIElementCopyAttributeValue(void *, void *, _Out_ void **)')
   const setMessagingTimeout = as.func('int32_t AXUIElementSetMessagingTimeout(void *, float)')
   const copyAtPos = as.func('int32_t AXUIElementCopyElementAtPosition(void *, float, float, _Out_ void **)')
@@ -321,6 +322,8 @@ export function macAxApi() {
         const buf = Buffer.alloc(16)
         if (axValGet(ref, AX_POINT, buf)) return { kind: 'point', x: buf.readDoubleLE(0), y: buf.readDoubleLE(8) }
         if (axValGet(ref, AX_SIZE, buf)) return { kind: 'size', width: buf.readDoubleLE(0), height: buf.readDoubleLE(8) }
+        if (axValGet(ref, 4 /* kAXValueTypeCFRange */, buf))
+          return { kind: 'range', location: Number(buf.readBigInt64LE(0)), length: Number(buf.readBigInt64LE(8)) }
         return { kind: 'other', value: null }
       }
       if (tid === TYPES.axElem) {
@@ -356,6 +359,15 @@ export function macAxApi() {
       const out = [null]
       const err = copyAttr(elem, key(attrName), out)
       return err !== AX_ERR_SUCCESS || !out[0] ? { err, value: null } : { err: AX_ERR_SUCCESS, ...decodeAttr(out[0]) }
+    },
+    insertAtSelection(elem, text) {
+      const value = strCreate(null, text, UTF8)
+      if (!value) return false
+      try {
+        return setAttr(elem, key('AXSelectedText'), value) === AX_ERR_SUCCESS
+      } finally {
+        release(value)
+      }
     },
     elementAtPosition(appElem, x, y) {
       const out = [null]
@@ -1168,5 +1180,57 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
       closed = true
       api.close?.()
     },
+  }
+}
+
+// Explicit macOS dictation uses a pinned AX element. No pasteboard, simulated
+// Return, AXValue read or fallback to whichever control is focused later.
+export function bindInsertion(scope, api = macAxApi()) {
+  const budget = element => api.setTimeout(element, 0.08)
+  let app, field, pid, caret, closed = false
+  function close() {
+    if (closed) return
+    closed = true
+    if (field) api.release(field)
+    if (app) api.release(app)
+    api.close()
+  }
+  function current() {
+    if (closed) return false
+    try {
+      const { pid: active, area, panel } = scope()
+      if (active !== pid || !api.isTrusted()) return false
+      const { ref } = readElementAttr(api, app, 'AXFocusedUIElement', budget)
+      if (!ref) return false
+      try {
+        if (!api.equal(field, ref)) return false
+        const { rawRole, rawSubrole, reason } = readElementInfo(api, ref, budget)
+        if (reason || !INPUT_ROLES.has(rawRole) || isSensitiveRole(rawRole, rawSubrole)) return false
+        if (readScalarAttr(api, ref, 'AXEnabled', budget).value !== true) return false
+        if (!isVisibleRect(readRect(api, ref, budget).rect, area, panel ? [panel] : [])) return false
+        const range = readScalarAttr(api, ref, 'AXSelectedTextRange', budget)
+        if (range.kind !== 'range' || range.length !== 0 || !Number.isSafeInteger(range.location) || range.location < 0)
+          return false
+        caret ??= range.location
+        return caret === range.location && scope().pid === pid
+      } finally {
+        api.release(ref)
+      }
+    } catch { return false }
+  }
+  try {
+    pid = scope().pid
+    if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !api.isTrusted()) throw Error('请聚焦外部输入框')
+    app = api.createApplication(pid)
+    if (app) field = readElementAttr(api, app, 'AXFocusedUIElement', budget).ref
+    if (!field || !current()) throw Error('请在共享范围内选择非敏感输入框并取消文字选区')
+    return {
+      current, close,
+      insert: text => Boolean(text && text.length <= 2000 && !/[\x00-\x1f]/.test(text) && current() &&
+        api.insertAtSelection(field, text)),
+    }
+  } catch (error) {
+    close()
+    throw error
   }
 }

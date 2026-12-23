@@ -46,7 +46,7 @@ export class PttSession {
     return this.active ? this.active.id : null
   }
 
-  begin(id, echo = this.isEcho) {
+  begin(id, echo = this.isEcho, literal = null) {
     if (this.active) this.cancel('superseded')
     const pttId = id ?? Symbol('ptt')
     // Bind before microphone permission or decoder startup can yield. A
@@ -54,6 +54,7 @@ export class PttSession {
     const { task, controller } = this.session ?? {}
     this.active = {
       id: pttId,
+      literal,
       echo,
       task,
       runId: task?.runId,
@@ -117,7 +118,7 @@ export class PttSession {
     if (final) hold.segments.push(clean)
     else hold.partial = clean
     const preview = this.previewText()
-    if (preview && hold.state === 'holding') this.onPartial?.(preview)
+    if (!hold.literal && preview && hold.state === 'holding') this.onPartial?.(preview)
     return true
   }
 
@@ -163,6 +164,7 @@ export class PttSession {
     // An isolated echo can be ignored, but removing a possible negation
     // from another segment could turn "do not" + "stop" into "stop".
     if (hold.possibleQualifier) return this.incomplete(combined)
+    if (hold.literal) return { committed: hold.literal(combined) === true }
     const intent = recordingIntent(combined)
     if (this.session?.task && (intent === 'pause' || intent === 'stop')) {
       if (intent === 'pause') this.session.takeOver('语音暂停')

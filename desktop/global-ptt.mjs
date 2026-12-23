@@ -166,6 +166,7 @@ export function createGlobalPttController({
   let isEnabled = enabled === true
   let currentAccelerator = ''
   let descriptor = null
+  let heldChord = null
 
   function setAccelerator(next) {
     const mapped = typeof next === 'string' && next.trim() ? acceleratorToPhysicalKeys(next, platform) : null
@@ -249,13 +250,13 @@ export function createGlobalPttController({
       void cancel('screen-locked')
       return
     }
-    if (!reader || !descriptor) {
+    if (!reader || !heldChord) {
       void cancel('key-state-error')
       return
     }
     let sample
     try {
-      sample = reader.checkChord(descriptor, { skipLockCheck: typeof isScreenLocked === 'function' })
+      sample = reader.checkChord(heldChord, { skipLockCheck: typeof isScreenLocked === 'function' })
     } catch {
       void cancel('key-state-error')
       return
@@ -284,7 +285,7 @@ export function createGlobalPttController({
     schedulePoll(gen)
   }
 
-  async function trigger() {
+  async function trigger(dictationKey = null) {
     // Key-repeat idempotency: repeated globalShortcut callbacks while held MUST be ignored.
     if (state !== 'idle') {
       return { started: false, reason: 'already-active', pttId: activePttId }
@@ -294,7 +295,8 @@ export function createGlobalPttController({
       onBlocked?.(cap.reason, cap)
       return { started: false, reason: cap.reason }
     }
-    if (!isEnabled || !descriptor) {
+    const chord = dictationKey ? acceleratorToPhysicalKeys(dictationKey, platform) : descriptor
+    if ((!dictationKey && !isEnabled) || !chord) {
       return { started: false, reason: 'disabled' }
     }
     if (isCaptureBlocked?.()) {
@@ -329,6 +331,7 @@ export function createGlobalPttController({
 
     const gen = ++generation
     const pttId = 'global-ptt-' + ++sequence
+    heldChord = chord
     reader = nextReader
     activePttId = pttId
     emitState('starting', { reason: 'triggered' })
@@ -336,7 +339,7 @@ export function createGlobalPttController({
     schedulePoll(gen)
 
     try {
-      const started = await onStart?.(pttId, { accelerator: currentAccelerator })
+      const started = await onStart?.(pttId, { accelerator: chord.accelerator, dictation: Boolean(dictationKey) })
       if (gen !== generation) {
         if (started !== false) {
           await Promise.resolve(onCancel?.('aborted-after-start', pttId)).catch(() => {})
