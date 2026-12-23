@@ -1,3 +1,4 @@
+import { parseBudget } from '../src/activity.mjs'
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
 import { createWindowsInputVerifier } from './windows-input-verifier.mjs'
@@ -3331,6 +3332,13 @@ function register() {
               if (electron.Notification.isSupported()) new electron.Notification({ title: 'Open Skydive', body }).show()
               return body
             })
+          }
+          if (typeof data === 'string' && /^\s*\/budget\b/i.test(data)) {
+            if (op !== 'submit' || sharedLive || session.config.mode !== 'vision' || mic || ptt.isActive())
+              throw Error('请在单次或双脑视觉模式下用文字设置任务预算')
+            const options = parseBudget(data)
+            supersedeSpeech()
+            return session.budgetCommand(options)
           }
           if (op === 'liveSubmit' || session.config.mode === 'qwen-live') {
             const live = sharedLive

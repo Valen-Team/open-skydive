@@ -147,6 +147,12 @@ In **v0.6.4**, you can also download or import the optional **Multilingual · Wh
 - In **Speech and action options → Voice trigger**, choose **In-panel push-to-talk (PTT)**. Hold the panel mic button or focus it and hold **Space**. Release to submit. **Esc**, losing focus or disconnecting the mic cancels the utterance.
 - **Global push-to-talk & customizable shortcuts (v0.6.3):** Opt into **Enable global push-to-talk (no focus steal)** to speak from any app without switching focus (defaults: `CommandOrControl+Shift+Space` on macOS/Linux X11, `CommandOrControl+Alt+Space` on Windows; `Alt+Space` / `Alt+Shift+Space` toggle voice; `Alt+Shift+X` emergency stop; `CommandOrControl+Shift+G` control numbers). Single-key, Shift-only and system/clipboard shortcuts are rejected. `Esc`, screen lock, sleep or a 60-second timeout cancels automatically. On **Wayland**, global key-release is unavailable to background apps, so the app degrades to in-panel PTT or toggle listening.
 
+### Limit a typed task
+
+In Single or Dual vision mode enter `/budget calls 5 Find Save` or `/budget usd 0.25 Find Save`. Each model attempt, retry and concurrent reviewer reserves against one task total. Codex counts each planning turn. At 80% the panel warns. Before exceeding the estimate, the task pauses. To continue enter a higher total such as `/budget calls 8` or `/budget usd 0.50`. Stop discards the task.
+
+Dollar estimates cover the three built-in GPT-6 presets on the official OpenAI Responses endpoint, using [standard long-context prices](https://developers.openai.com/api/docs/pricing/), text bytes, a 4,096-token image allowance and up to 4,096 output tokens. Reported usage replaces reservations. Unknown pricing or missing usage requires a call cap before further requests. This estimate cannot guarantee the final bill. It excludes voice, Live, workflows, separate commands and other clients.
+
 ### Undo the last desktop action
 
 When the result shows a window and `/undo`, type `/undo` once. On macOS a single local scroll with local OCR enabled needs a visible change and a verifiable window. Review the opposite wheel movement. Masked frames are compared locally again at the same point. Page edges and scroll acceleration can affect the distance. macOS layouts restore the immediately previous frame after window confirmation. Changes to the target can invalidate undo. No global Undo key is sent.

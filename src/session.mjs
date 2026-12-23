@@ -30,7 +30,7 @@ import {
 import { containsSecretOrSensitive, isSameFocusOwner, suggestWorkflow } from './workflows.mjs'
 import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
 import { changeIntent, explain, localReply, progressOf, questionKind } from './paused-questions.mjs'
-import { Activity } from './activity.mjs'
+import { Activity, TaskBudget } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
 import { planLocal, withdrawnCommand as withdrawn } from './local.mjs'
@@ -855,6 +855,7 @@ export class Session {
       extra.report = this.task.activity.report()
     }
     if (this.task?.approvedFocus != null && this.state.approvedApp) extra.approvedApp = this.state.approvedApp
+    if (extra.report?.budget && phase === 'done') text += ' · ' + extra.report.budget
     this.state = { phase, text, step: this.task?.history.length ?? 0, ...extra }
     this.publish(this.state)
   }
@@ -1047,6 +1048,10 @@ export class Session {
 
   resume() {
     if (this.state.phase !== 'paused' || !this.task) return
+    if (this.task.activity?.budget?.blocked) {
+      this.update('paused', this.task.activity.budget.summary + ' · 请先调整 /budget')
+      return
+    }
     this.cancelAnswer()
     this.task.pausedDuring = undefined
     if (this.task.awaitingRevision) return this.stop('修改未完成，请重新下令')
@@ -1405,7 +1410,18 @@ export class Session {
     return this.advance()
   }
 
-  submit(text, { voice = false, voiceActivity, flow, route, live } = {}) {
+  budgetCommand(options) {
+    if (options.goal) {
+      if (this.task) throw Error('请先停止当前任务')
+      return this.submit(options.goal, { budget: options })
+    }
+    const budget = this.task?.activity?.budget
+    if (!budget?.blocked || this.state.phase !== 'paused') throw Error('请输入新任务或在预算暂停时调整上限')
+    budget.change(options)
+    return this.resume()
+  }
+
+  submit(text, { voice = false, voiceActivity, flow, route, live, budget } = {}) {
     text = text.trim()
     const paused = !live && this.task && this.state.phase === 'paused'
     if (!text || text.length > 2500)
@@ -1552,6 +1568,14 @@ export class Session {
       local: !live && !walkthrough && (this.config.mode === 'local' || !!navigation),
       ...(navigation && { navigation, external: true }),
     }
+    if (budget) {
+      const ledger = new TaskBudget(budget, (message, blocked) => {
+        if (this.task?.activity?.budget !== ledger || !this.controller) return
+        if (blocked) this.takeOver(message)
+        else this.publish({ ...this.state, text: message })
+      })
+      this.task.activity.budget = ledger
+    } else if (revisions && prev.activity.budget) this.task.activity.budget = prev.activity.budget
     // A local follow-up can only use the immediately preceding scroll. Never
     // include its direction or timestamp in the task given to a model planner.
     if (revisions) {

@@ -1128,15 +1128,20 @@ export function createCodexRuntime({
         withScreenshotCoordinates(plannerInstructions(task), task.screenshotSize) +
         '\nReturn ONLY valid JSON matching the output schema. Set unused optional action properties to null.'
 
-      text = await runIsolatedTurn(ready.server, {
-        model: selected.model || undefined,
-        effort,
-        baseInstructions,
-        promptText: requestText(task),
-        image,
-        outputSchema: ACTION_OUTPUT_SCHEMA,
-        signal,
-      })
+      const finish = task.activity?.budget && task.activity.request()
+      try {
+        text = await runIsolatedTurn(ready.server, {
+          model: selected.model || undefined,
+          effort,
+          baseInstructions,
+          promptText: requestText(task),
+          image,
+          outputSchema: ACTION_OUTPUT_SCHEMA,
+          signal,
+        })
+      } finally {
+        finish?.()
+      }
     } catch (err) {
       signal?.throwIfAborted()
       if (myGen !== generation) throw codedError('cancelled')
