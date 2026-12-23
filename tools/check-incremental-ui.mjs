@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { GuidedWalkthrough } from '../desktop/walkthrough.mjs'
 import assert from 'node:assert/strict'
 import { MAC_SETTINGS_URLS, runDoctor } from '../desktop/doctor.mjs'
+import { SPEECH_PACKS } from '../desktop/speech-packs.mjs'
 import { openPractice } from './launch-practice.mjs'
 
 // Exercise the renderer through the same IPC events as Electron. Stub media
@@ -66,7 +67,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
       `,
     }),
   )
-  await page.addInitScript((doctorReport) => {
+  const speechPacks = Object.values(SPEECH_PACKS).map(({ id, languages }) => ({ id, languages }))
+  await page.addInitScript(({ doctorReport, speechPacks }) => {
     const fresh = new URLSearchParams(location.search).has('fresh')
     const deviceChangeListeners = []
     window.mockMediaDevices = [
@@ -99,6 +101,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
       settings: { mode: 'local', desktop: false, speed: 'normal' },
       connection: { source: 'default', canPersist: true },
       canInstallVoice: true,
+      speechPacks,
       defaultVisionSlot: null,
     }
     const routes = {
@@ -108,19 +111,17 @@ export async function checkIncrementalUI(browser, origin, lang) {
     window.calls = []
     window.openedSettings = []
     let doctorLoads = 0
-    const installedPacks = { 'zh-en': !fresh, multilingual: false }
+    const installedPacks = { 'zh-en': !fresh, multilingual: false, qwen3: false }
     let speechPack = 'zh-en'
     let speechLanguage = location.search.includes('lang=en') ? 'en' : 'zh'
     const speechSnapshot = () => {
-      const effectivePack = ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage) ? 'multilingual' : speechPack
+      const pack = speechPacks.find(({ id }) => id === speechPack)
+      const effectivePack = pack.languages.includes(speechLanguage) ? speechPack : 'multilingual'
       return {
         voice: installedPacks[effectivePack],
         speechPack: effectivePack,
         speechLanguage,
-        speechPacks: [
-          { id: 'zh-en', installed: installedPacks['zh-en'] },
-          { id: 'multilingual', installed: installedPacks.multilingual },
-        ],
+        speechPacks: speechPacks.map((item) => ({ ...item, installed: installedPacks[item.id] })),
       }
     }
     window.sky = {
@@ -677,7 +678,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'selectRegion') return { width: 640, height: 480 }
       },
     }
-  }, doctorReport)
+  }, { doctorReport, speechPacks })
   const $ = (id) => page.locator('#' + id)
   const emit = (op, data) => page.evaluate(([op, data]) => window.receive(op, data), [op, data])
   const url = origin + '/ui/index.html?lang=' + lang
@@ -920,10 +921,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await startPhrase()
   await page.evaluate(() => window.dispatchEvent(new Event('blur')))
   assert.equal(await page.evaluate(() => window.phraseId), null)
+  // An explicit Qwen3 choice survives supported languages. Bengali needs Whisper.
+  await $('launchSpeechPack').selectOption('qwen3')
+  await $('launchSpeechLang').selectOption('hi')
+  assert.equal(await $('launchSpeechPack').inputValue(), 'qwen3')
+  assert(await $('launchSpeechHotwordsBox').isVisible())
   // Multilingual pack selection, failed offline SHA-256 import rollback, native bn/hi/auto phrase test,
   // and shared language sync between #launchAudio and Settings.
   await $('launchSpeechLang').selectOption('bn')
   assert.equal(await $('launchSpeechPack').inputValue(), 'multilingual')
+  assert(await $('launchSpeechHotwordsBox').isHidden())
   assert(await $('checkPhrase').isDisabled())
   assert.match(await $('launchVoice').innerText(), /198 MB/)
   assert(await $('launchImportVoice').isVisible())
