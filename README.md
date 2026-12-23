@@ -1,65 +1,85 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/wordmark-dark.svg">
-    <img src="docs/media/wordmark.svg" width="390" alt="Open Skydive">
+    <img src="docs/media/wordmark.svg" width="288" alt="Open Skydive">
   </picture>
 </p>
 
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+
 <p align="center">
-  <a href="https://github.com/Valen-Team/open-skydive/releases/latest"><img src="https://img.shields.io/github/v/release/Valen-Team/open-skydive?style=flat&amp;color=3964FE&amp;labelColor=1E232C" alt="Latest release"></a>
-  <a href="#download"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-3964FE?style=flat&amp;labelColor=1E232C" alt="macOS, Windows and Linux"></a>
-  <a href="https://github.com/Valen-Team/open-skydive/actions/workflows/ci.yml"><img src="https://github.com/Valen-Team/open-skydive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://discord.gg/TcVX8ks7bw"><img src="https://img.shields.io/badge/Discord-Join_the_chat-3964FE?style=flat&amp;logo=discord&amp;logoColor=white&amp;labelColor=1E232C" alt="Discord: join the chat"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-555555?style=flat&amp;labelColor=1E232C" alt="Apache 2.0"></a>
+  <b>Open Skydive is an open-source AI desktop assistant</b> that follows spoken or typed instructions to find information, click buttons and fill out forms across apps.
 </p>
 
-<p align="center"><b>Steer your real desktop by voice or text, with human control at every critical step.</b><br>Local speech recognition, blue virtual pointer aiming, evidence-checked approvals and instant takeover.</p>
+<p align="center">
+  <a href="#download"><b>Download app</b></a>　·　<a href="https://valen-team.github.io/open-skydive/demo/?lang=en"><b>Try posters &amp; seats online</b></a><br>
+  <sub>macOS, Windows and Linux　·　Press Esc to take over</sub>
+</p>
 
-<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a>　<a href="#workflow">Workflow</a> · <a href="#download">Download</a> · <a href="#connections">Connections &amp; privacy</a> · <a href="#first-run">Offline practice</a> · <a href="#build">Run from source</a> · <a href="docs/getting-started.md">Setup guide</a> · <a href="#mcp">MCP</a></p>
+## What can Open Skydive do?
+
+- **Voice control** — Say “Scroll down a little.”
+- **Screen understanding** — Ask it to circle the departure time on a timetable.
+- **Cross-app tasks** — Copy a date from an email into a form.
+- **Automation** — Smart mode can run verified low-risk steps automatically.
+- **Manual control** — Approve each step or press **Esc** to stop.
+- **Local processing** — Transcribe speech offline and [run a vision model locally](#privacy).
 
 <a id="product-demo"></a>
-<p align="center">
-  <img src="docs/media/open-skydive-demo-en.gif" width="840" alt="Navigate Chrome settings, turn on Rave mode, change two seats to three and move the mouse to take over">
-  <br><a href="docs/media/open-skydive-demo-en.gif?raw=true">Open the 32-second GIF</a> · <a href="https://github.com/Valen-Team/open-skydive/releases/download/v0.6.0/open-skydive-demo-en.mp4"><b>Download the 80-second demo with sound</b></a> (MP4, 12 MB)
-  <br><sub>Edited desktop footage with synthetic speech, automated approvals and a scripted poster edit.</sub>
-</p>
 
-<a id="workflow"></a>
+## Real desktop demo
 
-## How desktop control works
+[![Open Skydive compares quotes on the left and fills in the supplier, total and reason on the right. The user approves saving a draft.](docs/media/quote-to-draft-en.gif)](docs/media/quote-to-draft-en.mp4?raw=true)
 
-Choose a display or crop a working area. Try asking Open Skydive to find a note in your browser and draft a reply.
+Open Skydive reads the quotes on the left, adds shipping and fills in the supplier, total and reason on the right. **You approve saving a draft. No order is placed.**
 
-1. **Speak or type.** The `134 MB` Apache-2.0 Sherpa-ONNX Zipformer pack transcribes English and Mandarin locally (bundled in release installers since v0.6.3). An optional `198 MB` MIT Whisper Base + Silero VAD pack adds offline Bengali (`বাংলা`), Hindi (`हिन्दी`), Polish (`pl`) and multilingual auto-detect (`#145`). Typing works without any speech pack. [Gemini Live](#connections), **OpenAI Realtime** and [Qwen Live](#qwen-live) are separate cloud voice options.
-2. **Watch the blue pointer.** A transparent overlay shows the target while you keep control of your mouse. On macOS, Windows and X11, a click briefly moves the system pointer and returns it only if you haven’t taken over. You can preview a reversible scroll on your real desktop with zero OS input before granting control permissions, use offline **Control numbers** (`1`–`48`, `CommandOrControl+Shift+G`), and follow **Guide-only** multi-step walkthroughs (`#148`) directly on the overlay.
-3. **Review the target.** In **Smart** mode, verified low-risk steps can run automatically. In **Dual**, automatic clicks also need an independent location match on an unmarked screenshot and a low-risk verdict. A click verdict never authorizes typing. Smart and Always ask before sending messages. For typed requests, [Turbo](docs/getting-started.md#approval) can send ordinary single-line messages automatically for this session. It works in Single and in Dual with a fast risk verifier. Deleting, paying, publishing, granting access, voice sends and saved-workflow sends still require confirmation.
-4. **Stop or take over.** Press **Esc** to interrupt the task and stop listening and playback. Press **Esc twice within one second** to exit desktop control. Enable **Move mouse to take over** to interrupt by moving the mouse during planning. Opt-in **Global push-to-talk** (`CommandOrControl+Shift+Space` on macOS/Linux X11, `CommandOrControl+Alt+Space` on Windows) lets you hold to speak without stealing window focus and cancels automatically on `Esc`, lock screen, sleep or 60 s timeout.
-5. **Pick up where you left off.** Ask what happened while a live task is paused, then review the next action against a new screen observation. On supported Windows fields, you can [verify interrupted typing locally](docs/windows-input-verifier.md) before approving the missing text. [Try the recovery steps](docs/getting-started.md#recovery).
+[64-second demo with captions](docs/media/quote-to-draft-en.mp4?raw=true) · [Try a desktop task](#workflow)
 
-## News
+Recorded on macOS from [source `96e2dae`](https://github.com/Valen-Team/open-skydive/tree/96e2dae8996cb273b390736597a993f429371a70), newer than the v0.6.4 download. The GIF and video use close-ups and skip some waiting time.
 
-- **[v0.6.4](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4)** · 2026-12-23 — Ask follow-up questions while a live task is paused and review the next action on a fresh screen. Adds Qwen Live, improves interrupted typing on Windows and resolves shortcut conflicts. Mac installers are signed and notarized. The Windows installer remains unsigned.
-- **[v0.6.3](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.3)** · 2026-12-20 — Bundled 134 MB offline Mandarin/English speech in release installers, guided macOS first launch with native permission prompts and per-permission reauthorization, keyless desktop scroll trial, global push-to-talk, local AX reading across macOS/Windows/Linux, offline 1–48 control numbers, Spanish UI, optional multilingual Whisper pack, OpenAI Realtime, guided walkthroughs, saved workflows, experimental background search, NVIDIA NIM preset, Gemini 4 / `gemini-helium` default with low/minimal thinking levels, and low-effort defaults for OpenAI presets.
-- **[v0.6.2](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.2)** · 2026-12-19 — Choose a display or region, check the blue pointer and pick an approval mode. Discover local models or connect Codex CLI, Gemini Vision or opt-in Gemini Live.
-- **[v0.6.1](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.1)** · 2026-12-18 — Try the offline demo in one click. Set up speech, test your mic or connect a model from Welcome. Returning users with a model go straight to the floating bar.
-- **[v0.6.0](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.0)** · 2026-12-17 — Connect a vision model from the start screen, open a URL directly, and opt into a single approval for consecutive keyboard input.
-- **[v0.5.0](https://github.com/Valen-Team/open-skydive/releases/tag/v0.5.0)** · 2026-12-17 — You can pause or correct a target mid-command in Mandarin. Windows now handles high-DPI screenshots and input focus more reliably.
-- **[v0.4.1 Preview](https://github.com/Valen-Team/open-skydive/releases/tag/v0.4.1)** · 2026-12-16 — Choose Single or Dual at startup, or open the offline practice canvas without an API key.
-- **[v0.4.0](https://github.com/Valen-Team/open-skydive/releases/tag/v0.4.0)** · 2026-12-15 — Added Moon Beat, guided speech pack installation and a model connection test.
+<details>
+<summary>Quote comparison and supplier selection</summary>
+
+The team needs 8 field kits in two business days. The assistant has to find the cheapest offer within $400 including shipping, which each supplier charges once. **Cedar is the only supplier that meets both constraints.**
+
+| Supplier | 8 kits with shipping | Business days | Result |
+| --- | --- | --- | --- |
+| Oak | 8 × $38 + $12 = $316 | 3 | Too late |
+| Juniper | 8 × $43 + $90 = $434 | 1 | Over budget |
+| **Cedar** | **8 × $45 + $27 = $387** | **2** | **On time and under budget** |
+| Pine | 8 × $48 + $40 = $424 | 2 | Over budget |
+
+[View the quotes](tools/fixtures/quotes.html) · [How the sample saves draft PO-142 locally](tools/fixtures/decision.js)
+
+</details>
+
+<details>
+<summary>Sample files and reproduction steps</summary>
+
+In this recording, Codex (`gpt-6.2-sol`, Single) received the selected sample area and task context. A person approved all seven actions. The video includes both pauses and resumptions.
+
+[Run from source](#build) at the linked commit. Open [quotes.html](tools/fixtures/quotes.html) and [decision.html](tools/fixtures/decision.html) in separate windows from the checkout. Keep `decision.js` next to the form. Select just the two windows, choose **Ask always**, then enter the recorded instruction.
+
+> Compare quotes for 8 kits. Pick the cheapest within $400 shipped and 2 business days. Fill Decision Log. Include delivery in the reason (max 45 chars). Save draft.
+
+Check the math and the active field before each approval. The sample stores its draft in browser local storage.
+
+</details>
 
 <a id="download"></a>
 
-## Download
+## Download and installation
 
-Install **Open Skydive 0.6.4** to use the offline practice canvas or local commands without an API key.
+**Desktop release [v0.6.4](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4)** includes local English and Mandarin speech recognition. Practice and local commands need no API key. To compare quotes on screen, [connect a vision model](#connections).
 
-| Platform | v0.6.4 Installer | Verification status and notes |
-| --- | --- | --- |
-| macOS · Apple silicon | [Download DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.dmg) | Apple has notarized both Developer ID–signed installers. See [macOS first-launch steps](docs/packaging.md#macos-first-launch). Requires Accessibility and Screen Recording permissions for desktop control. Optional AX metadata is available in **Single** vision mode. |
-| Windows · x64 | [Download EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-windows-x64.exe) | **This EXE is unsigned.** Windows may warn or block installation. Check the SHA-256 digest below before opening it. Use non-elevated target windows. Native input is covered by automated simulated-event tests. |
-| Linux · x64 (X11) | [Download DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive_0.6.4_amd64.deb) | Verified full Linux desktop control path (`libX11`, `libXtst`). Portable `.tar.gz` is also available in the release assets. |
+- **macOS · Apple silicon**　[DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.dmg) · [PKG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.pkg) — Both are signed and notarized. Allow [Screen Recording and Accessibility](docs/packaging.md#macos-first-launch) for desktop control.
+- **Windows · x64**　[EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-windows-x64.exe) — **Unsigned.** Windows may warn or block it. Check the [SHA-256 digest](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) before opening. Use non-elevated target windows.
+- **Linux · x64**　[DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive_0.6.4_amd64.deb) · [Portable archive](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive-linux-x64.tar.gz) — Use X11 with `libX11` and `libXtst` for full control. [Wayland](docs/getting-started.md#linux) defaults to annotations only.
 
-[All 0.6.4 downloads](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4) · [SHA-256 checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) · [Code signing policy](docs/packaging.md#code-signing-policy) · [Privacy policy](#privacy) · [Installation and troubleshooting](docs/packaging.md) · [Previous versions](https://github.com/Valen-Team/open-skydive/releases)
+[Checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) · [Signing and troubleshooting](docs/packaging.md) · [Release notes and other versions](https://github.com/Valen-Team/open-skydive/releases)
+
+<details>
+<summary>Install from a terminal or with Homebrew</summary>
 
 The shell and PowerShell installers fetch the latest release and verify its SHA-256 checksum. Homebrew uses the version pinned in the repository and may lag behind. Use the links above for v0.6.4.
 
@@ -77,31 +97,60 @@ brew install --cask valen-team/skydive/open-skydive
 irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/install.ps1 | iex
 ```
 
+</details>
+
+<a id="workflow"></a>
+
+## Getting started
+
+1. [Install Open Skydive](#download) and [connect a vision model](docs/getting-started.md#model-setup). Pick **Single** and **Ask always** for your first task.
+2. Open the source and destination side by side. Use **Select area** to share just those windows. Keep notifications and private details outside the selection.
+3. Give the assistant a goal and a limit. Try “Copy the delivery date from this quote into my notes. Leave the note open for me.” Check the blue pointer and the focused field before approving each step.
+4. Press **Esc** to interrupt. Press **Esc twice within one second** to leave desktop control. [Review how approvals work](docs/getting-started.md#approval).
+
+[Practice without an account](#first-run) · [Keep tasks local](#privacy) · [Connect a coding agent](#mcp) · [Run from source](#build)
+
+<a id="local"></a>
+
+### Local commands in the desktop app
+
+1. Download the [field guide](docs/field-guide.html?raw=true) and open it in a browser. In Open Skydive, choose **Control desktop → Select area** and drag around the page.
+2. Choose **Local commands**, turn off **Guide only** and click **Enable desktop**.
+3. Focus the browser window, enter `find then type "Sunset Ridge"` in the floating bar, press Enter and approve each step. Look for the departure time **17:40**.
+
+<a id="first-run"></a>
+
+## Browser demo (no install or API key)
+
+[Open the practice canvas](https://valen-team.github.io/open-skydive/demo/?lang=en) or [download the offline HTML](https://github.com/Valen-Team/open-skydive/releases/latest/download/open-skydive.html). These rule-based exercises need no account, API key or desktop permissions. Use the desktop app for quote comparison.
+
+1. **Poster.** Open **♫ Moon Beat → Poster**, paste the line below and press **Enter**:
+
+   ```text
+   Make the poster butter yellow, change the date to August 24 and put the sticker on the record
+   ```
+
+   Check for the yellow background, **08.24** and the sticker on the record. **Export** saves an editable `.excalidraw` poster.
+2. **Seats.** Open **Seats**, enter `Two seats near the front`, then `Three seats in row C` and check that the selection moves from **A4–A5** to **C4–C6**.
+
 <a id="connections"></a>
 <a id="privacy"></a>
 
-## Connections, privacy and boundaries
+## Models and privacy
 
-With local speech recognition, microphone audio stays on your device. Vision requests can include screenshots, transcript fragments, commands and recent actions. Enabling **Gemini Live** streams microphone audio to Google. **OpenAI Realtime** streams it to OpenAI. [Qwen Live](#qwen-live) sends text or audio and tool results to Alibaba Cloud. All three require separate consent to share the screen. Key suggestions run locally. For ambiguous prefixes such as `sk-`, confirm the destination before testing the key.
+- **No model or account.** Start with the [practice canvas](#first-run) or [local commands](#local). The desktop app can recognize speech on device. Its optional multilingual pack adds Bengali, Hindi, Polish and other supported languages.
+- **Local vision.** Run a vision model locally in Ollama or LM Studio, choose **Single**, and keep cloud features off. Check that the endpoint runs on your machine before sharing a screen.
+- **Hosted vision.** Sign in with ChatGPT through Codex or use a provider API key. Your provider can receive selected screenshots, instructions, recent actions and transcript excerpts. Account limits or API charges may apply. **Dual** also sends unmarked screenshots and transcripts to hosted Valen 4B by default.
+- **Live voice.** Gemini Live, OpenAI Realtime and [Qwen Live](#qwen-live) can send mic audio to Google, OpenAI and Alibaba Cloud respectively. Sharing the screen needs separate consent.
 
-| Connection | Availability | Requirements | Where screenshots and audio go | Dual verifier and cost notes |
-| --- | --- | --- | --- | --- |
-| **Offline canvas / Local commands & trial** | v0.6.4 (bundled 134 MB zh-en pack, keyless desktop trial, offline control numbers, optional 198 MB multilingual pack) | None (speech stays on device; optional 198 MB Whisper Base + Silero VAD download for `bn`/`hi`/`pl`/`auto`) | Screenshots, AX control reads and audio stay on your device | Free for local use |
-| **OpenAI** | v0.6.2+ | `OPENAI_API_KEY` (`gpt-6.1-terra` default; presets `gpt-6-luna`, `gpt-6.2-sol`, low reasoning effort default) | Screenshots, commands, transcript fragments and recent actions go to OpenAI. Speech stays local | Optional Dual sends unmarked workspace screenshots + transcripts to Valen (or your `SKYDIVE_DUAL_DECIDER`). API fees apply |
-| **OpenAI Realtime** | v0.6.3, off by default | Official `OPENAI_API_KEY` (proxies and ChatGPT sign-in excluded), `OPENAI_REALTIME_MODEL` (`gpt-realtime`), `OPENAI_REALTIME_VOICE` (`alloy`) | Live microphone audio streams to `wss://api.openai.com/v1/realtime` after explicit disclosure. Screen sharing needs separate consent | Mutually exclusive with local mic/PTT/TTS via `AudioCoordinator`. Desktop actions follow active approval and safety floor. API fees apply |
-| **DeepSeek** | v0.6.2+ | `DEEPSEEK_API_KEY` (`deepseek-flash` default) | Screenshots, commands, transcript fragments and recent actions go to DeepSeek. Audio stays local. If early location is enabled, opening the mic sends one screenshot before speech | Same Dual options. API fees apply |
-| **Gemini Vision** | v0.6.2+ | `GEMINI_API_KEY`, optional `GEMINI_MODEL` (`gemini-helium` default; presets `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, low/minimal thinking levels) | Screenshots, commands, transcript fragments and recent actions go to `generativelanguage.googleapis.com`. Speech stays local | Same Dual options. Google AI API fees apply |
-| **Anthropic Claude, OpenRouter and NVIDIA NIM** | v0.6.3 (Claude, OpenRouter & NVIDIA NIM preset) | `ANTHROPIC_API_KEY` (`claude-sonnet-4-5`), `OPENROUTER_API_KEY`, or NVIDIA NIM preset in the setup form | Screenshots and context go to the selected provider endpoint. Speech stays local | Same Dual options. API fees apply |
-| **Local Ollama / LM Studio** | v0.6.2+ (read-only intent card in v0.6.3) | Local vision model at `127.0.0.1:11434` (Ollama) or `127.0.0.1:1234` (LM Studio) | For on-device processing, use a locally hosted model in Single and leave cloud features off | Never downloads models or starts/stops local services. Remote Dual sends screenshots to the displayed verifier |
-| **ChatGPT / Codex account** | v0.6.2+ (on-demand SHA-256 verified CLI prep & isolated HOME in v0.6.3) | Sign in through the official Codex CLI (`Use ChatGPT account`) | The local `codex app-server` sends screenshots and task context to the Codex service. Its read-only session disables external tools, MCP, web search and local history. | Uses your ChatGPT / Codex quota; cancelling setup preserves your existing saved connection. [Setup and platform checks](docs/getting-started.md#model-setup) |
-| **Qwen Live** | Text, microphone or synthesized speech on Windows | **Settings → Live Voice → Qwen Live** or environment variables | [Alibaba Cloud receives input, shared frames and tool results](#qwen-live) | Screen sharing requires separate consent. API charges may apply. |
-| **Gemini Live** | v0.6.2+, off by default | `GEMINI_API_KEY`, optional `GEMINI_LIVE_MODEL` (default `gemini-live-1`) | Google receives live microphone audio. Sharing the selected screen or region requires separate consent. | Voice alone cannot act on the desktop. Shared-screen actions follow the active approval and verification settings. API fees may apply. |
-| **Experimental background browser** | v0.6.3, off by default (`#147`) | Explicit opt-in in Settings + per-request domain and query approval | Signed-out isolated temporary browser visits only the approved domain for read-only lookups | Never reuses personal cookies/logins, never steals focus/clipboard, blocks CAPTCHA/login/POST/downloads, never falls back to foreground |
-| **Custom endpoint** | v0.6.2+ | Base URL (`HTTPS` on public hosts, `HTTP` allowed only on localhost/private IP), Model ID, API key in the setup form | Screenshots and context go to your configured endpoint (Responses or Chat Completions) | Same Dual options. Billed by your endpoint |
+**Check focus before approving text.** A crop limits screenshots and pointer targets. A click can move keyboard focus to another window. In **Smart**, verified low-risk steps can run automatically. [Turbo can also send some messages](docs/getting-started.md#approval).
+
+[Set up a provider](docs/getting-started.md#model-setup) · [Dual verification](docs/performance.md#decision-providers) · [Privacy policy](https://valen-team.github.io/open-skydive/start/models-and-privacy/#privacy-policy) · [Environment variables](.env.example)
 
 <a id="qwen-live"></a>
 
-### Using Qwen Live
+<details>
+<summary>Set up Qwen Live with DashScope</summary>
 
 The default model is `qwen3.8-omni-flash-realtime`. The [DashScope WebSocket guide](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access) specifies `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime` for Beijing. Only if your console explicitly provides `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime`, set `QWEN_REALTIME_URL` to that exact address and omit the workspace ID. The app never switches hosts automatically.
 
@@ -118,41 +167,13 @@ Sharing samples at one frame per second by default and skips unchanged frames. T
 
 For environment setup, set `LIVE_INPUT_MODE` to `text`, `microphone` or `synthetic`, and `LIVE_AUDIO_OUTPUT=false` to disable speech output. `LIVE_VIDEO_FPS` accepts 1 or 2. Width and height cap the uploaded dimensions. See [.env.example](.env.example) for other settings.
 
-**Desktop controls and privacy**
+</details>
 
-- **Dual verification.** By default, hosted Valen 4B receives unmarked screenshots and transcripts. To select a different verifier, set `SKYDIVE_DUAL_DECIDER` to `planner`, `decisions` or `jev`. See [Decision providers](docs/performance.md#decision-providers).
-- **Window focus.** The shared region limits screenshots and pointer targets. Clicking can change focus. Check which window has focus before approving keystrokes.
-- **Local speech.** Warmup preloads the installed recognizer without opening the mic. Optional offline voice prompts are off by default. Speaker mode pauses mic input during playback. Choose **Headphone mode** to interrupt by speaking.
-- **Tray and push-to-talk.** Both are off by default. Hiding to the tray stops listening, capture, playback, live sessions and desktop bridge access. Reopen and grant screen access again to start a new task.
-
-[Privacy policy](https://valen-team.github.io/open-skydive/start/models-and-privacy/#privacy-policy) · [Setup and troubleshooting](docs/getting-started.md) · [Environment variables](.env.example)
-
-<a id="first-run"></a>
-
-## Try the offline practice canvas in a minute
-
-No API key, account or desktop permissions needed. Click **Try the demo** in the app, open the [online canvas](https://valen-team.github.io/open-skydive/demo/), or download the [latest standalone HTML](https://github.com/Valen-Team/open-skydive/releases/latest/download/open-skydive.html) and open it in your browser.
-
-1. **Poster.** Open **♫ Moon Beat → Poster**, paste the line below and press **Enter**:
-
-   ```text
-   Make the poster butter yellow, change the date to August 24 and put the sticker on the record
-   ```
-
-   Check for the yellow background, **08.24** and the sticker on the record. **Export** saves an editable `.excalidraw` poster.
-2. **Seats.** Open **Seats**, enter `Two seats near the front`, then `Three seats in row C` and check that the selection moves from **A4–A5** to **C4–C6**.
-
-<a id="local"></a>
-
-### Control a browser page with zero API key
-
-1. Download the [field guide](docs/field-guide.html?raw=true) and open it in a browser. In Open Skydive, choose **Control desktop → Select area** and drag around the page.
-2. Choose **Local commands**, turn off **Guide only** and click **Enable desktop**.
-3. Focus the browser window, enter `find then type "Sunset Ridge"` in the floating bar, press Enter and approve each step. Look for the departure time **17:40**.
+## For developers
 
 <a id="build"></a>
 
-## Run from source
+### Run from source
 
 Requires a graphical desktop, **Node.js 22.12+** and npm.
 
@@ -170,11 +191,9 @@ Check speech, TTS and display support without capturing the screen or printing s
 node tools/doctor.mjs --json
 ```
 
-**Linux.** Use X11 for full desktop control. On Wayland, the app defaults to screen sharing for annotations only. It requests no input access without a verified global stop shortcut. [Wayland setup and the optional Linux x64 AppImage build](docs/getting-started.md#linux) still need real-host verification.
-
 <a id="mcp"></a>
 
-## MCP & coding agents
+### MCP and coding agents
 
 Connect **Claude Code**, **Codex**, **Cursor** or **OpenCode** via the zero-dependency stdio MCP server (`desktop/mcp.mjs`, requires Node.js 22.12+ from a source checkout).
 
@@ -189,18 +208,17 @@ node desktop/mcp.mjs --print-config cursor
 node desktop/mcp.mjs --print-config opencode
 ```
 
-- With **v0.6.0–v0.6.1 installers**, set matching `SKYDIVE_MCP_PORT` and `SKYDIVE_MCP_TOKEN` in the launch environment of both the app and the stdio server. Keep the token private.
 - With **v0.6.2 or later**, you can instead enable **Settings → Speech and action options → Allow local MCP auto-discovery**. Other processes running as your OS user can read the token in `bridge.json`. See the [agent setup skill](skills/open-skydive/SKILL.md).
 - **Check `permissions.observe` before granting access.** A new server without a bridge can capture the entire primary display. Set `SKYDIVE_MCP_BRIDGE_ONLY=1` on the server to require the app’s shared region. The default dry run for `skydive_act` protects against input only. Live actions require a bridge and follow Guide-only mode, approvals and takeover rules.
 
 - [MCP setup & permissions guide](docs/mcp.md) · [Testing](docs/testing.md) · [Performance](docs/performance.md) · [Build installers](docs/packaging.md#build-from-source)
 - [Documentation](https://valen-team.github.io/open-skydive/) · [Hugging Face](https://huggingface.co/spaces/Valen-Team/Open-Skydive) · [Valen-Decision](https://github.com/Valen-Team/Valen) · [Roller](https://github.com/Valen-Team/Roller)
 
-Open Skydive is an independent, open-source alternative to [OpenAI Skydive](https://openai.com/index/meet-skydive/) by [Valen Team](https://github.com/Valen-Team). It has no affiliation with OpenAI. [Technical observations](docs/observations.md) · [Apache 2.0 license](LICENSE)
+## Community and contributions
 
-## Community
+**What task would you hand over next?** [Open an issue](https://github.com/Valen-Team/open-skydive/issues/new) with your OS, version, a redacted prompt and the step where you got stuck. [Pull requests](https://github.com/Valen-Team/open-skydive/pulls) with examples, translations and fixes are welcome. If Open Skydive saved you a round of copying and pasting, give the project a star.
 
-### Join Discord and WeChat
+### Discord and WeChat
 
 Join the [Valen Team Discord](https://discord.gg/TcVX8ks7bw) or scan the code below to join the **Open Skydive WeChat group 2**. Share a desktop task you completed by voice, trade tips or tell us what you’d like to see next.
 
@@ -209,9 +227,22 @@ Join the [Valen Team Discord](https://discord.gg/TcVX8ks7bw) or scan the code be
   <br><sub>Scan before December 27, 2026. If the code has expired, please let us know in <a href="https://github.com/Valen-Team/open-skydive/issues">Issues</a>.</sub>
 </p>
 
+Open Skydive is an independent, open-source alternative to [OpenAI Skydive](https://openai.com/index/meet-skydive/) by [Valen Team](https://github.com/Valen-Team). It has no affiliation with OpenAI. [Technical observations](docs/observations.md) · [Apache 2.0 license](LICENSE)
+
+<p align="center">
+  <a href="https://github.com/Valen-Team/open-skydive/releases/latest"><img src="https://img.shields.io/github/v/release/Valen-Team/open-skydive?style=flat&amp;color=3964FE&amp;labelColor=1E232C" alt="Latest release"></a>
+  <a href="#download"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-3964FE?style=flat&amp;labelColor=1E232C" alt="macOS, Windows and Linux"></a>
+  <a href="https://github.com/Valen-Team/open-skydive/actions/workflows/ci.yml"><img src="https://github.com/Valen-Team/open-skydive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://discord.gg/TcVX8ks7bw"><img src="https://img.shields.io/badge/Discord-Join_the_chat-3964FE?style=flat&amp;logo=discord&amp;logoColor=white&amp;labelColor=1E232C" alt="Discord: join the chat"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-555555?style=flat&amp;labelColor=1E232C" alt="Apache 2.0"></a>
+</p>
+
 ### Contributors
 
 Thanks to everyone who writes code, improves the docs and tests desktop workflows. [View all contributors](https://github.com/Valen-Team/open-skydive/graphs/contributors)
+
+<details>
+<summary>Show contributor portraits</summary>
 
 <table>
   <tr>
@@ -255,3 +286,5 @@ Thanks to everyone who writes code, improves the docs and tests desktop workflow
     <td align="center"><a href="https://github.com/Torch4084"><img src="https://github.com/Torch4084.png?size=128" width="64" height="64" alt="Torch4084"><br><sub><b>Torch4084</b></sub></a></td>
   </tr>
 </table>
+
+</details>
