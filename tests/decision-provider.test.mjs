@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadConfig } from '../desktop/config.mjs'
 import { buildDeciders, configureExecution, decisionProvider, developmentDecisions } from '../desktop/decision-provider.mjs'
-import { checkRisk, createDecider, decisionReviewer } from '../desktop/dual-brain.mjs'
+import { checkRisk, createActionAssessor, createDecider, decisionReviewer } from '../desktop/dual-brain.mjs'
+import { StalePlan } from '../src/planning-turn.mjs'
 import { nativeGoalVerifier, planWithGoalCheck, requiresSave } from '../desktop/goal-check.mjs'
 import { createSetup } from '../desktop/setup.mjs'
 
@@ -392,4 +393,194 @@ test('configureExecution validates decider guards against active config rather t
     { platform: 'darwin', env: { SKYDIVE_AX_TREE: '0' } },
   )
   assert.equal(axBlocked.axTree, false)
+})
+
+test('decisionReviewer aborts immediately when per-call signal aborts during an in-flight early read or tagLabels wait', async () => {
+  const early = new AbortController()
+  const step = new AbortController()
+  const gate = Promise.withResolvers()
+  let fallbackCalled = false
+  const review = decisionReviewer(
+    () => gate.promise,
+    task,
+    'unmarked',
+    null,
+    () => {
+      fallbackCalled = true
+    },
+    null,
+    early.signal,
+  )
+
+  const stale = new StalePlan('focus')
+  const pendingReview = review(text, step.signal)
+  step.abort(stale)
+
+  // Must reject immediately without waiting for the stalled early read or earlySignal.
+  const outcome = await Promise.race([
+    pendingReview.then(
+      () => ({ status: 'resolved' }),
+      (err) => ({ status: 'rejected', err }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 80)),
+  ])
+  assert.equal(outcome.status, 'rejected')
+  assert.equal(outcome.err, stale)
+  assert.equal(early.signal.aborted, false)
+  assert.equal(fallbackCalled, false)
+  gate.resolve([box])
+
+  // Also abort immediately while waiting on streamTag OCR labels.
+  const tagStep = new AbortController()
+  const tagGate = Promise.withResolvers()
+  const tagReview = decisionReviewer(
+    async () => [box],
+    { ...task, streamTag: true, label: 'Appearance', tagLabels: tagGate.promise },
+    'unmarked',
+    null,
+    noFallback,
+  )
+  const tagPending = tagReview(text, tagStep.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  const tagReason = new StalePlan('body')
+  tagStep.abort(tagReason)
+
+  const tagOutcome = await Promise.race([
+    tagPending.then(
+      () => ({ status: 'resolved' }),
+      (err) => ({ status: 'rejected', err }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 80)),
+  ])
+  assert.equal(tagOutcome.status, 'rejected')
+  assert.equal(tagOutcome.err, tagReason)
+  tagGate.resolve([])
+
+  // Also abort immediately if fallback ignores reviewSignal after fast-brain abstains.
+  const fbStep = new AbortController()
+  const fbGate = Promise.withResolvers()
+  let fbSignal
+  const fbReview = decisionReviewer(
+    async () => [],
+    task,
+    'unmarked',
+    null,
+    (_click, s) => {
+      fbSignal = s
+      return fbGate.promise
+    },
+  )
+  const fbPending = fbReview(text, fbStep.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  const fbReason = new StalePlan('display')
+  fbStep.abort(fbReason)
+
+  const fbOutcome = await Promise.race([
+    fbPending.then(
+      () => ({ status: 'resolved' }),
+      (err) => ({ status: 'rejected', err }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 80)),
+  ])
+  assert.equal(fbOutcome.status, 'rejected')
+  assert.equal(fbOutcome.err, fbReason)
+  assert.equal(fbSignal?.aborted, true)
+  fbGate.resolve()
+})
+
+test('checkRisk aborts immediately when signal aborts while awaiting in-flight preparedRisk', async () => {
+  const early = new AbortController()
+  const step = new AbortController()
+  const riskGate = Promise.withResolvers()
+  const review = decisionReviewer(
+    ({ questions }) => (questions[0].name === 'target_bbox' ? Promise.resolve([box]) : riskGate.promise),
+    { ...task, unit: true },
+    'raw',
+    null,
+    noFallback,
+    null,
+    early.signal,
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const click = { name: 'click', ...text }
+  const scene = { frame: 'raw', state: {} }
+  const pendingRisk = checkRisk(
+    () => assert.fail('should reuse preparedRisk while still valid'),
+    { action: click, scene, signal: step.signal, reviewer: review },
+  )
+  const reason = new StalePlan('target')
+  step.abort(reason)
+
+  const outcome = await Promise.race([
+    pendingRisk.then(
+      (value) => ({ status: 'resolved', value }),
+      (err) => ({ status: 'rejected', err }),
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'hung' }), 80)),
+  ])
+  assert.equal(outcome.status, 'rejected')
+  assert.equal(outcome.err, reason)
+  assert.equal(early.signal.aborted, false)
+
+  // Pre-aborted signal rejects immediately even when preparedRisk is already resolved.
+  riskGate.resolve([vote('risk', 'low')])
+  await new Promise((resolve) => setImmediate(resolve))
+  const preAborted = new AbortController()
+  const preReason = new StalePlan('focus')
+  preAborted.abort(preReason)
+  await assert.rejects(
+    checkRisk(() => assert.fail('should not invoke decide when aborted'), {
+      action: click,
+      scene,
+      signal: preAborted.signal,
+      reviewer: review,
+    }),
+    (err) => err === preReason,
+  )
+})
+
+test('preparedRisk is invalidated when an explicit control label or verifiedTarget is present', async () => {
+  const early = new AbortController()
+  let riskCalls = 0
+  const seenControls = []
+  const decide = async ({ questions, input }) => {
+    if (questions[0].name === 'target_bbox') return [box]
+    riskCalls++
+    seenControls.push(input.control)
+    return [vote('risk', input.control ? 'needs_review' : 'low')]
+  }
+  const review = decisionReviewer(decide, { ...task, unit: true }, 'raw', null, noFallback, null, early.signal)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(riskCalls, 1)
+
+  const click = { name: 'click', ...text }
+  const scene = { frame: 'raw', state: {} }
+  await review(click, signal)
+
+  // Unlabeled check still reuses preparedRisk without a second remote call.
+  assert.equal(await checkRisk(decide, { action: click, scene, signal, reviewer: review }), 'low')
+  assert.equal(riskCalls, 1)
+
+  // Direct control label invalidates unlabeled preparedRisk and queries with the control label.
+  assert.equal(review.preparedRisk(click, scene, 'Archive'), undefined)
+  assert.equal(
+    await checkRisk(decide, { action: click, scene, control: 'Archive', signal, reviewer: review }),
+    'needs_review',
+  )
+  assert.equal(riskCalls, 2)
+  assert.equal(seenControls.at(-1), 'Archive')
+
+  // createActionAssessor resolves control from verifiedTarget and must not bypass it with preparedRisk.
+  const assess = createActionAssessor(async () => ({ scene, focusName: null, decide, provider: 'Valen' }))
+  const assessed = await assess(
+    { name: 'click', ...text },
+    { focus: 42, verifiedTarget: { focus: 42, label: 'Rename draft' }, reviewer: review },
+    signal,
+    false,
+    {},
+  )
+  assert.equal(riskCalls, 3)
+  assert.equal(seenControls.at(-1), 'Rename draft')
+  assert.match(assessed.review, /需确认/)
 })

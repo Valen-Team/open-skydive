@@ -1,5 +1,6 @@
 import { choiceAnswer } from './decision-answer.mjs'
 import { actionRisk, canShareTaskApproval, lowRiskClick, observedLabel, ocrTarget } from '../src/actions.mjs'
+import { untilAbort } from '../src/planning-turn.mjs'
 import {
   assessSafetyFloor,
   hasMultilineText,
@@ -340,7 +341,7 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
     }
     const timer = setTimeout(startReview, visualReviewDelay)
     try {
-      const checked = await (pending || read(active))
+      const checked = await (pending ? untilAbort(pending, active) : read(active))
       clearTimeout(timer)
       active.throwIfAborted()
       if (!checked) throw Error('独立定位失败，已取消点击')
@@ -348,7 +349,7 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
       timing?.('decisionTarget', performance.now() - checked.elapsed)
       if (task.streamTag) {
         // Match the full OCR set even when the model only saw a bounding box.
-        const boxes = await task.tagLabels
+        const boxes = await untilAbort(task.tagLabels, active)
         active.throwIfAborted()
         if (boxes && matchingLabels(task.label, boxes).length > 1)
           throw Error('找到多个相同的控件，已取消点击')
@@ -356,7 +357,7 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
           throw Error('快脑定位与计划不一致，已取消点击')
       }
       if (!result) {
-        await startReview()
+        await untilAbort(startReview(), active)
         active.throwIfAborted()
       } else if (result.blocked || !near(result.point, click) ||
           (result.exact && (result.point.x !== click.x || result.point.y !== click.y))) {
@@ -367,10 +368,10 @@ export function decisionReviewer(decide, task, frame, controls, fallback, labels
       visual.abort()
     }
   }
-  review.preparedRisk = (action, scene) => {
+  review.preparedRisk = (action, scene, control) => {
     // Bind all fields used by checkRisk, not merely the name of the target.
     if (!prepared || earlySignal?.aborted || scene.frame !== frame || Object.keys(scene.state).length ||
-        action.name !== 'click' || action[ocrTarget] || action[observedLabel] || action.key ||
+        control || action.name !== 'click' || action[ocrTarget] || action[observedLabel] || action.key ||
         action.x !== prepared.x || action.y !== prepared.y) return
     timing?.('riskReused', performance.now())
     return prepared.risk
@@ -428,8 +429,8 @@ export async function checkRisk(decide, { action, scene, signal, activity, focus
   if (floor.blocked) return 'needs_review'
 
   if (!floorCtx.allowTurboSend) {
-    const prepared = reviewer?.preparedRisk?.(action, scene)
-    if (prepared != null) return prepared
+    const prepared = reviewer?.preparedRisk?.(action, scene, resolvedControl)
+    if (prepared != null) return signal ? untilAbort(prepared, signal) : prepared
   }
   const question = decisionQuestion(floorCtx.allowTurboSend ? 'risk_turbo' : 'risk')
   const proposed = actionEvidence(action)
