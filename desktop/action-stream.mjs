@@ -508,6 +508,7 @@ export async function requestPlan(
     (!!resolveTag || (!task.unit && !task.landmarks))
   let emitted = 0
   let optionalRetries = 0
+  let quotaRetries = 0
   let retriedTransient = false
   const omitted = new Set()
   const notify = (candidate, index) => {
@@ -552,6 +553,20 @@ export async function requestPlan(
           }
           return await request(nextStream)
         }
+      }
+      // Some providers answer 429 when a token-plan quota is momentarily
+      // exhausted and recover within a minute. Retry the same request twice
+      // with a linear backoff, but never once an action has been emitted:
+      // the model may already have produced part of a plan, so a retry would
+      // replay inputs. delay() rejects on abort, so cancellation stops here.
+      if (res.status === 429 && !emitted && quotaRetries < 2) {
+        quotaRetries++
+        void discardErrorBody(res)
+        finish()
+        const configured = Number(process.env.SKYDIVE_QUOTA_RETRY_MS)
+        const base = Number.isFinite(configured) && configured >= 0 ? configured : 20000
+        await delay(base * quotaRetries, signal)
+        return await request(stream)
       }
       if (
         task.reviewing &&
