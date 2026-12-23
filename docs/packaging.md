@@ -50,6 +50,8 @@ After launch, follow [your first session](getting-started.md) or the [Chinese gu
 
 ### Installer checks
 
+Every pull request to `main` runs the Linux and Windows unit tests. The Apple silicon installer check runs automatically for changes to packaging, dependencies, Mac integration or desktop startup. To test another branch, select **Actions → Installers → Run workflow** and choose the branch. Version tags still run the signed Mac build and notarization.
+
 The [installer workflow](../.github/workflows/installers.yml) checks package hashes, launches the app from the Mac DMG and installed PKG, installs and uninstalls the Windows EXE, and checks the Debian package on Ubuntu with Chromium sandboxing enabled. It also exercises the portable Linux app in an isolated X11 session. The workflow uses the practice canvas to verify first launch and command handling. Release builds also check Gatekeeper on the Mac runner. These tests do not exercise native control of third-party apps.
 
 ## Portable Linux

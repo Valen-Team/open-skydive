@@ -23,6 +23,7 @@ on:
       - tools/windows.nsi
       - tools/check-desktop.mjs
       - tools/check-moon.mjs
+      - tools/launch-practice.mjs
       - assets/icon.icns
       - assets/icon.ico
       - assets/icon.png
@@ -244,9 +245,37 @@ jobs:
           $result = Start-Process (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -Wait -PassThru
           if ($result.ExitCode -ne 0 -or (Test-Path $env:SKYDIVE_TEST_EXECUTABLE)) { throw 'Uninstall failed' }
 
+  mac-changes:
+    name: Check Mac installer paths
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      needed: ${{ steps.paths.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        run: |
+          # Compare the PR merge commit with its base, including both sides of renames.
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+            .github/workflows/installers.yml 'package*.json' Casks scripts/install.sh \
+            tools/{build-installers,notarize-mac,package-desktop,release-manifest,stage-app}.mjs \
+            tools/{check-desktop,check-moon,launch-practice,voice-download,voice-install}.mjs \
+            tools/licenses docs/licenses assets/icon.{icns,png} \
+            'desktop/*mac*' 'desktop/*darwin*' desktop/{ax,ax-worker,control,global-ptt,native-route,tts}.mjs \
+            desktop/{codex-bootstrap,doctor,speech,speech-packs,speech-worker}.mjs src/shortcuts.mjs \
+            desktop/{bridge,main,setup,single-instance,tray,updater,window-policy}.mjs \
+            desktop/{overlay,picker,preload}.cjs ui/{index,overlay,select}.html \
+            ui/{app,launch,mac-start,moon-art,overlay,select}.mjs)
+          if [[ -n "$files" ]]; then echo 'needed=true' >> "$GITHUB_OUTPUT"; fi
+
   mac:
     name: Build and launch on Apple silicon
-    if: github.event_name != 'push'
+    needs: mac-changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.mac-changes.outputs.needed == 'true') }}
     runs-on: macos-15
     timeout-minutes: 25
     env:
