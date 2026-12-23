@@ -327,18 +327,24 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       throw Error('无法确认目标窗口，已取消输入')
   }
 
-  function send(packets, kind, heldAfter = held, onSent) {
+  function send(packets, kind, heldAfter = held, onSent, onAttempt) {
     const before = api.lastInput()
     const unobserved = before !== last && !consumeSynthetic(before)
     if (unobserved && (kind === 'text' || kind === 'shortcut')) throw Error('检测到手动按键，已取消输入')
     const count = packets.length
-    const sent = api.send(count, Buffer.concat(packets), INPUT_SIZE)
+    const payload = Buffer.concat(packets)
+    onAttempt?.()
+    const sent = api.send(count, payload, INPUT_SIZE)
     if (sent !== count) {
       // Only release keys whose down event reached the system. Never replay
       // any part of a failed batch or retry with different privileges.
       if (sent > 0 && sent < count) {
         const releases =
-          kind === 'shortcut' ? packets.slice(-Math.min(sent, count - sent)) : sent % 2 ? [packets[sent]] : []
+          kind === 'shortcut'
+            ? packets.slice(-Math.min(sent, count - sent))
+            : kind === 'text' && sent % 2
+              ? [packets[sent]]
+              : []
         if (releases.length) api.send(releases.length, Buffer.concat(releases), INPUT_SIZE)
       }
       if (sent > 0 && !unobserved) syncAfterSend(before)
@@ -473,7 +479,7 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
         const detents = Math.sign(dx) * Math.max(1, Math.round(Math.abs(dx) / 90))
         packets.push(mouse(HWHEEL, 120 * detents))
       }
-      if (packets.length) send(packets)
+      if (packets.length) send(packets, 'mouse')
     },
     key(name) {
       if (!keys.has(name)) throw Error('不支持这个按键组合')
@@ -500,13 +506,22 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
           const unit = chunk.charCodeAt(j)
           packets.push(keyboard(0, UNICODE, unit), keyboard(0, UNICODE | KEY_UP, unit))
         }
+        let attempted = false
         try {
-          send(packets, 'text', held, () => {
-            dispatched += Math.min(12, chars.length - i)
-            reportInputProgress?.({ dispatched, complete: dispatched === chars.length })
-          })
+          send(
+            packets,
+            'text',
+            held,
+            () => {
+              dispatched += Math.min(12, chars.length - i)
+              reportInputProgress?.({ dispatched, complete: dispatched === chars.length })
+            },
+            () => {
+              attempted = true
+            },
+          )
         } catch (error) {
-          reportInputProgress?.({ dispatched, uncertain: true })
+          if (attempted) reportInputProgress?.({ dispatched, uncertain: true })
           throw error
         }
         if (i + 12 < chars.length) await delay(18, signal)

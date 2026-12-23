@@ -763,3 +763,75 @@ test('Windows windowBounds converts physical GetWindowRect bounds to DIPs for th
   driver.close()
   assert.equal(driver.windowBounds(target), null)
 })
+
+test('Windows diagonal wheel partial SendInput failure never replays HWHEEL', () => {
+  const { driver, env } = fixture()
+  env.accepts.push(1)
+  assert.throws(() => driver.wheel(180, 90), /Windows/)
+  assert.equal(env.batches.length, 1)
+  assert.deepEqual(env.batches[0], [
+    [2048, -240],
+    [4096, 120],
+  ])
+  driver.close()
+})
+
+test('Windows type only reports uncertain input progress when SendInput was attempted', async () => {
+  // 1. Pre-send unobserved hardware input on batch 0 never reports uncertain.
+  {
+    const { driver, env } = fixture()
+    const reports = []
+    driver.sample()
+    await assert.rejects(
+      driver.type('draft', new AbortController().signal, () => env.tick++, (p) => reports.push(p)),
+      /检测到手动按键/,
+    )
+    assert.equal(env.batches.length, 0)
+    assert.deepEqual(reports, [])
+    driver.close()
+  }
+
+  // 2. Pre-send unobserved hardware input before batch 2 preserves batch 1 progress without uncertain.
+  {
+    const { driver, env } = fixture()
+    const reports = []
+    driver.sample()
+    const typing = driver.type('123456789012second', new AbortController().signal, undefined, (p) => reports.push(p))
+    env.tick++
+    await assert.rejects(typing, /检测到手动按键/)
+    assert.equal(env.batches.length, 1)
+    assert.deepEqual(reports, [{ dispatched: 12, complete: false }])
+    driver.close()
+  }
+
+  // 3. Pre-send lastInput() failure before SendInput does not report uncertain.
+  {
+    const { driver, api, env } = fixture()
+    const reports = []
+    api.lastInput = () => {
+      throw Error('lastInput failure')
+    }
+    await assert.rejects(
+      driver.type('hello', new AbortController().signal, undefined, (p) => reports.push(p)),
+      /lastInput failure/,
+    )
+    assert.equal(env.batches.length, 0)
+    assert.deepEqual(reports, [])
+    driver.close()
+  }
+
+  // 4. Error thrown by api.send() itself still reports uncertain.
+  {
+    const { driver, api } = fixture()
+    const reports = []
+    api.send = () => {
+      throw Error('send failure')
+    }
+    await assert.rejects(
+      driver.type('hello', new AbortController().signal, undefined, (p) => reports.push(p)),
+      /send failure/,
+    )
+    assert.deepEqual(reports, [{ dispatched: 0, uncertain: true }])
+    driver.close()
+  }
+})
