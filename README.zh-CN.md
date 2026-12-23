@@ -242,5 +242,12 @@ Open Skydive 是 [Valen Team](https://github.com/Valen-Team) 独立开发的 [Op
     <td align="center"><a href="https://github.com/raysun0501"><img src="https://github.com/raysun0501.png?size=128" width="64" height="64" alt="raysun0501"><br><sub><b>raysun0501</b></sub></a></td>
     <td align="center"><a href="https://github.com/jusbenny0"><img src="https://github.com/jusbenny0.png?size=128" width="64" height="64" alt="jusbenny0"><br><sub><b>jusbenny0</b></sub></a></td>
     <td align="center"><a href="https://github.com/abddba1313-art"><img src="https://github.com/abddba1313-art.png?size=128" width="64" height="64" alt="abddba1313-art"><br><sub><b>abddba1313-art</b></sub></a></td>
+    <td align="center"><a href="https://github.com/fazal-bhinder"><img src="https://github.com/fazal-bhinder.png?size=128" width="64" height="64" alt="fazal-bhinder"><br><sub><b>fazal-bhinder</b></sub></a></td>
+    <td align="center"><a href="https://github.com/jay23606"><img src="https://github.com/jay23606.png?size=128" width="64" height="64" alt="jay23606"><br><sub><b>jay23606</b></sub></a></td>
+    <td align="center"><a href="https://github.com/AbhijitK20"><img src="https://github.com/AbhijitK20.png?size=128" width="64" height="64" alt="AbhijitK20"><br><sub><b>AbhijitK20</b></sub></a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/Abdullah-5603"><img src="https://github.com/Abdullah-5603.png?size=128" width="64" height="64" alt="Abdullah-5603"><br><sub><b>Abdullah-5603</b></sub></a></td>
+    <td align="center"><a href="https://github.com/Torch4084"><img src="https://github.com/Torch4084.png?size=128" width="64" height="64" alt="Torch4084"><br><sub><b>Torch4084</b></sub></a></td>
   </tr>
 </table>
