@@ -1454,6 +1454,16 @@ function renderEditorParamsAndSteps() {
     addInput('context', '父面板上下文')
     addInput('expectedEffect', '预期效果')
     if (step.name === 'type') addInput('text', '输入文本')
+    if (step.name === 'scroll') {
+      const distance = document.createElement('input')
+      distance.type = 'number'
+      distance.min = '-1200'
+      distance.max = '1200'
+      distance.placeholder = pick('Down +300 / up -300', '下滚 300 / 上滚 -300', 'Abajo 300 / arriba -300')
+      distance.value = step.dy ?? ''
+      distance.oninput = () => { step.dy = distance.valueAsNumber }
+      grid.append(distance)
+    }
     row.append(head, grid)
     stepsList.append(row)
   })
@@ -1530,6 +1540,8 @@ function openWorkflowJsonView(mode, initialJson = '') {
 }
 
 async function openWorkflowsPanel(view = 'list') {
+  $('wfTeach').hidden = !native || !cfg.desktop || !cfg.localAx
+  $('wfTeach').textContent = pick('Record demo', '录制示范', 'Grabar demostración')
   if (settingsOpen) closeSettings()
   workflowsOpen = true
   $('workflowsPanel').hidden = false
@@ -1797,6 +1809,16 @@ function event(op, data) {
     case 'windowClosed':
       document.querySelector('#windowPreview')?.close()
       break
+    case 'demonstration': {
+      const finish = $('wfFinish')
+      finish.hidden = !data
+      if (data) {
+        const status = data.ready ? '✓' : '…'
+        finish.textContent = status + ' ' + pick('Recording · Finish', '录制中 · 完成', 'Grabando · Finalizar') + ' ' + data.count
+        finish.title = pick('Hover until ✓ then click. Esc discards.', '悬停至 ✓ 再点击，Esc 放弃', 'Espera ✓ y haz clic. Esc cancela.')
+      }
+      break
+    }
     case 'configured':
       configure(data)
       break
@@ -4306,6 +4328,17 @@ async function startSaveLastWorkflow() {
     if (workflowsOpen) showWorkflowError(e)
     else report(e)
   }
+}
+$('wfTeach').onclick = async () => {
+  try {
+    await call('demoStart')
+    closeWorkflowsPanel()
+  } catch (e) { showWorkflowError(e) }
+}
+$('wfFinish').onclick = async () => {
+  try {
+    openWorkflowEditor(await call('demoFinish'))
+  } catch (e) { report(e) }
 }
 $('wfNewFromLast').onclick = startSaveLastWorkflow
 $('saveWorkflowBtn').onclick = startSaveLastWorkflow

@@ -365,12 +365,8 @@ export class Control {
       if (id) this.target = id
       this.events.focus?.(id)
     }
-    if (
-      current?.wheel ||
-      (Number.isFinite(current?.wheelSeq) && current.wheelSeq !== prior?.wheelSeq)
-    ) {
-      this.events.scroll?.()
-    }
+    const wheel = current?.wheel || (Number.isFinite(current?.wheelSeq) && current.wheelSeq !== prior?.wheelSeq)
+    if (wheel) this.events.scroll?.()
     const now = performance.now()
     const moved = hasPointer ? pointDistance(current, prior) : 0
     const matchedSynthetic = hasPointer && isSyntheticMove(this.synthetic, current, now)
@@ -379,6 +375,13 @@ export class Control {
     const jitterInfo = unexpected ? this.jitter.classify(prior, current, now) : { step: moved, drift: 0, jitter: true }
     if (unexpected && !jitterInfo.jitter) this.nonJitterMoveSeq++
     const newButtons = current.buttons & ~prior.buttons
+    if (this.events.demonstrate) {
+      const active = hasPointer && !onPanel && !panel && !this.activePointerInput && contains(this.area, current)
+      this.events.demonstrate({
+        x: current.x, y: current.y, focus: active ? id : null,
+        wheel, down: Boolean(newButtons & 1), held: Boolean(current.buttons & 1),
+      })
+    }
     // On macOS, synthetic clicks use a private CGEventSource while api.held() reads
     // physical HID state, so physical left/right presses must never be masked.
     const heldMask = this.os === 'darwin' ? 0 : this.held ? (this.held.button === 'right' ? 6 : 1) : 0

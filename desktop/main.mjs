@@ -91,6 +91,7 @@ import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
 import { extractWorkflowDraft, parseWorkflowTrigger } from '../src/workflows.mjs'
+import { demonstrate } from './demonstration.mjs'
 import { createWorkflowRunner, createWorkflowStore } from './workflows.mjs'
 import { createBackgroundBrowser } from './background-browser.mjs'
 import { isSafeVerifiedSourceUrl } from '../src/background-browser.mjs'
@@ -1306,6 +1307,7 @@ const host = {
     }
   },
   cancel(reason) {
+    endDemo()
     // Retire queued audio too: a question decoded after the correction
     // deadline must not start a new task on an idle session.
     if (reason === 'timeout' && session.task?.awaitingRevision && (mic || ptt.isActive())) stopMic('revision-timeout')
@@ -1469,6 +1471,15 @@ function mark(a) {
       pendingOverlayMarks = pendingOverlayMarks.filter((item) => item.name !== 'controlNumbers')
     else pendingOverlayMarks.push(a)
   }
+}
+
+let demonstration
+function endDemo() {
+  if (!demonstration) return
+  demonstration.cancel()
+  demonstration = null
+  if (control) delete control.events.demonstrate
+  send('demonstration', null)
 }
 
 function shouldRunWorkflow(text) {
@@ -2138,6 +2149,7 @@ function checkDesktopStart() {
 }
 
 async function chooseRegion(options) {
+  endDemo()
   if (selecting) return
   checkDesktopStart()
   stopMic()
@@ -2402,6 +2414,7 @@ async function configure(options, notify = true) {
 }
 
 async function startMic(options = false) {
+  endDemo()
   if (session.config.mode === 'qwen-live') throw Error('请在实时会话中选择麦克风输入')
   const inStudio = typeof options === 'object' && options !== null ? options.inStudio === true : options === true
   const isPtt = typeof options === 'object' && options !== null && options.ptt === true
@@ -3055,6 +3068,22 @@ function register() {
           break
         case 'workflowList':
           return workflowStore ? workflowStore.list() : []
+        case 'demoStart':
+          checkDesktopStart()
+          if (trayController?.captureBlocked() || !control?.capabilities.pointerButtons || !control.capabilities.focusTracking ||
+              !session.config.localAx || session.task || sharedLive || selecting || mic || ptt.isActive() || demonstration)
+            throw Error('请停止任务并开启桌面本地控件读取')
+          demonstration = demonstrate(localAx, status => send('demonstration', status))
+          control.events.demonstrate = demonstration.sample
+          send('demonstration', { count: 0 })
+          break
+        case 'demoFinish':
+          if (!demonstration) throw Error('录制已结束')
+          try {
+            return demonstration.finish()
+          } finally {
+            endDemo()
+          }
         case 'workflowLastDraft':
           return session.lastCompletedTask ? extractWorkflowDraft(session.lastCompletedTask) : null
         case 'workflowSave': {
