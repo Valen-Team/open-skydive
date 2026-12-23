@@ -23,8 +23,8 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { appPreferences, bindPreferences } from './app-preferences.mjs'
-import { createSetup } from './setup.mjs'
-import { probeConnection } from './probe.mjs'
+import { createQwenSetup, createSetup } from './setup.mjs'
+import { probeConnection, probeQwenConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
 import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
@@ -119,6 +119,7 @@ let config = base,
   fastDecider,
   fastGoalVerifier,
   setup,
+  qwenSetup,
   codexBootstrap,
   updater,
   workflowStore,
@@ -126,10 +127,12 @@ let config = base,
   installing,
   voiceProgress = ''
 
-function syncDeciders(next = config) {
-  // A saved planner connection has its own credentials. Live is selected separately.
-  config = next !== base && base.qwenLive ? { ...next, qwenLive: base.qwenLive } : next
-  deciders = buildDeciders(config, { base, development, timing })
+function syncDeciders(next) {
+  // Do not silently switch to environment credentials while a saved pair is locked.
+  const status = qwenSetup?.status()
+  const qwenLive = status?.source === 'locked' || status?.unreadable ? null : qwenSetup?.config ?? base.qwenLive
+  config = { ...next, qwenLive }
+  deciders = buildDeciders(next, { base, development, timing })
   goalVerifier = deciders.goalVerifier
   fastProvider = deciders.fastProvider
   fastDecider = deciders.fastDecider
@@ -2874,6 +2877,7 @@ function capabilities() {
   const axSupported = supportsAxTree()
   return {
     connection: { ...setup.status(), hasSaved: setup.hasSaved() },
+    qwenConnection: qwenSetup.status(),
     standby,
     macOnboarding: process.platform === 'darwin',
     updater: updater ? updater.status() : null,
@@ -3209,11 +3213,16 @@ function register() {
           })
         case 'codexCancelLogin':
           return cancelCodexLogin()
+        case 'testQwenConnection':
         case 'testConnection':
           if (control || selecting) throw Error('请先退出桌面控制')
           if (probing) return 'busy'
           probing = true
           try {
+            if (op === 'testQwenConnection') {
+              if (!data && !config.qwenLive) return base.qwenError || 'key'
+              return await probeQwenConnection(data, config.qwenLive)
+            }
             verifiedLocal = null
             const code = await probeConnection(data)
             if (code === 'vision' && (data.provider === 'ollama' || data.provider === 'lmstudio')) {
@@ -3223,6 +3232,15 @@ function register() {
           } finally {
             probing = false
           }
+        case 'saveQwenConnection':
+        case 'unlockQwenConnection':
+        case 'clearQwenConnection':
+          if (control || selecting || activeLive()) throw Error('请先退出桌面控制并断开实时会话')
+          if (op === 'saveQwenConnection') qwenSetup.save(data)
+          else if (op === 'unlockQwenConnection') qwenSetup.unlock()
+          else qwenSetup.clear()
+          syncDeciders(setup.config)
+          return capabilities()
         case 'saveConnection':
         case 'unlockConnection':
         case 'clearConnection':
@@ -3668,11 +3686,9 @@ else app.whenReady().then(async () => {
   preferences = appPreferences(userDataDir)
   setCodexUserDataDir(userDataDir)
   codexBootstrap = createCodexBootstrapController({ userDataDir })
-  setup = createSetup({
-    safeStorage: electron.safeStorage,
-    directory: userDataDir,
-    base,
-  })
+  const storage = { safeStorage: electron.safeStorage, directory: userDataDir }
+  setup = createSetup({ ...storage, base })
+  qwenSetup = createQwenSetup({ ...storage, base: base.qwenLive })
   workflowStore = createWorkflowStore({
     directory: app.getPath('userData'),
   })

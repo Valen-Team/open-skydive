@@ -135,9 +135,11 @@ In **v0.6.4**, you can also download or import the optional **Multilingual · Wh
 
 ### Qwen Live
 
-1. In a source checkout, set `DASHSCOPE_API_KEY` and `DASHSCOPE_WORKSPACE_ID` for your Beijing workspace in the project’s `.env` and restart. Keep the file private. See the [Qwen Live connection guide](../README.md#qwen-live) for endpoint options.
+1. Open **Settings → Live Voice → Qwen Live**. Enter your DashScope API key and Beijing workspace ID. **Test connection** checks only the handshake, with microphone, screen capture and control off. For reuse after restart, check **Remember with system encryption** before clicking **Use connection**. On macOS, unlock it here after restarting.
 2. For desktop control, select a display or region, choose **Qwen Live** as the input mode and apply. Use **Connect Live** to open the settings panel. Under **Input**, choose **Text**, **Microphone** or, on Windows, **Simulated voice**. Review the disclosure, then click **Connect**. Text and synthesized input leave the microphone off.
 3. Share the selected screen separately. Close settings without applying again, then give a command. Review each proposed interaction. Press **Esc** to end the session. After reconnecting, grant screen access again.
+
+Enter both values again to replace the pair. A temporary connection overrides the saved one until you quit or click **Clear**. **Delete** removes the saved pair and restores environment setup (`DASHSCOPE_API_KEY` and `DASHSCOPE_WORKSPACE_ID`, read at startup). See the [Qwen Live connection guide](../README.md#qwen-live) for endpoint options.
 
 <a id="tray"></a>
 

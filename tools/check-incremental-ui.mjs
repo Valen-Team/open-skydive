@@ -235,6 +235,8 @@ export async function checkIncrementalUI(browser, origin, lang) {
         if (op === 'workflowCancelPending') {
           return { ok: true }
         }
+        if (op === 'boot' && location.search.includes('qwen-lock'))
+          return { ...empty, qwenConnection: { source: 'locked', canPersist: true } }
         if (op === 'boot' && location.search.includes('locked'))
           return { ...empty, standby: true, connection: { source: 'locked' } }
         if (op === 'unlockConnection')
@@ -481,6 +483,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
             window.codexCancelLogins = (window.codexCancelLogins || 0) + 1
             return true
           }
+          if (op === 'testQwenConnection') return 'ok'
           if (op === 'testConnection') {
             window.testedConnections = window.testedConnections || []
             window.testedConnections.push(data)
@@ -2030,6 +2033,21 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('config').click()
   assert(await $('liveBox').isVisible())
   await $('liveBox').locator('summary').click()
+  // The setup entry must work before Qwen is configured, without starting Live.
+  await $('liveProvider').selectOption('qwen')
+  assert(await $('qwenForm').isVisible())
+  assert.equal(await $('qwenKey').getAttribute('type'), 'password')
+  await $('qwenKey').fill('sk-test-only')
+  await $('qwenWorkspace').fill('ws-test')
+  const beforeTest = await page.evaluate(() => window.calls.length)
+  await $('testQwen').click()
+  assert.match(await $('qwenResult').innerText(), /test passed|测试通过/)
+  const calls = await page.evaluate((i) => window.calls.slice(i), beforeTest)
+  assert.deepEqual(calls.filter((op) => op !== 'layout'), ['testQwenConnection'])
+  assert(await $('liveVoiceToggle').isDisabled())
+  assert(await $('liveScreenToggle').isDisabled())
+  await $('liveProvider').selectOption('gemini')
+  assert.equal(await $('qwenKey').inputValue(), '')
   const disclosure = await $('liveDisclosure').textContent()
   assert.match(disclosure, /Google Gemini/i)
   assert.match(disclosure, /16\s*kHz/i)
@@ -2281,6 +2299,21 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert(await $('liveVoiceRow').isHidden())
   assert.equal(await $('panelLive').isHidden(), true)
   assert.equal(await $('settings').evaluate((el) => el.scrollWidth <= el.clientWidth), true)
+
+  // A locked pair cannot be tested until unlocked, but a new draft can.
+  await page.goto(url + '&qwen-lock')
+  await page.waitForSelector('body[data-ready=yes]')
+  await openPractice(page)
+  await $('config').click()
+  await $('liveBox').locator('summary').click()
+  await $('liveProvider').selectOption('qwen')
+  assert(await $('unlockQwen').isVisible())
+  assert(await $('testQwen').isDisabled())
+  await $('qwenKey').fill('sk-new-test')
+  await $('qwenWorkspace').fill('ws-new')
+  await $('testQwen').click()
+  assert.match(await $('qwenResult').innerText(), /test passed|测试通过/)
+  assert(await $('unlockQwen').isVisible())
 
   // A microphone-only Qwen session cannot consume typed Live instructions.
   await page.goto(url + '&qwen-mic')

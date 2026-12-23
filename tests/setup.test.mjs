@@ -16,7 +16,8 @@ import { tmpdir, devNull } from 'node:os'
 import { join } from 'node:path'
 import { defaultVisionSlot, hasExplicitOpenAiKey, loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
 import { isPrivateNetworkUrl } from '../desktop/chat-vision.mjs'
-import { createSetup } from '../desktop/setup.mjs'
+import { createQwenSetup, createSetup } from '../desktop/setup.mjs'
+import { liveOptions } from '../desktop/live/index.mjs'
 
 const base = loadConfig(devNull, {
   BASE_URL: 'https://old.invalid',
@@ -49,6 +50,77 @@ function fixture(t) {
   const start = (options = {}) => createSetup({ base, safeStorage, directory, platform: 'linux', ...options })
   return { directory, file, safeStorage, start }
 }
+
+test('Qwen setup on a fresh profile keeps the encrypted pair separate from the planner across restarts', (t) => {
+  const { directory, safeStorage, start } = fixture(t)
+  const open = (platform = 'linux') => createQwenSetup({ directory, safeStorage, platform, base: null })
+  const live = open()
+  assert.equal(live.config, null)
+  const first = { token: 'sk-first', workspace: 'private-one', persist: true }
+  live.save(first)
+  const file = join(directory, 'qwen-live.json')
+  const saved = readFileSync(file, 'utf8')
+  assert.doesNotMatch(saved, /sk-first|private-one/)
+  start().save(proxy)
+  const restored = open()
+  assert.equal(restored.status().source, 'saved')
+  const config = { ...start().config, qwenLive: restored.config }
+  assert.equal(config.token, proxy.token)
+  const options = liveOptions(config, { provider: 'qwen' })
+  assert.equal(options.apiKey, first.token)
+  assert.equal(options.protocol.inputMode, 'text')
+  assert.match(options.endpoint, /^wss:\/\/private-one\.cn-beijing\./)
+  assert.doesNotMatch(JSON.stringify([restored, restored.status(), modelMenu(config)]), /sk-first|private-one/)
+  for (const draft of [{ token: 'sk-next' }, { workspace: 'private-two' }, { ...first, workspace: 'bad/path' }]) {
+    assert.throws(() => restored.save(draft), (e) => !/sk-|private-|bad\/path/.test(e.stack))
+    assert.equal(readFileSync(file, 'utf8'), saved)
+    assert.equal(restored.config.apiKey, first.token)
+  }
+  restored.save({ token: 'sk-next', workspace: 'private-two', persist: true })
+  const mac = open('darwin')
+  assert.equal(mac.status().source, 'locked')
+  assert.equal(mac.unlock().source, 'saved')
+  assert.equal(mac.config.apiKey, 'sk-next')
+  assert.match(mac.config.endpoint, /private-two/)
+  mac.clear()
+  assert.equal(open().config, null)
+  assert.equal(existsSync(file), false)
+  assert.equal(start().config.token, proxy.token)
+})
+
+test('a missing or invalid Qwen environment destination leaves Settings usable and reports the right field', () => {
+  for (const workspace of ['', 'bad/path']) {
+    const config = loadConfig(devNull, { DASHSCOPE_API_KEY: 'sk-env', DASHSCOPE_WORKSPACE_ID: workspace })
+    assert.equal(config.qwenLive, null)
+    assert.equal(config.qwenError, 'destination')
+    assert.doesNotMatch(JSON.stringify(modelMenu(config)), /sk-env|bad\/path/)
+  }
+  assert.equal(loadConfig(devNull, { DASHSCOPE_WORKSPACE_ID: 'valid' }).qwenError, 'key')
+})
+
+test('Qwen takes a complete Settings pair over environment, preserving saved settings under a temporary one', (t) => {
+  const { directory, safeStorage } = fixture(t)
+  const env = loadConfig(devNull, {
+    DASHSCOPE_API_KEY: 'sk-env',
+    QWEN_REALTIME_URL: 'wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime',
+    LIVE_INPUT_MODE: 'microphone',
+  })
+  const open = () => createQwenSetup({ directory, safeStorage, platform: 'linux', base: env.qwenLive })
+  const live = open()
+  assert.equal(live.config, env.qwenLive)
+  live.save({ token: 'sk-saved', workspace: 'ws-saved', persist: true })
+  assert.equal(live.config.inputMode, 'text')
+  assert.match(live.config.endpoint, /ws-saved\.cn-beijing\.maas\.aliyuncs\.com/)
+  live.save({ token: 'sk-temp', workspace: 'ws-temp' })
+  assert.equal(live.config.apiKey, 'sk-temp')
+  assert.equal(open().config.apiKey, 'sk-saved')
+  assert.equal(live.clear().source, 'saved')
+  safeStorage.isEncryptionAvailable = () => false
+  assert.throws(() => live.save({ token: 'sk-new', workspace: 'ws-new', persist: true }), /Secure storage/)
+  assert.equal(live.config.apiKey, 'sk-saved')
+  live.clear()
+  assert.equal(open().config, env.qwenLive)
+})
 
 test('a custom Chat Completions connection keeps its vision route after restoring', (t) => {
   const { start } = fixture(t)

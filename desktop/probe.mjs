@@ -1,4 +1,7 @@
-import { draftConfig } from './setup.mjs'
+import { createHash, randomBytes } from 'node:crypto'
+import https from 'node:https'
+import { draftConfig, qwenDraft } from './setup.mjs'
+import { liveOptions } from './live/index.mjs'
 import { selectModel } from './config.mjs'
 import { ANTHROPIC_URL } from './anthropic.mjs'
 import { isDeepSeekVisionModel } from './chat-vision.mjs'
@@ -288,6 +291,44 @@ async function checkConnection(config, signal, send, { openai, gemini, customCha
             item.content.some((part) => part?.type === 'output_text' && nonempty(part.text)),
         )
   return completed ? 'text' : 'invalid'
+}
+
+// Node's WebSocket hides HTTP rejection codes. Check just the authenticated upgrade,
+// without following redirects, starting Live or sending frames or tools.
+export async function probeQwenConnection(input, current, { send = https.get, timeout = 12000 } = {}) {
+  let qwenLive
+  try {
+    qwenLive = input === undefined ? current : qwenDraft(input).config
+  } catch (error) {
+    return error.message === 'key' ? 'key' : 'destination'
+  }
+  if (!qwenLive) return 'key'
+  const { endpoint, apiKey, protocol } = liveOptions({ qwenLive }, { provider: 'qwen', inputMode: 'text' })
+  const nonce = randomBytes(16).toString('base64')
+  const accept = createHash('sha1').update(nonce + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  const headers = {
+    ...protocol.headers(apiKey),
+    Connection: 'Upgrade',
+    Upgrade: 'websocket',
+    'Sec-WebSocket-Version': '13',
+    'Sec-WebSocket-Key': nonce,
+  }
+  return new Promise((resolve) => {
+    const request = send(endpoint.replace(/^wss:/, 'https:'), { headers, signal: AbortSignal.timeout(timeout) })
+    request.on('error', () => resolve('network'))
+    request.once('response', (res) => {
+      res.destroy()
+      if (res.statusCode === 401 || res.statusCode === 403) return resolve('key')
+      if (res.statusCode === 400 || res.statusCode === 404) return resolve('destination')
+      resolve('network')
+    })
+    request.once('upgrade', (res, socket) => {
+      socket.destroy()
+      const valid = res.statusCode === 101 && res.headers.upgrade?.toLowerCase() === 'websocket' &&
+        res.headers['sec-websocket-accept'] === accept
+      resolve(valid ? 'ok' : 'network')
+    })
+  }).catch(() => 'network')
 }
 
 // Validate the draft without accessing a saved connection, desktop, history, or microphone.

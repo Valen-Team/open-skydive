@@ -94,7 +94,7 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 | **Anthropic Claude、OpenRouter 与 NVIDIA NIM** | v0.6.3（含 Claude、OpenRouter 与 NVIDIA NIM 预设） | `ANTHROPIC_API_KEY`（默认 `claude-sonnet-4-5`）、`OPENROUTER_API_KEY` 或设置页中的 NVIDIA NIM 预设 | 截图与上下文发往所选服务商接口，语音留在本机 | 双脑同上，API 按量计费 |
 | **本机 Ollama / LM Studio** | v0.6.2+（v0.6.3 独立只读连接卡片） | 本机视觉模型，Ollama 使用 `127.0.0.1:11434`，LM Studio 使用 `127.0.0.1:1234` | 只在本机处理时，请选用本地部署的模型和单脑模式，并关闭云端功能 | 绝不代为下载模型或启停服务；开启远端双脑复核会把截图发给界面显示的复核方 |
 | **ChatGPT / Codex 账号** | v0.6.2+（v0.6.3 支持按需 SHA-256 校验准备官方组件与隔离 `HOME`） | 通过官方 Codex CLI 登录（**使用 ChatGPT 账号**） | 本机 `codex app-server` 将截图和任务上下文发往 Codex 服务。只读会话禁用外部工具、MCP、网页搜索和本地历史记录。 | 使用 ChatGPT / Codex 额度，取消不覆盖原配置。查看[设置和平台验证情况](docs/getting-started.zh-CN.md#model-setup) |
-| **Qwen Live** | 文字、麦克风或 Windows 模拟语音 | 配置 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_WORKSPACE_ID` | [向阿里云百炼发送输入、选区画面与工具结果](#qwen-live) | 桌面控制需要单独共享画面，可能产生 API 费用。 |
+| **Qwen Live** | 文字、麦克风或 Windows 模拟语音 | **设置 → 实时语音 → Qwen Live** 或环境变量 | [向阿里云百炼发送输入、选区画面与工具结果](#qwen-live) | 桌面控制需要单独共享画面，可能产生 API 费用。 |
 | **Gemini Live** | v0.6.2+，默认关闭 | `GEMINI_API_KEY`，可选 `GEMINI_LIVE_MODEL`（默认 `gemini-live-1`） | Google 接收实时麦克风音频。共享所选屏幕或选区需要另行确认。 | 纯语音不能操作桌面。共享画面后仍按当前设置核验和审批，可能产生 API 费用。 |
 | **实验性后台浏览器检索** | v0.6.3，默认关闭（`#147`） | 需在设置中显式启用，并逐次审批目标域名与查询词 | 独立无登录临时浏览器仅访问已批准域名执行只读查询 | 不复用个人登录态，不抢焦点不改剪贴板，遇验证码/登录墙/POST/下载立即停止，绝不回退前台 |
 | **自定义服务** | v0.6.2+ | 服务地址（公网须 HTTPS，本机或私有 IP 可用明文 HTTP）、模型 ID、设置页面要求填写 API 密钥 | 截图与上下文发往你配置的服务端（Responses 或 Chat Completions） | 双脑同上，按所选服务计费 |
@@ -105,14 +105,18 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 
 [百炼 WebSocket 文档](https://help.aliyun.com/zh/model-studio/omni-realtime-websocket-access)中的默认示例模型是 `qwen3.8-omni-flash-realtime`。北京地域地址为 `wss://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime`。仅当你的控制台明确提供 `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime` 时，才把该完整地址填入 `QWEN_REALTIME_URL`，并省略业务空间 ID。应用不会在地址之间自动切换。
 
-1. 在项目根目录的 `.env` 中填写 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_WORKSPACE_ID`，重启应用。
+1. 在 **设置 → 实时语音** 中选择 **Qwen Live**，填写百炼 API 密钥和北京地域的业务空间 ID。**测试连接** 仅检查 WebSocket 握手，不保存凭据，不开麦、不截屏，也不启用桌面控制。如需重启后保留凭据，勾选 **使用系统加密存储**，然后点击 **应用连接**。
 2. 如需控制桌面，在设置中选择桌面、显示器或工作区，输入方式选 **Qwen Live**，应用设置。此模式逐次审批，不需要另一个视觉模型。
 3. 打开 **连接 Live**，选择文字、麦克风或模拟语音，然后连接。文字和模拟语音使用主输入框，不打开麦克风。模拟语音是可选的正式功能，通过 Windows PowerShell 调用本机 System.Speech 合成，最多 300 个字符。
 4. 需要模型看屏时，另行勾选 **共享选区画面**。直接关闭设置即可下达指令。重新应用设置会断开会话。按 Esc 停止会话，也可在 Live 中中断当前指令。
 
 画面共享期间默认每秒采样一次，跳过不变画面。文字指令会重新采集最新画面，并附加静音音频以满足服务端要求。生成动作和等待审批时固定参考帧，动作成功后重新观察，单条指令最多连续调用 12 次工具。过期或无法匹配的画面不会用来执行输入。连接断开后需要手动重连并重新授权共享。
 
-可在 `.env` 通过 `LIVE_INPUT_MODE` 选择默认输入方式（`text`、`microphone`、`synthetic`），通过 `LIVE_AUDIO_OUTPUT=false` 关闭语音回复。`LIVE_VIDEO_FPS` 支持 1 或 2，宽高配置是上传上限。其他选项见 [.env.example](.env.example)。
+**更换凭据。** 两项留空可测试当前连接。要替换已保存的凭据，重新填写两项并勾选加密存储。点击 **清除** 可结束临时连接，点击 **删除** 可移除已保存的凭据。macOS 重启应用后需在此面板解锁已保存的连接。
+
+**环境配置。** 在环境变量或项目根目录的私有 `.env` 中填写 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_WORKSPACE_ID`，然后重启应用。优先级从高到低为临时连接、加密保存的连接、环境配置（进程环境变量优先于 `.env`）。设置中的连接使用独立的一组凭据和默认实时选项。清除临时连接并删除已保存的连接后，即可恢复环境配置。
+
+使用环境配置时，可通过 `LIVE_INPUT_MODE` 选择默认输入方式（`text`、`microphone`、`synthetic`），通过 `LIVE_AUDIO_OUTPUT=false` 关闭语音回复。`LIVE_VIDEO_FPS` 支持 1 或 2，宽高配置是上传上限。其他选项见 [.env.example](.env.example)。
 
 **桌面控制和隐私**
 

@@ -1021,17 +1021,20 @@ input[type='checkbox'] {
   font-size: 12px;
   padding: 5px 10px;
 }
-#providerForm {
+#providerForm,
+#qwenForm {
   display: grid;
   grid-template-columns: minmax(78px, auto) minmax(0, 1fr);
   align-items: center;
   gap: 8px 12px;
   padding: 12px 0 6px;
 }
-#providerForm .wide {
+#providerForm .wide,
+#qwenForm .wide {
   grid-column: 1 / -1;
 }
-#providerForm .remember {
+#providerForm .remember,
+#qwenForm .remember {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1040,6 +1043,7 @@ input[type='checkbox'] {
   margin: 3px 0;
 }
 #providerForm input:not([type='checkbox']),
+#qwenForm input:not([type='checkbox']),
 #providerForm select {
   width: 100%;
   max-width: 100%;
@@ -1052,7 +1056,8 @@ input[type='checkbox'] {
   font-size: 13px;
   line-height: 1.3;
 }
-#providerForm input:not([type='checkbox']):focus {
+#providerForm input:not([type='checkbox']):focus,
+#qwenForm input:not([type='checkbox']):focus {
   background: white;
   border-color: var(--blue);
   outline: 3px solid #205de819;
@@ -1069,25 +1074,30 @@ input[type='checkbox'] {
 #providerKeyHint {
   margin-bottom: 2px;
 }
-#connectionActions {
+#connectionActions,
+#qwenActions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
-#connectionActions button {
+#connectionActions button,
+#qwenActions button {
   font-size: 12px;
   padding: 7px;
 }
-#testConnection {
+#testConnection,
+#testQwen {
   margin-left: auto;
 }
 #testResult,
+#qwenResult,
 #launchTestResult {
   color: #116340;
   line-height: 1.5;
 }
 #testResult[data-error='yes'],
+#qwenResult[data-error='yes'],
 #launchTestResult[data-error='yes'],
 #connectionError,
 #voiceNote[data-error='yes'],

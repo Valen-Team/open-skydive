@@ -566,7 +566,7 @@
           <select id="liveProvider">
             <option value="gemini">Gemini Live</option>
             <option value="openai">OpenAI Realtime</option>
-            <option value="qwen" disabled hidden>Qwen Live</option>
+            <option value="qwen">Qwen Live</option>
           </select>
         </div>
         <div class="setting" id="liveVoiceRow" hidden>
@@ -588,6 +588,21 @@
           <span id="liveKeyLabel">密钥状态</span>
           <span id="liveKeyStatus" role="status"></span>
         </div>
+        <form id="qwenForm" autocomplete="off" hidden>
+          <button type="button" class="wide outline" id="unlockQwen" hidden>解锁已保存的连接</button>
+          <label for="qwenKey">DashScope API Key</label>
+          <input id="qwenKey" type="password" autocomplete="off" spellcheck="false">
+          <label for="qwenWorkspace">业务空间 ID</label>
+          <input id="qwenWorkspace" type="text" autocomplete="off" spellcheck="false">
+          <label class="wide remember"><input id="qwenPersist" type="checkbox">使用系统加密存储</label>
+          <p class="wide" id="qwenHint"></p>
+          <div class="wide" id="qwenActions">
+            <button type="button" id="clearQwen" hidden></button>
+            <button type="button" class="outline" id="testQwen" aria-describedby="qwenHint">测试连接</button>
+            <button class="outline" id="saveQwen">应用连接</button>
+          </div>
+          <p class="wide" id="qwenResult" role="status" hidden></p>
+        </form>
         <label class="setting" id="liveInputRow" hidden><span id="liveInputLabel">指令来源</span>
           <select id="liveInput"></select>
         </label>

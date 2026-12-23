@@ -1268,6 +1268,7 @@ function closeSettings(restoreFocus = false) {
   resetProbe()
   $('modelHelp').open = false
   $('liveBox').open = false
+  resetQwenForm()
   $('apiKey').value = ''
   $('providerKeyDetect').hidden = true
   $('providerKeyDetect').replaceChildren()
@@ -2440,13 +2441,21 @@ function refreshVoice() {
     )
 }
 
+function refreshQwenMode() {
+  const option = $('mode').querySelector('[value="qwen-live"]')
+  option.disabled = option.hidden = !caps.qwenLive
+  if (!caps.qwenLive && $('mode').value === 'qwen-live') {
+    $('mode').value = 'local'
+    notice()
+  }
+}
+
 function refreshModels() {
   const primary = $('mode').querySelector('[value=vision]')
   $('mode').querySelector('[value=alternate]')?.remove()
   primary.disabled = !caps.vision
   if (!native) return
-  const qwenOption = $('mode').querySelector('[value="qwen-live"]')
-  qwenOption.disabled = qwenOption.hidden = !caps.qwenLive
+  refreshQwenMode()
   const label = (profile) => (profile.textOnly ? 'OCR · ' : pick('Vision · ', '视觉 · ', 'Visión · ')) + profile.model
   primary.textContent = caps.vision ? label(caps) : t('视觉模型')
   if (caps.vision && caps.alternate) primary.after(new Option(label(caps.alternate), 'alternate'))
@@ -2566,11 +2575,44 @@ function selectedLiveProvider() {
   ) {
     return liveState.provider
   }
-  if (liveProviderChoice === 'openai' || liveProviderChoice === 'gemini') return liveProviderChoice
-  if (caps.qwenLive && (liveProviderChoice === 'qwen' || caps.qwenLive.preferred || !caps.geminiLive && !caps.openaiRealtime)) return 'qwen'
+  if (liveProviderChoice) return liveProviderChoice
+  if (caps.qwenLive && (caps.qwenLive.preferred || !caps.geminiLive && !caps.openaiRealtime)) return 'qwen'
   if (caps.geminiLive?.configured) return 'gemini'
   if (caps.openaiRealtime?.configured) return 'openai'
   return 'gemini'
+}
+
+function resetQwenForm() {
+  $('qwenForm').reset()
+  $('qwenResult').hidden = true
+}
+
+function refreshQwenForm() {
+  const { source, canPersist, unreadable } = caps.qwenConnection || {}
+  const locked = source === 'locked'
+  $('unlockQwen').hidden = !locked
+  $('clearQwen').hidden = !unreadable && !locked && source !== 'saved' && source !== 'session'
+  $('clearQwen').textContent = source === 'session' ? t('清除') : t('删除')
+  $('clearQwen').title = source === 'session' ? t('清除临时连接') : t('删除已保存连接')
+  for (const field of $('qwenForm').elements) field.disabled = liveBusy
+  $('qwenPersist').disabled = liveBusy || !canPersist
+  $('saveQwen').disabled = liveBusy || !$('qwenKey').value || !$('qwenWorkspace').value
+  if (locked) $('testQwen').disabled = $('saveQwen').disabled
+  $('qwenHint').textContent = pick(
+    'Test connects to Alibaba Cloud (Beijing) without using your mic or screen. Only encrypted settings are kept after you quit.',
+    '测试仅连接阿里云百炼（北京），不开麦、不截屏。未勾选加密存储时，仅本次生效。',
+    'La prueba contacta con Alibaba Cloud (Pekín) sin usar el micrófono ni la pantalla. Sin cifrado, los cambios duran hasta salir.',
+  )
+  if (caps.qwenLive) $('qwenHint').textContent += pick(
+    ' Leave both fields blank to test the current connection.',
+    '两项留空可测试当前配置。',
+    ' Deja ambos campos vacíos para probar la conexión actual.',
+  )
+  if (locked) return pick('Locked', '已锁定', 'Bloqueada')
+  if (unreadable) return pick('Key unavailable', '密钥不可用', 'Clave no disponible')
+  if (source === 'saved') return pick('Encrypted', '已加密', 'Cifrada')
+  if (source === 'session') return pick('This session', '仅本次', 'Esta sesión')
+  return caps.qwenLive ? pick('From environment', '来自环境配置', 'Del entorno') : pick('Not configured', '未配置', 'Sin configurar')
 }
 
 function refreshLive() {
@@ -2604,15 +2646,15 @@ function refreshLive() {
   const connecting = liveState.state === 'connecting'
   const input = $('liveInput')
   const qwenOnly = cfg.mode === 'qwen-live'
-  const qwenOption = providerSelect.querySelector('[value="qwen"]')
-  qwenOption.hidden = qwenOption.disabled = !caps.qwenLive
   providerSelect.disabled = liveBusy || qwenOnly
   input.disabled = liveBusy || connected || connecting
   const qwen = provider === 'qwen'
-  const info = qwen ? caps.qwenLive : voiceInfo
+  const info = qwen ? caps.qwenLive || { configured: false } : voiceInfo
+  $('qwenForm').hidden = !qwen || cfg.desktop || connected || connecting
+  $('liveDisclosure').hidden = qwen && !info.configured
   $('liveInputLabel').textContent = pick('Input', '指令来源', 'Entrada')
-  $('liveInputRow').hidden = !qwen
-  if (qwen && !input.options.length) {
+  $('liveInputRow').hidden = !qwen || !info.configured
+  if (qwen && info.configured && !input.options.length) {
     const labels = {
       text: pick('Text', '文字', 'Texto'),
       synthetic: pick('Simulated voice', '模拟语音', 'Voz sintetizada'),
@@ -2645,7 +2687,7 @@ function refreshLive() {
   const keyStatus = $('liveKeyStatus')
   if (keyStatus) {
     keyStatus.dataset.ready = info.configured ? 'yes' : 'no'
-    keyStatus.textContent = qwen ? pick('Qwen key ready', '千问密钥已就绪', 'Clave de Qwen lista') : isOpenAi
+    keyStatus.textContent = qwen ? refreshQwenForm() : isOpenAi
       ? t(info.configured ? '官方 OpenAI 密钥已就绪' : '缺少官方 OpenAI 密钥')
       : t(info.configured ? 'Gemini 密钥已就绪' : '缺少 Gemini 密钥')
   }
@@ -2655,7 +2697,10 @@ function refreshLive() {
   const area = !cfg.desktop ? t('桌面选区') : cfg.region
     ? screen + ' · ' + t('工作区') + ' ' + cfg.region.width + '×' + cfg.region.height
     : screen
-  if (qwen) {
+  if (qwen && !info.configured) {
+    $('liveBadge').textContent = $('liveStatus').textContent = t('未连接')
+    $('liveDisclosure').textContent = ''
+  } else if (qwen) {
     const recipient = pick('Alibaba Cloud', '阿里云百炼', 'Alibaba Cloud')
     const inputData = !typed
       ? pick('16 kHz microphone audio', '16 kHz 麦克风音频', 'audio del micrófono a 16 kHz')
@@ -2699,7 +2744,8 @@ function refreshLive() {
   }
   const toggle = $('liveVoiceToggle')
   toggle.textContent = connected || connecting ? pick('Disconnect', '断开连接', 'Desconectar') : pick('Connect', '连接', 'Conectar')
-  toggle.disabled = liveBusy || (!connected && !connecting && !info.configured)
+  const editingQwen = qwen && Boolean($('qwenKey').value || $('qwenWorkspace').value)
+  toggle.disabled = liveBusy || (!connected && !connecting && (!info.configured || editingQwen))
   $('liveInterrupt').hidden = !speaking && !(connected && qwen)
   $('liveInterrupt').textContent = pick('Interrupt', '中断', 'Interrumpir')
   const screenToggle = $('liveScreenToggle')
@@ -2707,7 +2753,13 @@ function refreshLive() {
   screenToggle.checked = sharing
   screenToggle.disabled = liveBusy || !connected || (!sharing && !canShareScreen)
   const note = $('liveNote')
-  if (!info.configured) {
+  if (qwen && !info.configured) {
+    note.textContent = cfg.desktop ? t('请先退出桌面控制') : pick(
+      'Enter a DashScope API key and a Beijing workspace ID.',
+      '请输入百炼 API 密钥和北京地域的业务空间 ID。',
+      'Ingresa una clave de DashScope y el ID del espacio de trabajo de Pekín.',
+    )
+  } else if (!info.configured) {
     note.textContent = isOpenAi
       ? t('请先在模型设置中配置官方 OpenAI API 密钥（不支持代理网关或 ChatGPT 订阅登录），再开启 OpenAI Realtime。')
       : t('请先配置 Gemini API 密钥，再开启 Gemini Live。')
@@ -3870,8 +3922,65 @@ if (native) {
     $('updateBox').scrollIntoView({ block: 'center' })
     if (!$('applyUpdate').hidden) $('applyUpdate').focus()
   }
+  async function updateQwen(op) {
+    if (liveBusy) return
+    const result = $('qwenResult')
+    const test = op === 'testQwenConnection'
+    liveBusy = true
+    refreshLive()
+    result.hidden = !test
+    result.dataset.error = 'no'
+    if (test) result.textContent = t('正在测试连接…')
+    try {
+      const token = $('qwenKey').value
+      const workspace = $('qwenWorkspace').value
+      const draft = { token, workspace, persist: $('qwenPersist').checked }
+      if (test) {
+        const code = await call(op, token || workspace ? draft : undefined)
+        if (code !== 'ok') throw Error(code)
+        result.textContent = pick('Connection test passed. Live is off.', '连接测试通过，未开启实时会话。', 'Prueba superada. Live sigue desactivado.')
+      } else {
+        caps = await call(op, op === 'saveQwenConnection' ? draft : undefined)
+        resetQwenForm()
+        $('liveInput').replaceChildren()
+        refreshQwenMode()
+      }
+    } catch (error) {
+      if (test && result.hidden) return
+      result.hidden = false
+      result.dataset.error = 'yes'
+      result.textContent = error.message === 'destination'
+        ? pick('Check the Beijing workspace ID or endpoint.', '请检查北京地域的业务空间 ID 或实时地址。', 'Revisa el ID del espacio de Pekín o la dirección.')
+        : error.message === 'key'
+          ? probeMessage('access')
+          : test ? probeMessage(error.message) : connectionMessage(error.message)
+    } finally {
+      liveBusy = false
+      refreshLive()
+    }
+  }
+  $('qwenForm').oninput = (e) => {
+    if (e.target === $('qwenPersist')) return
+    $('qwenResult').hidden = true
+    refreshLive()
+  }
+  $('liveBox').ontoggle = () => {
+    if (!$('liveBox').open) resetQwenForm()
+    else refreshLive()
+  }
+  $('qwenForm').onsubmit = (e) => {
+    e.preventDefault()
+    updateQwen('saveQwenConnection')
+  }
+  $('testQwen').onclick = () => updateQwen('testQwenConnection')
+  $('unlockQwen').onclick = () => updateQwen('unlockQwenConnection')
+  $('clearQwen').onclick = () => {
+    if (caps.qwenConnection.source !== 'session' && !window.confirm(t('确定要从本机删除已保存的连接吗？'))) return
+    updateQwen('clearQwenConnection')
+  }
   $('liveInput').onchange = refreshLive
   $('liveProvider').onchange = async () => {
+    resetQwenForm()
     const nextProvider = $('liveProvider').value
     liveProviderChoice = nextProvider
     if (liveState.ready || liveState.state === 'connecting') {

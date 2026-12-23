@@ -8,6 +8,7 @@ import { providerHost } from '../src/key-detect.mjs'
 import { isCodexEffort } from '../src/openai-models.mjs'
 import { isOllamaCloudModel } from './local-discovery.mjs'
 import { loadConfig } from './config.mjs'
+import { resolveQwenConfig } from './live/config.mjs'
 import { isLoopbackUrl, isPrivateNetworkUrl } from './chat-vision.mjs'
 import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from './gemini-vision.mjs'
 
@@ -136,8 +137,28 @@ export function draftConfig(input, base = {}) {
   })
 }
 
-export function createSetup({ safeStorage, directory, base, platform = process.platform }) {
-  const file = join(directory, 'connection.json')
+export function createSetup(options) {
+  return connectionStore(options, 'connection.json', (input) => {
+    const settings = connection(input)
+    return { settings, config: draftConfig(settings, options.base) }
+  })
+}
+
+// Keep Live independent of the planner. Never fill a partial draft from a saved key or .env.
+export function qwenDraft(input) {
+  const token = typeof input?.token === 'string' ? input.token.trim() : ''
+  const workspace = typeof input?.workspace === 'string' ? input.workspace.trim() : ''
+  const { qwenLive, qwenError } = resolveQwenConfig({ DASHSCOPE_API_KEY: token, DASHSCOPE_WORKSPACE_ID: workspace })
+  if (qwenError) throw Error(qwenError)
+  return { settings: { token, workspace }, config: qwenLive }
+}
+
+export function createQwenSetup(options) {
+  return connectionStore(options, 'qwen-live.json', qwenDraft)
+}
+
+function connectionStore({ safeStorage, directory, base, platform = process.platform }, filename, prepare) {
+  const file = join(directory, filename)
   let config = base
   let source = 'default'
   let unreadable = false
@@ -166,7 +187,7 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
     canPersist: platform === 'darwin' || canPersist(),
     source,
     unreadable,
-    ...(config.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }),
+    ...(config?.codexEnabled && { codexModel: config.codexModel, codexEffort: config.codexEffort }),
   })
 
   function restore(explicit) {
@@ -190,7 +211,7 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
       const { payload, checksum } = JSON.parse(safeStorage.decryptString(bytes))
       // Also catch damaged plaintext from backends without integrity checks.
       if (typeof payload !== 'string' || digest(payload) !== checksum) throw Error(failed)
-      config = draftConfig(JSON.parse(payload), base)
+      config = prepare(JSON.parse(payload)).config
       source = 'saved'
       unreadable = false
     } catch {
@@ -242,8 +263,7 @@ export function createSetup({ safeStorage, directory, base, platform = process.p
   }
 
   function save(input) {
-    const settings = connection(input)
-    const next = draftConfig(settings, base)
+    const { settings, config: next } = prepare(input)
     const persist = input.persist === true
     if (persist) store(settings)
     config = next

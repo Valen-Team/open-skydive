@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { probeConnection } from '../desktop/probe.mjs'
+import { createHash } from 'node:crypto'
+import { createServer, get } from 'node:http'
+import { probeConnection, probeQwenConnection } from '../desktop/probe.mjs'
+import { qwenConfig } from '../desktop/live/config.mjs'
 
 const draft = {
   provider: 'proxy',
@@ -17,6 +20,58 @@ const response = {
   output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }],
 }
 const chat = { choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] }
+
+test('Qwen rejects incomplete pairs and invalid destinations before sending anything', async () => {
+  const current = qwenConfig({ DASHSCOPE_API_KEY: 'saved', DASHSCOPE_WORKSPACE_ID: 'ws-saved' })
+  let sent = false
+  const send = () => { sent = true }
+  for (const [input, code] of [
+    [{ workspace: 'ws' }, 'key'],
+    [{ token: 'bad\nkey', workspace: 'ws' }, 'key'],
+    [{ token: 'draft' }, 'destination'],
+    [{ token: 'draft', workspace: 'other.example' }, 'destination'],
+    [{ token: 'draft', workspace: 'draft' }, 'destination'],
+  ]) assert.equal(await probeQwenConnection(input, current, { send }), code)
+  assert.equal(sent, false)
+})
+
+test('Qwen probes only the authenticated WebSocket upgrade and redacts HTTP and transport errors', async (t) => {
+  const server = createServer()
+  const current = qwenConfig({ DASHSCOPE_API_KEY: 'saved', DASHSCOPE_WORKSPACE_ID: 'ws-saved' })
+  let status = 101
+  let bytes = 0
+  server.on('upgrade', (req, socket, head) => {
+    bytes += head.length
+    socket.on('data', (data) => { bytes += data.length })
+    if (status === 0) return socket.destroy()
+    if (status !== 101) return socket.end('HTTP/1.1 ' + status + ' private\r\nConnection: close\r\n\r\nsecret')
+    const accept = createHash('sha1')
+      .update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+      .digest('base64')
+    socket.end(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+      'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n',
+    )
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const sent = []
+  function send(url, options) {
+    sent.push([url, options.headers.Authorization])
+    return get('http://127.0.0.1:' + server.address().port, options)
+  }
+  const draft = { token: 'secret', workspace: 'ws-new', baseUrl: 'https://other.invalid' }
+  assert.equal(await probeQwenConnection(draft, current, { send }), 'ok')
+  assert.equal(await probeQwenConnection(undefined, current, { send }), 'ok')
+  const path = '.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime'
+  assert.deepEqual(sent, [['https://ws-new' + path, 'Bearer secret'], ['https://ws-saved' + path, 'Bearer saved']])
+  for (const [http, code] of [[401, 'key'], [403, 'key'], [404, 'destination'], [302, 'network'], [503, 'network'], [0, 'network']]) {
+    status = http
+    assert.equal(await probeQwenConnection(draft, current, { send }), code)
+  }
+  assert.equal(bytes, 0)
+  assert.equal(await probeQwenConnection(draft, current, { send: () => { throw Error('secret') } }), 'network')
+})
 
 test('a keyless loopback probe sends the built-in image without authorization', async () => {
   const input = { ...draft, baseUrl: 'http://127.0.0.2:8080/v1', protocol: 'chat', token: '' }
