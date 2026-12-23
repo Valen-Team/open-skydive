@@ -39,6 +39,7 @@ const sources = {
     'app-preferences.mjs',
     'ax-linux.mjs',
     'ax-macos.mjs',
+    'notes-search.mjs',
     'ax-windows.mjs',
     'windows-input-verifier.mjs',
     'window-layout.mjs',

@@ -22,6 +22,7 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
+import { searchNotes } from './notes-search.mjs'
 import { appPreferences, bindPreferences } from './app-preferences.mjs'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
@@ -891,6 +892,52 @@ function activeApplication() {
   const app = id == null ? '' : control.driver.focusName?.(id)?.trim()
   if (app) return { id, app }
 }
+let notesSearch
+async function backgroundNotes(query) {
+  const owner = control
+  if (!canDictate() || session.config.region || demonstration || arranging || notesSearch)
+    throw Error('请开启 macOS 整屏控制和本地辅助功能读取，并结束当前任务')
+  const front = owner.focusToken()
+  let returned = false
+  session.interrupt()
+  const pending = notesSearch = new AbortController()
+  const { signal } = pending
+  const scope = () => {
+    signal.throwIfAborted()
+    if (owner !== control || !canDictate() || session.config.region || demonstration || arranging)
+      throw Error('桌面授权已变化')
+    owner.assertDisplay()
+    return { area: owner.area, front: returned ? owner.driver.foreground() : owner.focusToken() }
+  }
+  try {
+    const ok = await searchNotes(query, {
+      scope,
+      async choose(labels) {
+        const { response } = await dialog.showMessageBox(win, {
+          message: '后台搜索备忘录 · ' + query,
+          detail: '仅填写所选窗口的空搜索框。确认后请在 10 秒内回到原应用。不会读取笔记内容。',
+          buttons: ['Cancel', ...labels], defaultId: 0, cancelId: 0, signal,
+        })
+        return response - 1
+      },
+      async waitForFront(id) {
+        if (front !== id) throw Error('前台应用已变化')
+        for (let i = 0; i < 100; i++) {
+          await delay(100, signal)
+          if (owner.driver.foreground() === id && !win.isFocused()) {
+            returned = true
+            return
+          }
+        }
+        throw Error('未回到原应用，请重新发起搜索')
+      },
+    })
+    if (ok && !signal.aborted) session.update('done', '已填写备忘录搜索框，请在备忘录中查看结果')
+  } finally {
+    notesSearch = null
+  }
+}
+
 async function managePreferences(text) {
   const active = activeApplication()
   if (!active || session.task) throw Error('请先在桌面模式聚焦目标应用并停止当前任务')
@@ -1384,6 +1431,7 @@ const host = {
   },
   cancel(reason) {
     lastUndo = null
+    notesSearch?.abort()
     selection?.close()
     grid.clear()
     endDemo()
@@ -3311,6 +3359,10 @@ function register() {
             return await undoLast()
           }
           if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
+          if (typeof data === 'string' && /^\s*\/notes-search\b/i.test(data)) {
+            if (op !== 'submit') throw Error('请在单次模式使用')
+            return await backgroundNotes(data.trim().slice('/notes-search'.length).trim())
+          }
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
             const { region, ocrLang } = session.config
             const owner = control

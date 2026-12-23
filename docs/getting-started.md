@@ -224,6 +224,10 @@ With local Tesseract installed and Live off, share a tight region around an unob
 
 In the installed macOS or Windows app, use Settings to choose the **Practice canvas** target and a **Single** Responses or Chat vision model. Apply, leaving desktop sharing and Live off. Type `/window` in the main command bar under the canvas (outside the poster and music tutorials), select a window, preview it and drag over sensitive areas to cover them. Inspect the image before pressing **Send this preview**. The question and that exact still image go to the selected model. No screen crop, OCR, AX, conversation history or desktop actions are used. Refresh tracks the same window after moves and clears masks. Check each new preview. Close and reselect if the title changes or the source disappears.
 
+### Background Notes search on macOS
+
+With full-display control and local Accessibility reading enabled, leave a Notes window visible with an empty toolbar search field. Focus another app and type `/notes-search order 42` in Single. Confirm the target window and return to your original app within 10 seconds. Only the Notes search field is filled through Accessibility. Check results yourself. If the toolbar is collapsed, the field isn't empty, focus changes or the window disappears, check manually. There is no foreground input fallback.
+
 ### Literal dictation on macOS
 
 In desktop control, enable local Accessibility reading and install a local speech pack. Leave Live, Guide and dry run off. Type `/dictate on` in the command bar to register **Control + Option + V** for this session. Focus an enabled, non-secure text field fully inside the shared area, with an insertion point and no selection. Hold the chord to speak and release to insert literally. No command planner or automatic Return. Unsupported fields and changed focus or caret stop insertion.
