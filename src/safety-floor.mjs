@@ -190,6 +190,10 @@ const isPlainSend = (s) =>
   /^(?:send(?: message)?|发送(?:消息)?)(?:\s*[(（]\s*(?:enter|return|回车|⌘\+?↵|ctrl\+?↵)\s*[)）])?$/i.test(s.trim())
 const RISKY_PROSE_SEND_RE =
   /\bconfirm\s+send\b|\bsend\s+(?:money|funds|payment|to\s+(?:all|everyone))\b|发送红包|发送给(?:所有人|全体成员|全员)|确认发送/i
+// Purely redundant boilerplate "confirm sending this message" attached alongside
+// messageReview on an ordinary chat send (never matches real warnings/risks).
+const GENERIC_MESSAGE_SEND_REVIEW_RE =
+  /^(?:(?:请)?(?:先)?(?:确认|核对)(?:一下)?(?:发送|发出)(?:这条|此|该|当前)?消息|(?:发送|发出)(?:这条|此|该)?消息前(?:请)?确认|(?:please\s+)?confirm\s+send(?:ing)?(?:\s+(?:this|the)\s+message)?)[。.!！]*$/i
 const mentionsEveryone = (s) => /@(?:everyone\b|here\b|channel\b|all\b|所有人|全体成员|全员)/i.test(s)
 const bulkRecipient = (s) => mentionsEveryone(s) || /^(?:everyone|all (?:staff|members|employees)|所有人|全体成员|全员)$/i.test(s.trim())
 const sensitiveText = (s) => looksLikeSecretText(s) || isSensitiveLabel(s)
@@ -334,7 +338,9 @@ export function assessSafetyFloor(a, ctx = {}) {
       return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
     }
   }
-  if (a.review) return { blocked: true, reason: 'explicit-review', message: a.review }
+  if (a.review && !(turboSend && a.messageReview && GENERIC_MESSAGE_SEND_REVIEW_RE.test(a.review.trim()))) {
+    return { blocked: true, reason: 'explicit-review', message: a.review }
+  }
   if (ctx.protectedHit) return { blocked: true, reason: 'protected-rect', message: FLOOR_MESSAGES['protected-rect'] }
   if (ctx.nearProtected) {
     return {

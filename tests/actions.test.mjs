@@ -689,9 +689,15 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     { name: 'click', x: 950, y: 920, messageReview, note: '点击发送按钮把晚上好发送给张智雄' },
     { name: 'key', key: 'enter', messageReview, expectedEffect: '按回车发送消息给张智雄' },
     { name: 'click', x: 950, y: 920, messageReview, note: 'Click Send button to send message to Alex' },
+    { name: 'click', x: 950, y: 920, messageReview, review: '请确认发送这条消息。' },
+    { name: 'click', x: 950, y: 920, messageReview, review: 'Please confirm sending this message.' },
   ]) {
     const a = action(raw)
     assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: '发送 (Enter)' }).autoAllowed, true)
+  }
+  for (const realReview of ['Try again', '收件人可能不对，请确认', 'Uncertain recipient']) {
+    const a = action({ name: 'click', x: 950, y: 920, messageReview, review: realReview })
+    assert.equal(evaluateApproval(a, cfg, { focus: 'chat' }).requiresReview, true, realReview)
   }
   for (const badNote of [
     '发送红包给张智雄',

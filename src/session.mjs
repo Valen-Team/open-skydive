@@ -158,7 +158,10 @@ function justTypedDraft(history, includeEdits = false) {
     if (!isInput(action)) continue
     if (action.name === 'type') draft = action.text + draft
     else if (action.name === 'key' && action.key === 'shift+enter') draft = '\n' + draft
-    else if (includeEdits && (action.name === 'scroll' || (action.name === 'key' && action.key !== 'enter'))) continue
+    else if (includeEdits && action.name === 'key' && action.key === 'primary+a') {
+      // Selecting all before subsequent typing replaces earlier text in the field.
+      if (draft) break
+    } else if (includeEdits && (action.name === 'scroll' || (action.name === 'key' && action.key !== 'enter'))) continue
     else break
   }
   return draft
