@@ -60,10 +60,31 @@ function setup() {
       assert.equal(labels.length, 2)
       return 1
     },
-  ) => layout.run({ op, name: 'Editor' }, scope, choose)
+  ) => layout.run({ op, name: 'Editor' }, scope, choose, inverse => { env.inverse = inverse })
+  env.undo = () => layout.run(env.inverse, scope, async labels => {
+    assert.equal(labels.length, 1)
+    return 0
+  })
   env.close = layout.close
   return env
 }
+test('undo restores the previous layout and rejects a moved or replaced window', async () => {
+  const e = setup()
+  await e.run('left')
+  const left = { ...e.ws[1].rect }
+  await e.run('right')
+  await e.undo()
+  assert.deepEqual(e.ws[1].rect, left)
+  await e.run('maximize')
+  const count = e.writes.length
+  e.ws[1].rect.x += 12
+  await assert.rejects(e.undo())
+  e.ws[1].rect.x -= 12
+  e.refs = [1, 12]
+  await assert.rejects(e.undo())
+  assert.equal(e.writes.length, count)
+  e.close()
+})
 test('multiple windows require a choice, restore moves only that window back to its initial bounds', async () => {
   const e = setup()
   const original = structuredClone(e.ws)

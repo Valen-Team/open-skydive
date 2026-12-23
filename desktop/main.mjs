@@ -88,6 +88,7 @@ import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
+import { trackScroll } from './undo.mjs'
 import { appBundles, layoutCommand, windowLayout } from './window-layout.mjs'
 import { createMacKeyStateReader, macScreenLocked } from './macos.mjs'
 import { acceleratorToPhysicalKeys } from '../src/shortcuts.mjs'
@@ -1320,7 +1321,22 @@ const host = {
       await control.dodgePanelFor(a, signal)
       const settle = cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow
       const focusBefore = settle && a.name === 'click' ? focusToken() : null
-      await control.perform(a, cfg, signal, assertFocus, beforePress, verifyAx, reportInputProgress)
+      const owner = control, task = session.task
+      const perform = observe => owner.perform(a, cfg, signal, position => {
+        assertFocus?.(position)
+        observe?.(position)
+      }, beforePress, verifyAx, reportInputProgress)
+      if (a.name === 'scroll' && task?.local && !task.external && !task.history.length && !task.flow &&
+          cfg.localOcr && !cfg.dryRun && owner.driver.physicalWheels && owner.driver.trialWindowAt &&
+          !trayController.captureBlocked()) {
+        const capture = async s => {
+          if (owner !== control || trayController.captureBlocked()) return null
+          return visualEvidence(electron.nativeImage, await image(s))
+        }
+        const epoch = inputEpoch
+        const inverse = await trackScroll(owner, a, signal, capture, perform)
+        if (inverse && epoch === inputEpoch && task === session.task) task.inverse = inverse
+      } else await perform()
       if (settle) {
         const settleMs =
           a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))
@@ -1360,6 +1376,7 @@ const host = {
     }
   },
   cancel(reason) {
+    lastUndo = null
     selection?.close()
     grid.clear()
     endDemo()
@@ -1472,7 +1489,13 @@ function refreshPanelOrder() {
   }, 35)
 }
 
+let lastUndo, inputEpoch = 0
 const session = new Session(host, (state) => {
+  const task = session.task
+  if (state.phase === 'done' && task?.inverse && task.history.length === 1 && task.history[0].name === 'scroll') {
+    lastUndo = { ...task.inverse, state, owner: control, epoch: inputEpoch }
+    state = { ...state, text: state.text + ' · /undo ' + lastUndo.label }
+  }
   // Raise the panel without stealing focus. Enter in the prompt accepts a
   // review, so a key intended for the target app must stay with that app.
   if (['review', 'paused', 'done', 'error'].includes(state.phase)) refreshPanelOrder()
@@ -2452,8 +2475,18 @@ function makePanel() {
 }
 
 let layouts, arranging
-async function arrangeWindow(text) {
-  const command = layoutCommand(text)
+function undoLast() {
+  const last = lastUndo
+  lastUndo = null
+  const valid = () => last?.owner === control && last?.epoch === inputEpoch && !trayController.captureBlocked()
+  if (!last || last.state !== session.state || !valid() || session.task || arranging || sharedLive || selecting ||
+      session.config.guide || session.config.dryRun || demonstration) throw Error('没有可核验的最近操作')
+  if (last.layout) return arrangeWindow(null, last.layout, valid)
+  return last.run(session, valid)
+}
+
+async function arrangeWindow(text, inverse, valid) {
+  const command = inverse ?? layoutCommand(text)
   if (!command) throw Error('/app open | switch | left | right | maximize | restore + App name')
   const owner = control
   if (arranging || !canDictate() || session.config.region || demonstration)
@@ -2462,7 +2495,7 @@ async function arrangeWindow(text) {
   const pending = arranging = new AbortController()
   const scope = () => {
     pending.signal.throwIfAborted()
-    if (owner !== control || !canDictate() || demonstration || session.config.region) throw Error('桌面授权已变化')
+    if ((valid && !valid()) || owner !== control || !canDictate() || demonstration || session.config.region) throw Error('桌面授权已变化')
     owner.assertDisplay()
     return { area: owner.area, workArea: screen.getDisplayMatching(owner.area).workArea }
   }
@@ -2486,7 +2519,13 @@ async function arrangeWindow(text) {
       if (error) throw Error('无法打开应用')
     } else {
       layouts ??= windowLayout(owner.driver)
-      if (!await layouts.run(command, scope, choose)) return
+      let layout
+      if (!await layouts.run(command, scope, choose, entry => { layout = entry })) return
+      if (layout && !pending.signal.aborted) {
+        session.update('done', command.op + ' · ' + command.name + ' #' + layout.undo.id + ' · /undo')
+        lastUndo = { layout, state: session.state, owner, epoch: inputEpoch }
+        return
+      }
     }
     if (!pending.signal.aborted) session.update('done', command.op + ' · ' + command.name)
   } finally {
@@ -2568,9 +2607,13 @@ async function configure(options, notify = true) {
           session.observeFocus(id)
           controlNumbers.observeFocus(id)
         },
-        scroll: () => controlNumbers.notifyScroll(),
+        scroll: () => {
+          if (lastUndo) lastUndo = null
+          controlNumbers.notifyScroll()
+        },
         escape: escapeSession,
         user: ({ onPanel, changedFocus, duringInput, jitter, keyboardOnly }) => {
+          if (changedFocus && !arranging) inputEpoch++
           if (
             !shouldTakeOver({
               phase: session.state.phase,
@@ -3244,6 +3287,10 @@ function register() {
         case 'liveSubmit':
         case 'submit':
           if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
+          if (typeof data === 'string' && /^\s*\/undo\b/i.test(data)) {
+            if (data.trim().toLowerCase() !== '/undo' || op !== 'submit') throw Error('请输入 /undo')
+            return await undoLast()
+          }
           if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
             const { region, ocrLang } = session.config

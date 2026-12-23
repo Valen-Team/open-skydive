@@ -96,6 +96,7 @@ const sources = {
     'text-model.mjs',
     'tray.mjs',
     'trial-scroll.mjs',
+    'undo.mjs',
     'tts.mjs',
     'updater.mjs',
     'valen-decision.mjs',

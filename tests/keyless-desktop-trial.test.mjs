@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Control, TARGET_OUTSIDE_AREA_MESSAGE, applyControlCapabilitiesToSettings, createDryRunDriver } from '../desktop/control.mjs'
 import { executionSettings } from '../desktop/native-route.mjs'
+import { trackScroll } from '../desktop/undo.mjs'
+import { visualEvidence } from '../desktop/capture.mjs'
 import { runTrialScroll } from '../desktop/trial-scroll.mjs'
 import { loadConfig } from '../desktop/config.mjs'
 import { Session, defaults } from '../src/session.mjs'
@@ -256,6 +258,47 @@ test('dryRun respects AbortSignal cancellation and produces zero late actions af
   const afterStop = state.overlayEvents.slice(eventsBeforeStop)
   assert.equal(afterStop.some((e) => e.name === 'arrow'), false)
 })
+
+function patternedFrame(offset) {
+  const pixels = Buffer.alloc(160 * 100 * 4, 255)
+  for (let i = 0; i < 160 * 100; i++) {
+    if ((i + Math.floor(i / 160) + offset) % 4 < 2) pixels.fill(0, i * 4, i * 4 + 3)
+  }
+  return visualEvidence({ createFromDataURL: () => ({
+    isEmpty: () => false, getSize: () => ({ width: 160, height: 100 }), toBitmap: () => pixels,
+  }) }, 'data')
+}
+
+for (const reason of ['stable', 'edited', 'replaced', 'manual', 'duringCapture', 'duringReview', 'unchanged']) {
+  test('normal scroll undo binds the actual wheel point and rechecks after approval · ' + reason, async (t) => {
+    const { session, state, control, wheels } = realTrial(t)
+    const a = { name: 'scroll', dy: 220 }
+    const signal = new AbortController().signal
+    let current = 0, wheelCount = 0
+    control.driver.physicalWheels = () => wheelCount
+    const inverse = await trackScroll(control, a, signal, async () => patternedFrame(current), async observe => {
+      await control.perform(a, session.config, signal, observe)
+      if (reason !== 'unchanged') current++
+      if (reason === 'duringCapture') wheelCount++
+    })
+    if (reason === 'unchanged' || reason === 'duringCapture') return assert.equal(inverse, undefined)
+    assert.match(inverse.label, /Notes #42/)
+    if (reason === 'replaced') control.driver.trialWindowAt = () => 88
+    if (reason === 'manual' || reason === 'replaced') {
+      assert.throws(() => inverse.run(session, () => reason !== 'manual'))
+    } else {
+      const run = inverse.run(session, () => true)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(session.state.phase, 'review', session.state.text)
+      if (reason === 'edited') current++
+      if (reason === 'duringReview') wheelCount++
+      session.review(session.state.id, true)
+      await run
+    }
+    assert.deepEqual(wheels(), reason === 'stable' ? [['wheel', 220, 0], ['wheel', -220, 0]] : [['wheel', 220, 0]])
+    assert.ok(!state.driverCalls.some(([kind]) => kind === 'key'))
+  })
+}
 
 function realTrial(t) {
   const { state, control } = makeHarness(t, { dryRun: false })

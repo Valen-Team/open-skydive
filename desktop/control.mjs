@@ -1031,6 +1031,10 @@ export class Control {
       if (a.x != null) await move(a, false)
       if (a.name === 'move') return
       if (a.name === 'scroll') {
+        if (beforePress) {
+          await beforePress()
+          this.observe()
+        }
         signal.throwIfAborted()
         this.assertDisplay()
         guard(this.sample)

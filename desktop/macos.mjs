@@ -362,6 +362,7 @@ function macApi({ systemPreferences }) {
     counter: () => counter(1, 10),
     // Read combined-session scroll wheel event count (kCGEventScrollWheel = 22).
     wheelCounter: () => counter(0, 22),
+    physicalWheels: () => counter(1, 22),
     pressed: (code) => pressed(1, code),
     held: (btn) => held(1, btn),
     move(pos, type, btn) {
@@ -458,6 +459,7 @@ export function openMac(platform, _display, api = macApi(platform)) {
         ...(wheelSeq !== undefined ? { wheelSeq } : {}),
       }
     },
+    physicalWheels: api.physicalWheels,
     move(pos, dragging) {
       available()
       const right = held?.which === 'right'

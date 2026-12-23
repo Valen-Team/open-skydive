@@ -70,7 +70,7 @@ export function windowLayout(driver, api = macAxApi()) {
     for (const id of saved.keys()) forget(id)
     api.close()
   }
-  async function run({ op, name }, scope, choose) {
+  async function run({ op, name, undo }, scope, choose, record) {
     const { area } = scope()
     const visible = () =>
       api
@@ -83,7 +83,9 @@ export function windowLayout(driver, api = macAxApi()) {
             inside(w.rect, area) &&
             driver.focusName(w.pid)?.toLowerCase() === name.toLowerCase(),
         )
-    const list = visible()
+    const list = visible().filter(w => !undo || (
+      undo.id === w.id && undo.pid === w.pid && same(undo.after, w.rect) && saved.get(w.id) === undo.original
+    ))
     if (!list.length) throw Error('当前屏幕没有匹配的可见窗口')
     const index = await choose(
       list.map(
@@ -109,12 +111,12 @@ export function windowLayout(driver, api = macAxApi()) {
       const prior = saved.get(item.id)
       if (prior && (prior.pid !== item.pid || !api.equal(ref, prior.ref))) forget(item.id)
       const original = saved.get(item.id)
-      if (op === 'restore' && !original) throw Error('此窗口没有保存的布局')
+      if ((op === 'restore' || undo) && !original) throw Error('此窗口没有保存的布局')
       scope()
       driver.activate(item.pid)
       if (!api.raiseWindow(ref)) throw Error('无法切换窗口')
       if (op === 'switch') return true
-      const target = op === 'restore' ? original.rect : frameFor(op, workArea)
+      const target = undo ? undo.before : op === 'restore' ? original.rect : frameFor(op, workArea)
       if (!inside(target, area)) throw Error('布局超出屏幕')
       if (!original) {
         if (saved.size >= 32) forget(saved.keys().next().value)
@@ -136,7 +138,12 @@ export function windowLayout(driver, api = macAxApi()) {
       change('size', { ...rect, width: Math.min(rect.width, target.width), height: Math.min(rect.height, target.height) })
       change('position', { ...rect, x: target.x, y: target.y })
       change('size', { ...rect, width: target.width, height: target.height })
-      if (op === 'restore') forget(item.id)
+      if (op === 'restore' || (undo && same(original.rect, target))) forget(item.id)
+      else if (!undo && !same(item.rect, rect)) {
+        record?.({ op: 'undo', name, undo: {
+          id: item.id, pid: item.pid, original: saved.get(item.id), before: item.rect, after: rect,
+        } })
+      }
       return true
     } finally {
       for (const ref of refs) if (ref !== retained) api.release(ref)
