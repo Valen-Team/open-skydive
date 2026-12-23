@@ -1804,8 +1804,8 @@ const turns = new SpeechTurns({
     else session.stop('指令不完整，请补充')
   },
   timing,
-  takeover: () => {
-    session.takeOver('正在听你的新指令')
+  takeover: (reason) => {
+    session.takeOver('正在听你的新指令', { voiceBargeIn: reason === 'bargeIn' })
   },
   transcript: (text, final) => send('transcript', { text, final }),
   submit: (text, route) => {
@@ -3128,8 +3128,7 @@ function register() {
       } else if (session.config.fastDecision) {
         if (turns.onset(active)) onset.held()
       } else if (controller && !(task?.flow?.started && !task.flow.ended)) {
-        session.takeOver('正在听你的新指令')
-        onset.held()
+        if (turns.onset(active)) onset.held()
       } else if (!controller && (turns.followUp || turns.discardSegment)) {
         // A paused repair still needs the onset when fast routing is off.
         turns.onset()

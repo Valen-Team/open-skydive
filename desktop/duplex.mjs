@@ -244,8 +244,8 @@ export class SpeechTurns {
     const guard = this.takeGuard()
     this.reset(true)
     const assess = this.classify?.()
-    if (!assess) this.takeover()
-    const turn = (this.current = { start: performance.now(), committed: false, assess })
+    if (!assess) this.takeover('bargeIn')
+    const turn = (this.current = { start: performance.now(), committed: false, assess, bargeIn: !assess })
     if (assess && guard) turn.acousticOwner = guard.active
     if (guard?.release) {
       if (assess && guard.active()) {
@@ -346,7 +346,10 @@ export class SpeechTurns {
     const raw = text
     // Keep questions and paused turns out of speculative capture, voice
     // planning and remote routing. Only a complete utterance can resume.
-    const owner = this.followUpOwner?.(text, final && expectsLabel(text))
+    // Do not let a Single-Brain barge-in's own begin() takeover hijack later
+    // partials/finals of that exact uncommitted turn into paused follow-up.
+    const continuingBargeIn = Boolean(this.current && !this.current.committed && this.current.bargeIn)
+    const owner = continuingBargeIn ? null : this.followUpOwner?.(text, final && expectsLabel(text))
     const pending = this.followUp
     if (pending && (pending.owner !== owner || pending.runId !== owner?.runId)) {
       // Never reinterpret a late suffix for a different task.
@@ -570,14 +573,14 @@ export class SpeechTurns {
     this.timing('speechEndpoint', turn.start)
     turn.flow?.finish(text)
     if (turn.flow?.started || turn.flow?.closed) return
-    this.submitFinal(turn.flow?.finalText ?? revised)
+    this.submitFinal(turn.flow?.finalText ?? revised, undefined, { replace: Boolean(turn.bargeIn) })
   }
 
   // begin() may have paused the task since local() checked its owner.
   // A clipped correction cannot become the next executable instruction.
-  submitFinal(text, control) {
+  submitFinal(text, control, { replace = false } = {}) {
     if (!control && unfinished(text) && this.followUpOwner?.(text)) return this.submit(text, 'unknown')
-    this.submit(text, control)
+    this.submit(text, control ?? (replace ? 'replace' : undefined))
   }
 
   cancel(turn) {

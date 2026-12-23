@@ -490,3 +490,65 @@ test('a pending edit accepts free-form instructions and an explicit new task sup
     })
   }
 })
+
+test('single-brain voice barge-in replaces a running task instead of trapping it in paused clarification', async (t) => {
+  for (const offline of [true, false]) {
+    const plans = []
+    const session = new Session({
+      plan(task) {
+        plans.push(task.goal)
+        task.observe({ hash: String(plans.length) })
+        return [{ name: 'click', x: 100, y: 100 }]
+      },
+      perform() {},
+    }, () => {})
+    session.config = { ...defaults, mode: 'vision', brain: 'single', desktop: true, fastDecision: false, quick: false, reviseGoal: true }
+    const turns = new SpeechTurns({
+      preview: { cancel() {}, partial() {} },
+      timing() {},
+      transcript() {},
+      classify: () => null,
+      followUpOwner: (text, fragment) => (fragment || session.isFollowUp(text)) && session.task,
+      takeover: (reason) => session.takeOver('正在听你的新指令', { voiceBargeIn: reason === 'bargeIn' }),
+      holdInput: (owner) => session.holdVoiceInput(owner),
+      submit(text, route) {
+        if (route === 'pause') return session.takeOver('语音暂停')
+        if (route === 'stop') return session.stop()
+        if (route !== 'unknown') return session.submit(text, { voice: true, route })
+      },
+      stop: () => session.stop(),
+    })
+    const run = session.submit('给张智雄发送你好', { voice: true })
+    t.after(() => session.stop())
+    await flush()
+    assert.equal(session.state.phase, 'review')
+
+    const { task, controller } = session
+    const active = (afterTakeover = false) =>
+      session.task === task &&
+      (afterTakeover ? session.state.phase === 'paused' && !session.controller : session.controller === controller)
+    if (offline) {
+      turns.onset(active, { streaming: false, onsetId: 1 })
+      turns.local('把刚才那条晚上好的消息给我回复一个收到', true, { offline: true, onsetId: 1 })
+    } else {
+      turns.onset(active, { streaming: true })
+      turns.local('把刚才那条', false)
+      turns.local('把刚才那条晚上好的消息给我回复一个收到', true)
+    }
+    await run
+    await flush()
+    assert.equal(session.state.phase, 'review', offline ? 'offline' : 'streaming')
+    assert.equal(session.task.goal, '把刚才那条晚上好的消息给我回复一个收到')
+    assert.deepEqual(plans, ['给张智雄发送你好', '把刚才那条晚上好的消息给我回复一个收到'])
+
+    // Manual takeover still protects a genuinely paused task from arbitrary spoken replacement.
+    session.takeOver('已由你接管')
+    await flush()
+    assert.equal(session.state.phase, 'paused')
+    turns.local('再打开飞书看一眼', true, { offline })
+    await flush()
+    assert.equal(session.state.phase, 'paused')
+    assert.match(session.state.text, /你想询问进度/)
+    assert.equal(session.task.goal, '把刚才那条晚上好的消息给我回复一个收到')
+  }
+})

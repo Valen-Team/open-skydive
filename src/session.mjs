@@ -994,12 +994,14 @@ export class Session {
     }
   }
 
-  takeOver(reason = '已由你接管') {
+  takeOver(reason = '已由你接管', { voiceBargeIn = false } = {}) {
+    if (this.task && !voiceBargeIn) this.task.voiceBargeIn = false
     if (!this.controller || !this.task) return
     if (this.task.observing) return this.stop('已停止选区提醒')
     const isWalkthrough = Boolean(this.task.walkthrough)
     const prevWalkthrough = this.state.walkthrough
     this.task.pausedDuring = this.state.phase
+    this.task.voiceBargeIn = Boolean(voiceBargeIn)
     this.interrupt('takeover')
     if (isWalkthrough) {
       this.update('paused', reason === '已由你接管' ? '引导教学已暂停，准备好后可继续' : reason, {
@@ -1054,6 +1056,7 @@ export class Session {
     }
     this.cancelAnswer()
     this.task.pausedDuring = undefined
+    this.task.voiceBargeIn = false
     if (this.task.awaitingRevision) return this.stop('修改未完成，请重新下令')
     if (this.task.backgroundBrowser) return this.stop('后台检索已中断，请重新发起')
     if (this.task.external) return this.stop('外部操作已中断，请重新下令')
@@ -1364,6 +1367,7 @@ export class Session {
     this.takeOver()
     const task = this.task
     if (!task || this.state.phase !== 'paused') return
+    task.voiceBargeIn = false
     this.cancelAnswer()
     // A question is not the missing half of a correction. Retire its timeout
     // as well so a slow explanation cannot silently lose the paused task.
@@ -1465,11 +1469,18 @@ export class Session {
         ? (goalCorrection(text) ?? (draft || (!paused && route === 'revise') || awaitingRevision ? text : undefined))
         : undefined
     )
+    const voiceReplace =
+      paused &&
+      voice &&
+      route === 'replace' &&
+      Boolean(prev?.voiceBargeIn) &&
+      !prev?.awaitingRevision
     if (paused && correction === undefined) {
-      // Only an explicit replacement may abandon a paused goal. In
-      // particular quoted controls and conversational fragments are inert.
+      // Only an explicit replacement — or the Single-Brain voice turn that
+      // itself just paused the running task to listen — may abandon a paused goal.
+      // Quoted controls and conversational fragments remain inert.
       if (replacement) text = replacement[1]
-      else return this.#answerPaused('clarify', text)
+      else if (!voiceReplace) return this.#answerPaused('clarify', text)
     }
     if (paused || (!live && prev && this.state.phase === 'review')) {
       // Preserve constraints such as "日期范围别动" on an explicit
@@ -1490,6 +1501,7 @@ export class Session {
         if (!canRevise) return this.stop('请在原窗口修改进行中的任务，或输入完整要求')
         this.interrupt('revise-wait')
         prev.pending = []
+        prev.voiceBargeIn = false
         prev.awaitingRevision = true
         this.task = prev
         this.update('paused', '请说出修改后的要求，或说“取消”停止', { awaitingRevision: true })
