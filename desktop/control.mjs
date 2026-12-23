@@ -680,6 +680,7 @@ export class Control {
         throw Error('Wayland 会话无法确认目标窗口焦点归属，已禁用键盘输入与快捷键注入')
       }
       await this.restore(signal)
+      if (a.name === 'type' && beforePress) await beforePress()
       const checkInput = () => {
         signal.throwIfAborted()
         this.assertDisplay(null, true)

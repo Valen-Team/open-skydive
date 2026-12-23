@@ -1294,7 +1294,7 @@ test('stopping an approval capture releases even a late verifier token and never
 })
 
 test('voice interrupts verification, original typing and suffix approval without stale dispatch', async () => {
-  for (const phase of ['capture', 'typing', 'approval']) {
+  for (const phase of ['capture', 'typing', 'after dispatch', 'approval']) {
     const writes = []
     const released = []
     const { session } = harness({
@@ -1308,6 +1308,7 @@ test('voice interrupts verification, original typing and suffix approval without
       perform: async (action) => {
         writes.push(action.text)
         if (phase === 'typing') session.holdVoiceInput()()
+        else if (phase === 'after dispatch') setImmediate(session.holdVoiceInput())
         else session.takeOver()
       },
     }, { desktop: true, mode: 'local', askPolicy: 'always' })
@@ -1351,7 +1352,9 @@ test('interrupted text only offers the verified suffix for a fresh approval', as
   const { session } = harness({
     plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
     focusToken: () => 'editor',
-    perform: async (action) => {
+    captureInputRecovery: async () => ({ status: 'captured', token: 'editor-token' }),
+    perform: async (action, _cfg, _signal, _focus, beforePress) => {
+      if (beforePress) await beforePress()
       writes.push(action.text)
       text += action.text === '项目计划' ? '项目' : action.text
       if (writes.length === 1) session.takeOver()
@@ -1360,12 +1363,13 @@ test('interrupted text only offers the verified suffix for a fresh approval', as
       status: text === '项目计划' ? 'complete' : 'prefix',
       prefixLength: Array.from(text).length,
     }),
-  }, { mode: 'vision' })
+  }, { mode: 'vision', desktop: true })
   const pending = session.submit('write')
-  if (session.state.phase === 'review') session.review(session.state.id, true)
+  await tick()
+  assert.equal(session.state.phase, 'review')
+  session.review(session.state.id, true, { verifyInput: true })
   await pending
   assert.equal(session.state.phase, 'paused')
-  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
   const resumed = session.resume()
   await tick()
   assert.equal(session.state.phase, 'review')
@@ -1376,32 +1380,37 @@ test('interrupted text only offers the verified suffix for a fresh approval', as
   assert.deepEqual(writes, ['项目计划', '计划'])
 })
 
-test('moving the insertion point during suffix approval prevents another write', async () => {
-  let checks = 0
-  let writes = 0
-  const { session } = harness({
-    plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
-    focusToken: () => 'editor',
-    perform: async () => {
-      writes++
-      session.takeOver()
-    },
-    checkInputRecovery: async () => {
-      checks++
-      return checks === 1 ? { status: 'prefix', prefixLength: 2 } : { status: 'unknown' }
-    },
-  }, { mode: 'vision' })
-  const pending = session.submit('write')
-  if (session.state.phase === 'review') session.review(session.state.id, true)
-  await pending
-  Object.assign(session.task.interruptedInput, { token: 'editor-token', authorization: { granted: true } })
-  const resumed = session.resume()
-  await tick()
-  session.review(session.state.id, true)
-  await resumed
-  assert.equal(session.state.phase, 'paused')
-  assert.equal(writes, 1)
-})
+for (const change of ['during approval', 'on focus restore']) {
+  test('a changed field ' + change + ' prevents suffix input in the same window', async () => {
+    let moved = false
+    let writes = 0
+    const { session } = harness({
+      plan: ({ rounds }) => rounds > 1 ? [done] : [{ name: 'type', text: '项目计划' }, done],
+      focusToken: () => 'editor',
+      captureInputRecovery: async () => ({ status: 'captured', token: 'editor-token' }),
+      perform: async (_action, _cfg, _signal, _focus, beforePress) => {
+        if (writes && change === 'on focus restore') moved = true
+        if (beforePress) await beforePress()
+        writes++
+        session.takeOver()
+      },
+      checkInputRecovery: async () => moved ? { status: 'unknown' } : { status: 'prefix', prefixLength: 2 },
+    }, { mode: 'vision', desktop: true })
+    const pending = session.submit('write')
+    await tick()
+    session.review(session.state.id, true, { verifyInput: true })
+    await pending
+    const resumed = session.resume()
+    await tick()
+    assert.equal(session.state.phase, 'review')
+    if (change === 'during approval') moved = true
+    session.review(session.state.id, true)
+    await resumed
+    assert.equal(session.state.phase, 'paused')
+    assert.equal(moved, true)
+    assert.equal(writes, 1)
+  })
+}
 
 test('local editor fixture recovers a prefix through the real session approval path', async () => {
   const editor = createRecoveryEditor()

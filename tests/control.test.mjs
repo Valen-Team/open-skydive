@@ -391,6 +391,22 @@ test('repeated panel approvals preserve target and real takeover immediately aft
   assert.equal(state.escapes, 1)
 })
 
+test('suffix verification can veto typing after focus restoration in the same window', async (t) => {
+  const { control, state } = harness(t, { os: 'win32' })
+  const order = []
+  control.restore = async () => { order.push('restore') }
+  const verifyPrefix = async () => {
+    order.push('verify')
+    throw Error('field changed')
+  }
+  await assert.rejects(
+    control.perform({ name: 'type', text: 'suffix' }, {}, new AbortController().signal, null, verifyPrefix),
+    /field changed/,
+  )
+  assert.deepEqual(order, ['restore', 'verify'])
+  assert.deepEqual(state.events, [])
+})
+
 test('native panel ownership wins over stale Electron focus during review and restore', async (t) => {
   let native = 10
   const seen = []

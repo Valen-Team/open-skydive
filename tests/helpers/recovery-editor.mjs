@@ -599,7 +599,8 @@ export function createRecoveryEditor(options = {}) {
   }
 
   function createPerformHandler(onBegin) {
-    return function perform(action, config, signal, assertFocus, beforePress, verifyAx, reportInputProgress) {
+    return async function perform(action, config, signal, assertFocus, beforePress, verifyAx, reportInputProgress) {
+      if (action.name === 'type' && beforePress) await beforePress()
       const pending = beginPerform(action, { signal, reportInputProgress })
       onBegin?.(pending, action, { config, signal, assertFocus, beforePress, verifyAx })
       return pending.promise

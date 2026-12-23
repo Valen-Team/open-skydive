@@ -1792,6 +1792,7 @@ export function winAxApi(koffiRef = null) {
         let isReadOnly = null
         if (valuePattern) {
           const roRes = getIntSlot(valuePattern, 5)
+          if (roRes.hr === HRESULT_E_ACCESSDENIED) return { ok: false, reason: 'access_denied', patterns }
           if (roRes.hr >= 0) isReadOnly = roRes.value !== 0
         }
         if (isReadOnly === null) {
@@ -1802,6 +1803,7 @@ export function winAxApi(koffiRef = null) {
               UIA_IS_READ_ONLY_ATTRIBUTE_ID,
               variantBuf,
             )
+            if (attrHr === HRESULT_E_ACCESSDENIED) return { ok: false, reason: 'access_denied', patterns }
             if (attrHr >= 0 && variantBuf.readUInt16LE(0) === VT_BOOL) {
               isReadOnly = variantBuf.readInt16LE(8) !== 0
             }

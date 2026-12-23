@@ -1093,12 +1093,19 @@ export class Session {
         ), controller.signal)
         controller.signal.throwIfAborted()
         if (this.task !== task) return
-        const fresh = await untilAbort(this.host.checkInputRecovery(interrupted, controller.signal), controller.signal)
-        controller.signal.throwIfAborted()
-        if (fresh?.status !== 'prefix' || fresh.prefixLength !== prefixLength ||
-            (interrupted.focus != null && this.host.focusToken?.() !== interrupted.focus)) {
-          this.update('paused', '输入位置已变化，请检查或接管', { recovery: { status: 'uncertain' } })
-          return
+        if (!this.config.desktop) throw Error('桌面控制已退出')
+        const assertTarget = () => {
+          controller.signal.throwIfAborted()
+          if (this.task !== task || this.host.focusToken?.() !== interrupted.focus)
+            throw Error('输入目标已变化')
+        }
+        // Restore can change the focused field without changing the window.
+        const verifyPrefix = async () => {
+          assertTarget()
+          const fresh = await untilAbort(this.host.checkInputRecovery(interrupted, controller.signal), controller.signal)
+          assertTarget()
+          if (fresh?.status !== 'prefix' || fresh.prefixLength !== prefixLength)
+            throw Error('输入位置已变化')
         }
         interrupted.settled = false
         try {
@@ -1106,11 +1113,8 @@ export class Session {
             { name: 'type', text: suffix },
             { ...this.config },
             controller.signal,
-            () => {
-              controller.signal.throwIfAborted()
-              if (this.task !== task || this.host.focusToken?.() !== interrupted.focus)
-                throw Error('输入目标已变化')
-            },
+            assertTarget,
+            verifyPrefix,
           )
         } finally {
           interrupted.settled = true

@@ -1529,6 +1529,8 @@ test('winAxApi does not call CoUninitialize when CoInitializeEx returns RPC_E_CH
 
 test('winAxApi readTextState releases every acquired COM interface once on intermediate failures', () => {
   for (const scenario of [
+    { name: 'valueDenied', expectedReleased: ['docRange', 'vp', 'tp2'], expectedReason: 'access_denied' },
+    { name: 'attributeDenied', expectedReleased: ['docRange', 'vp', 'tp2'], expectedReason: 'access_denied' },
     { name: 'getSelectionFails', expectedReleased: ['docRange', 'vp', 'tp2'], expectedReason: 'selection_unsupported' },
     { name: 'cloneFails', expectedReleased: ['selRange', 'selArray', 'docRange', 'vp', 'tp2'], expectedReason: 'caret_unconfirmed' },
     { name: 'getCaretFails', expectedReleased: ['prefixRange', 'selRange', 'selArray', 'docRange', 'vp', 'tp2'], expectedReason: null },
@@ -1567,7 +1569,12 @@ test('winAxApi readTextState releases every acquired COM interface once on inter
           return -2147467262
         }
       }
-      if (ifaceName === 'vp' && slot === 5) return (_s, out) => ((out[0] = 0), 0)
+      if (ifaceName === 'vp' && slot === 5) {
+        if (scenario.name === 'valueDenied') return () => -2147024891
+        if (scenario.name === 'attributeDenied') return () => -1
+        return (_s, out) => ((out[0] = 0), 0)
+      }
+      if (ifaceName === 'docRange' && slot === 9) return () => -2147024891
       if (ifaceName === 'tp2' && slot === 8) return (_s, out) => ((out[0] = 1), 0)
       if (ifaceName === 'tp2' && slot === 7) return (_s, out) => ((out[0] = makeObj('docRange')), 0)
       if (ifaceName === 'tp2' && slot === 5) {

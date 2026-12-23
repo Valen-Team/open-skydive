@@ -94,7 +94,7 @@ test('effect and acknowledgement are independently controllable for prefix, dela
     { desktop: true },
     ac.signal,
     () => {},
-    () => {},
+    undefined,
     () => {},
     (p) => progressEvents.push(p),
   )
