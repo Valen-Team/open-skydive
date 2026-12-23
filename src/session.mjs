@@ -412,14 +412,26 @@ function focusName(host, focus) {
   }
 }
 
-// A single screenshot can ground one interaction. Keep the field-edit shortcut
-// and any explicit settling time, but replan other inputs on the new screen.
+// A screenshot can ground one interaction, or a run of plain inputs that do
+// not depend on intermediate screens (keypad clicks, repeated scrolls or
+// repeated non-send key presses, up to 8). Keep the field-edit shortcut and
+// any explicit settling time; replan other inputs on the new screen.
 function oneInteraction(batch) {
   if (!batch.some(isInput)) return batch
   const first = batch.findIndex((a) => isInput(a) || a.name === 'wait')
   let end = first
   if (batch[end].messageReview) return batch.slice(0, end + 1)
-  if (batch[end].name === 'click') end++
+  const head = batch[end].name
+  if (head === 'click' || head === 'drag' || head === 'scroll' || head === 'key') {
+    end++
+    while (end - first < 8 && batch[end] && !batch[end].messageReview) {
+      const k = batch[end].name
+      const sameFamily = head === 'click' || head === 'drag' ? k === 'click' || k === 'drag' : k === head
+      if (!sameFamily) break
+      if (k === 'key' && ['enter', 'return', 'alt+enter', 'primary+enter', 'shift+enter'].includes(String(batch[end].key || '').toLowerCase())) break
+      end++
+    }
+  }
   if (batch[end]?.key === 'primary+a' && batch[end + 1]?.name === 'type') end++
   if (batch[end]?.name === 'type') end++
   if (end === first) end++
