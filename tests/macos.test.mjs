@@ -176,8 +176,11 @@ test('macOS shortcuts enforce the allowlist and refuse delivery while modifiers 
   assert.throws(() => driver.key('primary+v'))
   assert.throws(() => driver.key('a'))
   env.pressed.add(55)
-  assert.throws(() => driver.key('enter'))
+  assert.throws(() => driver.key('enter'), /按住修饰键/)
   assert.equal(env.events.length, 2)
+  env.pressed.clear()
+  env.pressed.add(53)
+  assert.throws(() => driver.key('enter'), /按住 Esc/)
   env.pressed.clear()
   for (const key of keys) driver.key(key)
   driver.key('shift+enter')
@@ -380,4 +383,81 @@ test('shouldSkipMacWindow skips localized Dock backdrop, cursor sprite, and syst
     shouldSkipMacWindow({ layer: 0, owner: 'Safari', bundleId: 'com.apple.Safari', trial: false, excludeSystemChrome: true }),
     false,
   )
+})
+
+test('macOS type uses guarded clipboard paste and restore for WeChat without touching clipboard for other apps', async () => {
+  let clip = { formats: ['text/plain', 'image/png'], text: 'old text', image: { isEmpty: () => false, tag: 'shot' } }
+  const clipOps = []
+  const clipboard = {
+    availableFormats: () => clip.formats,
+    readText: () => clip.text,
+    readHTML: () => '',
+    readRTF: () => '',
+    readImage: () => clip.image,
+    writeText: (t) => {
+      clipOps.push(['writeText', t])
+      clip = { formats: ['text/plain'], text: t, image: { isEmpty: () => true } }
+    },
+    write: (data) => {
+      clipOps.push(['write', data])
+      clip = {
+        formats: [data.text ? 'text/plain' : '', data.image ? 'image/png' : ''].filter(Boolean),
+        text: data.text || '',
+        image: data.image || { isEmpty: () => true },
+      }
+    },
+    clear: () => {
+      clipOps.push(['clear'])
+      clip = { formats: [], text: '', image: { isEmpty: () => true } }
+    },
+  }
+  const events = []
+  let activeBundle = 'com.apple.Safari'
+  const api = {
+    screenLocked: () => false,
+    foreground: () => process.pid + 1,
+    bundleId: () => activeBundle,
+    counter: () => 0,
+    pressed: () => false,
+    held: () => false,
+    move() {},
+    button() {},
+    wheel() {},
+    key(code, down, flags) {
+      events.push(['key', code, down, flags])
+    },
+    unicode(utf16, len, down) {
+      events.push(['unicode', utf16.toString('utf16le'), len, down])
+    },
+    close() {},
+  }
+  const driver = openMac({ screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }) }, clipboard }, null, api)
+
+  // Normal app uses CGEvent unicode directly and never touches clipboard.
+  await driver.type('你好', new AbortController().signal)
+  assert.equal(clipOps.length, 0)
+  assert.deepEqual(events, [
+    ['unicode', '你好', 2, true],
+    ['unicode', '你好', 2, false],
+  ])
+
+  // WeChat (Qt 6) uses guarded Cmd+V paste and restores both text and screenshot image.
+  events.length = 0
+  activeBundle = 'com.tencent.xinWeChat'
+  const progress = []
+  await driver.type('收到，马上看', new AbortController().signal, undefined, (p) => progress.push(p))
+  assert.deepEqual(events, [
+    ['key', 9, true, 1 << 20],
+    ['key', 9, false, 1 << 20],
+  ])
+  assert.equal(clip.text, 'old text')
+  assert.equal(clip.image.tag, 'shot')
+  assert.deepEqual(progress.at(-1), { dispatched: 6, complete: true })
+
+  // Files in clipboard are never overwritten.
+  events.length = 0
+  clip = { formats: ['text/uri-list', 'text/plain'], text: '/tmp/a.pdf', image: { isEmpty: () => true } }
+  await assert.rejects(driver.type('不会覆盖文件', new AbortController().signal), /剪贴板里有文件/)
+  assert.deepEqual(events, [])
+  assert.equal(clip.text, '/tmp/a.pdf')
 })

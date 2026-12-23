@@ -35,6 +35,48 @@ const codes = {
 }
 const modifiers = [54, 55, 56, 58, 59, 60, 61, 62]
 const inputError = 'Mac 未接受输入，请检查窗口和权限'
+const MAC_KEY_V = 9
+// Qt 6 macOS apps like WeChat 4.x drop synthetic CGEventKeyboardSetUnicodeString
+// events for CJK/multi-char input; deliver via guarded clipboard paste + restore.
+const CLIPBOARD_TYPE_BUNDLES = new Set(['com.tencent.xinWeChat'])
+const PRESERVABLE_CLIPBOARD_FORMAT_RE = /^(?:text\/(?:plain|html|rtf)|image\/(?:png|jpeg|tiff))(?:\s*;|$)/i
+
+function snapshotMacClipboard(clipboard) {
+  if (!clipboard || typeof clipboard.writeText !== 'function' || typeof clipboard.readText !== 'function') {
+    return null
+  }
+  const formats = typeof clipboard.availableFormats === 'function' ? clipboard.availableFormats() : []
+  if (formats.some((fmt) => !PRESERVABLE_CLIPBOARD_FORMAT_RE.test(fmt))) {
+    throw Error('剪贴板里有文件或特殊格式数据。为避免覆盖，本次输入已取消。')
+  }
+  const data = {}
+  const text = clipboard.readText()
+  if (text) data.text = text
+  if (typeof clipboard.readHTML === 'function') {
+    const html = clipboard.readHTML()
+    if (html) data.html = html
+  }
+  if (typeof clipboard.readRTF === 'function') {
+    const rtf = clipboard.readRTF()
+    if (rtf) data.rtf = rtf
+  }
+  if (typeof clipboard.readImage === 'function') {
+    const image = clipboard.readImage()
+    if (image && typeof image.isEmpty === 'function' && !image.isEmpty()) data.image = image
+  }
+  return { formats, data }
+}
+
+function restoreMacClipboard(clipboard, saved) {
+  if (!saved) return
+  if (Object.keys(saved.data).length && typeof clipboard.write === 'function') {
+    clipboard.write(saved.data)
+  } else if (saved.data.text) {
+    clipboard.writeText(saved.data.text)
+  } else if (typeof clipboard.clear === 'function') {
+    clipboard.clear()
+  }
+}
 
 // Check the session before opening a picker or requesting accessibility access.
 // Load native symbols only on first use and read a fresh dictionary each time.
@@ -344,11 +386,19 @@ function macApi({ systemPreferences }) {
     },
     foreground,
     focusName(id) {
+      if (!Number.isInteger(id) || id <= 0) return null
       const target = runningApp && lookup(runningApp, lookupSel, id)
       const name = target && !boolMsg(target, terminatedSel) && object(target, sel('localizedName'))
       return name && utf8(name, sel('UTF8String'))
     },
+    bundleId(id) {
+      if (!Number.isInteger(id) || id <= 0) return ''
+      const target = runningApp && lookup(runningApp, lookupSel, id)
+      const bundle = target && !boolMsg(target, bundleSel) && object(target, bundleSel)
+      return bundle ? utf8(bundle, utf8Sel) || '' : ''
+    },
     exists(id) {
+      if (!Number.isInteger(id) || id <= 0) return false
       const target = runningApp && lookup(runningApp, lookupSel, id)
       return Boolean(target && !boolMsg(target, terminatedSel))
     },
@@ -387,13 +437,15 @@ function macApi({ systemPreferences }) {
 }
 
 export function openMac(platform, _display, api = macApi(platform)) {
-  const { screen } = platform
+  const { screen, clipboard } = platform
   let closed = false
   let held = null
   let keysCounter = api.counter()
   const available = () => {
     assertScreenUnlocked(platform.powerMonitor, api.screenLocked)
-    if (closed || modifiers.some((c) => api.pressed(c)) || api.pressed(codes.escape)) throw Error(inputError)
+    if (closed) throw Error(inputError)
+    if (api.pressed(codes.escape)) throw Error('检测到按住 Esc，已取消操作')
+    if (modifiers.some((c) => api.pressed(c))) throw Error('检测到按住修饰键（⌘/⇧/⌥/⌃），已取消操作，松开后再试')
   }
   const foreground = () => {
     if (closed) return null
@@ -492,6 +544,41 @@ export function openMac(platform, _display, api = macApi(platform)) {
       // Chunk on Unicode code points, never between surrogate pairs.
       const chars = Array.from(text)
       const total = chars.length
+      const bundleId = target && typeof api.bundleId === 'function' ? api.bundleId(target) : ''
+      if (bundleId && CLIPBOARD_TYPE_BUNDLES.has(bundleId) && clipboard) {
+        signal.throwIfAborted()
+        guardFocus(target)
+        assertFocus?.()
+        const saved = snapshotMacClipboard(clipboard)
+        if (saved) {
+          signal.throwIfAborted()
+          clipboard.writeText(text)
+          try {
+            signal.throwIfAborted()
+            guardFocus(target)
+            assertFocus?.()
+            try {
+              api.key(MAC_KEY_V, true, 1 << 20)
+            } catch (error) {
+              reportInputProgress?.({ dispatched: 0, uncertain: true })
+              throw error
+            } finally {
+              try {
+                api.key(MAC_KEY_V, false, 1 << 20)
+              } catch (error) {
+                reportInputProgress?.({ dispatched: 0, uncertain: true })
+                throw error
+              }
+            }
+            reportInputProgress?.({ dispatched: total, uncertain: true })
+            await delay(140, signal)
+            reportInputProgress?.({ dispatched: total, complete: true })
+          } finally {
+            if (clipboard.readText() === text) restoreMacClipboard(clipboard, saved)
+          }
+          return
+        }
+      }
       let dispatched = 0
       while (chars.length) {
         signal.throwIfAborted()
