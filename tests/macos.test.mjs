@@ -385,79 +385,105 @@ test('shouldSkipMacWindow skips localized Dock backdrop, cursor sprite, and syst
   )
 })
 
-test('macOS type uses guarded clipboard paste and restore for WeChat without touching clipboard for other apps', async () => {
-  let clip = { formats: ['text/plain', 'image/png'], text: 'old text', image: { isEmpty: () => false, tag: 'shot' } }
-  const clipOps = []
+function weChatFixture() {
+  const { api, env, monitor } = fixture()
+  let generation = 0
+  class ClipboardItem {
+    constructor(data) {
+      this.data = data
+      this.types = Object.keys(data)
+    }
+    async getType(type) {
+      return this.data[type]
+    }
+  }
+  let items = []
   const clipboard = {
-    availableFormats: () => clip.formats,
-    readText: () => clip.text,
-    readHTML: () => '',
-    readRTF: () => '',
-    readImage: () => clip.image,
-    writeText: (t) => {
-      clipOps.push(['writeText', t])
-      clip = { formats: ['text/plain'], text: t, image: { isEmpty: () => true } }
+    async read() { return items },
+    async readText() { return (await items[0]?.getType('text/plain'))?.text() ?? '' },
+    async writeText(text) { await this.write([new ClipboardItem({ 'text/plain': new Blob([text]) })]) },
+    async write(data) {
+      generation++
+      items = data
     },
-    write: (data) => {
-      clipOps.push(['write', data])
-      clip = {
-        formats: [data.text ? 'text/plain' : '', data.image ? 'image/png' : ''].filter(Boolean),
-        text: data.text || '',
-        image: data.image || { isEmpty: () => true },
-      }
-    },
-    clear: () => {
-      clipOps.push(['clear'])
-      clip = { formats: [], text: '', image: { isEmpty: () => true } }
+    clear() {
+      generation++
+      items = []
     },
   }
-  const events = []
-  let activeBundle = 'com.apple.Safari'
-  const api = {
-    screenLocked: () => false,
-    foreground: () => process.pid + 1,
-    bundleId: () => activeBundle,
-    counter: () => 0,
-    pressed: () => false,
-    held: () => false,
-    move() {},
-    button() {},
-    wheel() {},
-    key(code, down, flags) {
-      events.push(['key', code, down, flags])
-    },
-    unicode(utf16, len, down) {
-      events.push(['unicode', utf16.toString('utf16le'), len, down])
-    },
-    close() {},
-  }
-  const driver = openMac({ screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }) }, clipboard }, null, api)
+  api.bundleId = () => 'com.tencent.xinWeChat'
+  api.clipboardChangeCount = () => generation
+  const driver = openMac({ screen: monitor, clipboard, ClipboardItem }, null, api)
+  return { driver, api, env, clipboard, ClipboardItem }
+}
 
-  // Normal app uses CGEvent unicode directly and never touches clipboard.
+test('macOS type uses guarded clipboard paste and restore for WeChat without touching clipboard for other apps', async () => {
+  const { driver, api, env: { events }, clipboard, ClipboardItem } = weChatFixture()
+  const image = new Blob(['shot'], { type: 'image/png' })
+  await clipboard.write([new ClipboardItem({ 'text/plain': new Blob(['old text']), 'image/png': image })])
+  api.bundleId = () => 'com.apple.Safari'
   await driver.type('你好', new AbortController().signal)
-  assert.equal(clipOps.length, 0)
+  assert.equal(api.clipboardChangeCount(), 1)
   assert.deepEqual(events, [
     ['unicode', '你好', 2, true],
     ['unicode', '你好', 2, false],
   ])
 
-  // WeChat (Qt 6) uses guarded Cmd+V paste and restores both text and screenshot image.
   events.length = 0
-  activeBundle = 'com.tencent.xinWeChat'
+  api.bundleId = () => 'com.tencent.xinWeChat'
   const progress = []
   await driver.type('收到，马上看', new AbortController().signal, undefined, (p) => progress.push(p))
   assert.deepEqual(events, [
     ['key', 9, true, 1 << 20],
     ['key', 9, false, 1 << 20],
   ])
-  assert.equal(clip.text, 'old text')
-  assert.equal(clip.image.tag, 'shot')
+  assert.equal(await clipboard.readText(), 'old text')
+  assert.equal(await (await clipboard.read())[0].getType('image/png'), image)
   assert.deepEqual(progress.at(-1), { dispatched: 6, complete: true })
 
-  // Files in clipboard are never overwritten.
   events.length = 0
-  clip = { formats: ['text/uri-list', 'text/plain'], text: '/tmp/a.pdf', image: { isEmpty: () => true } }
+  await clipboard.write([new ClipboardItem({ 'text/uri-list': new Blob(['file:///tmp/a.pdf']), 'text/plain': new Blob(['/tmp/a.pdf']) })])
   await assert.rejects(driver.type('不会覆盖文件', new AbortController().signal), /剪贴板里有文件/)
   assert.deepEqual(events, [])
-  assert.equal(clip.text, '/tmp/a.pdf')
+  assert.equal(await clipboard.readText(), '/tmp/a.pdf')
+})
+
+test('WeChat cancellation keeps the draft available for an already posted paste', async () => {
+  const { driver, clipboard } = weChatFixture()
+  await clipboard.writeText('private')
+  const controller = new AbortController()
+  const progress = []
+  const posted = Promise.withResolvers()
+  const pending = driver.type('draft', controller.signal, undefined, (p) => {
+    progress.push(p)
+    controller.abort()
+    posted.resolve()
+  })
+  const cancelled = assert.rejects(pending, { name: 'AbortError' })
+  await posted.promise
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(await clipboard.readText(), 'draft')
+  await cancelled
+  assert.equal(await clipboard.readText(), 'private')
+  assert.deepEqual(progress, [{ dispatched: 5, uncertain: true }])
+})
+
+test('WeChat does not overwrite a later copy of the same text with new formatting', async () => {
+  const { driver, clipboard, ClipboardItem } = weChatFixture()
+  const userCopy = new ClipboardItem({ 'text/plain': new Blob(['draft']), 'text/html': new Blob(['<b>draft</b>']) })
+  const paste = driver.type('draft', new AbortController().signal, undefined, () => clipboard.write([userCopy]))
+  await assert.rejects(paste, /剪贴板已更改/)
+  assert.equal((await clipboard.read())[0], userCopy)
+})
+
+test('WeChat rechecks focus after async clipboard writes and restores without pasting', async () => {
+  const { driver, clipboard, env } = weChatFixture()
+  const writeText = clipboard.writeText.bind(clipboard)
+  clipboard.writeText = async (text) => {
+    await writeText(text)
+    env.active++
+  }
+  await assert.rejects(driver.type('draft', new AbortController().signal), /无法确认目标窗口/)
+  assert.deepEqual(env.events, [])
+  assert.deepEqual(await clipboard.read(), [])
 })
