@@ -146,6 +146,7 @@ export function requestText(task) {
       ? 'If the masked panel hides the target, return movePanel alone. Optional corner: top-left, top-right, bottom-left or bottom-right. Omit for the opposite corner. Inspect the next frame before acting.'
       : undefined,
     userPreferences: task.config.instructions,
+    applicationPreferences: task.applicationPreferences?.(),
     recentTasks: task.memory,
     practiceCanvasControls: task.controls,
     ...(uiControls ? { uiControls } : {}),

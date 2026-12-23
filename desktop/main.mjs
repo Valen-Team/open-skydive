@@ -22,6 +22,7 @@ import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
+import { appPreferences, bindPreferences } from './app-preferences.mjs'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
@@ -875,7 +876,37 @@ const grid = createGrid({
   failed: message => { if (!session.task) session.update('error', message) },
 })
 
+let preferences
+function activeApplication() {
+  if (!control || selecting || sharedLive || trayController.captureBlocked()) return
+  const id = focusToken()
+  const app = id == null ? '' : control.driver.focusName?.(id)?.trim()
+  if (app) return { id, app }
+}
+async function managePreferences(text) {
+  const active = activeApplication()
+  if (!active || session.task) throw Error('请先在桌面模式聚焦目标应用并停止当前任务')
+  const command = text.trim().replace(/^\/prefs\b/i, '').trim() || 'list'
+  if (command !== 'list') {
+    const { response } = await dialog.showMessageBox(win, {
+      message: command === 'recover' ? '备份并重置所有应用的损坏偏好文件？' : active.app, detail: command + '\n偏好保存在本机，并随该应用的单模型文字任务发给所选模型。',
+      buttons: ['Cancel', 'OK'], defaultId: 0, cancelId: 0,
+    })
+    if (!response) return
+    const now = activeApplication()
+    if (now?.id !== active.id || now.app !== active.app || session.task) throw Error('应用已切换')
+    if (command === 'recover') preferences.recover()
+    else preferences.edit(active.app, command)
+  }
+  const notes = preferences.list(active.app)
+  await dialog.showMessageBox(win, {
+    message: active.app + ' · ' + notes.length + '/5',
+    detail: notes.map((note, i) => (i + 1) + '. ' + note).join('\n') || '/prefs add …',
+  })
+}
+
 const host = {
+  preferences: () => bindPreferences(preferences, activeApplication),
   gridCommand(text) {
     if (!control || session.task || selecting || sharedLive || trayController?.captureBlocked()) return null
     return grid.command(text)
@@ -3213,6 +3244,7 @@ function register() {
         case 'liveSubmit':
         case 'submit':
           if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
+          if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
             const { region, ocrLang } = session.config
             const owner = control
@@ -3567,6 +3599,7 @@ function cancelExternalMcpTask() {
 if (!primaryInstance) app.quit()
 else app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData')
+  preferences = appPreferences(userDataDir)
   setCodexUserDataDir(userDataDir)
   codexBootstrap = createCodexBootstrapController({ userDataDir })
   setup = createSetup({

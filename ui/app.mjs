@@ -567,6 +567,9 @@ function render(state) {
     compactVoice = true
   } else if (compactVoice) clearVoiceHints()
   showReport(state.report)
+  const prefs = state.preferences
+  $('activePreferences').hidden = !prefs
+  $('activePreferences').textContent = prefs ? [prefs.app, ...prefs.notes].join(' · ') : ''
   const review = phase === 'review'
   // The launch pane hides the dock. Keep the same review details, IDs and
   // approval handlers in view while a trial command awaits a decision.

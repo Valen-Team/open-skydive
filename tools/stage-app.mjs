@@ -36,6 +36,7 @@ const sources = {
   desktop: [
     'action-stream.mjs',
     'anthropic.mjs',
+    'app-preferences.mjs',
     'ax-linux.mjs',
     'ax-macos.mjs',
     'ax-windows.mjs',

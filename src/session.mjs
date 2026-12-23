@@ -601,6 +601,7 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
       task.reviewer = check
     },
     config,
+    applicationPreferences: task.applicationPreferences?.forRequest,
     memory: memory.slice(),
     unchanged: (hash) => before != null && hash === before,
     onGoalVerified: () => {
@@ -2063,11 +2064,15 @@ export class Session {
         // same observation as the next plan's initial focus.
         const focus = task.approvedFocus != null ? this.host.focusToken?.() : undefined
         if (task.approvedFocus !== focus) task.approvedFocus = undefined
-        this.update('thinking', task.revisions?.at(-1) ?? task.goal)
-        signal.throwIfAborted()
         task.activity.route = 'local'
         const quick = !task.live && task.rounds === 1 && !task.flow && !task.revisions ? quickPlan(task.goal, cfg, previous) : null
         task.local = !task.live && (cfg.mode === 'local' || !!quick)
+        task.applicationPreferences = cfg.desktop && !task.local && !task.live && !task.voice && !task.flow &&
+          cfg.brain !== 'dual' && cfg.modelSlot !== 'valen' ? this.host.preferences?.() : undefined
+        const prefs = task.applicationPreferences
+        this.update('thinking', task.revisions?.at(-1) ?? task.goal,
+          prefs ? { preferences: { app: prefs.app, notes: prefs.notes } } : {})
+        signal.throwIfAborted()
         if (!task.local) task.activity.route = task.live ? (task.live.provider || 'gemini-live') : cfg.mode
         if (!task.local) task.turn = new PlanningTurn(parent, this.host.timing)
         const next =
