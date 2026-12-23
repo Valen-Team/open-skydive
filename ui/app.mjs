@@ -676,7 +676,13 @@ function render(state) {
     canSaveLastWorkflow = Boolean(state.canSaveWorkflow)
   }
   if ($('saveWorkflowBtn')) {
-    $('saveWorkflowBtn').hidden = !(phase === 'done' && canSaveLastWorkflow)
+    const save = $('saveWorkflowBtn')
+    save.hidden = !(phase === 'done' && canSaveLastWorkflow)
+    if (!save.hidden) {
+      save.lastChild.textContent = state.suggestWorkflow
+        ? pick('Done twice · Save workflow?', '已核验两次，存为工作流？', 'Hecho dos veces · ¿Guardar flujo?')
+        : t('存为工作流')
+    }
   }
   if ($('wfNewFromLast')) {
     $('wfNewFromLast').disabled = !canSaveLastWorkflow

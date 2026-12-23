@@ -162,17 +162,17 @@ function finishes(actions) {
   return actions.at(-1)?.name === 'done' && actions.every((a) => visibleOnly.has(a.name) || a.name === 'move')
 }
 
-async function guardOutcome(actions, { step, effect, retry, retried }, status, plan, fallback, signal) {
+async function guardOutcome(actions, { step, effect, retry, retried }, status, plan, fallback, signal, verified) {
   const failedStep = (await step) === 'not_applied'
   signal.throwIfAborted()
   if (!failedStep && !finishes(actions)) return actions
   const result = failedStep ? 'not_applied' : await status
   signal.throwIfAborted()
-  if (result === 'complete') return actions
+  if (result === 'complete') return verified(actions)
   if (result === 'unknown' && fallback) {
     const confirmed = await fallback(signal)
     signal.throwIfAborted()
-    if (confirmed) return [{ name: 'done', text: '已复核当前界面，目标已完成' }]
+    if (confirmed) return verified([{ name: 'done', text: '已复核当前界面，目标已完成' }])
   }
   // Reconsider a contradicted proposal once. A second success claim on the
   // same frame cannot resolve the contradiction. Never replay the old action.
@@ -194,9 +194,16 @@ export async function planWithGoalCheck({
   verifier, task, visibleState, image, localCompletion, outcome, plan, fallback, signal, send = fetch,
 }) {
   signal.throwIfAborted()
+  const verifiedPlans = new WeakSet()
+  function verified(actions) {
+    verifiedPlans.add(actions)
+    return actions
+  }
   const changed = task.canVerifyGoal?.()
-  if (localCompletion === true && (changed || task.history?.length === 0))
+  if (localCompletion === true && (changed || task.history?.length === 0)) {
+    task.onGoalVerified?.()
     return [{ name: 'done', text: '已核对画布状态，目标已完成' }]
+  }
   const savePending = visibleState?.ocrRows && awaitingSave(task, visibleState.ocrRows)
   const evidence = { goal: task.goal, visibleState }
   const canCheck = localCompletion === undefined && changed && visibleState && !savePending &&
@@ -222,7 +229,7 @@ export async function planWithGoalCheck({
   // no outcome guard and retains its opportunistic verification behavior.
   const checked = Promise.resolve(stepVote).then(async (step) => {
     if (step === 'not_applied' || (await status) !== 'complete') return null
-    return [{ name: 'done', text: verifier.name + ' 已核对界面，目标已完成' }]
+    return verified([{ name: 'done', text: verifier.name + ' 已核对界面，目标已完成' }])
   })
   // Keep verification alive if the planner's first step would be rejected
   // by the session. For example, it may try to click an already-selected control.
@@ -239,7 +246,7 @@ export async function planWithGoalCheck({
           actions.length === 1 && !task.isStreamPrefix?.(actions) && !next.review &&
           ['click', 'scroll'].includes(next.name)
         const step = independent ? Promise.race([stepVote, nextTurn()]) : stepVote
-        actions = await guardOutcome(actions, { ...outcome, step }, status, plan, confirm, planSignal)
+        actions = await guardOutcome(actions, { ...outcome, step }, status, plan, confirm, planSignal, verified)
       }
       planSignal.throwIfAborted()
       task.assertNextStep?.(actions[0])
@@ -254,6 +261,7 @@ export async function planWithGoalCheck({
   try {
     const actions = await Promise.race([usablePlan, checked.then((done) => done ?? usablePlan)])
     signal.throwIfAborted()
+    if (verifiedPlans.has(actions) && finishes(actions)) task.onGoalVerified?.()
     return actions
   } finally {
     planner.abort()

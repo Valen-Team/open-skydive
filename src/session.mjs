@@ -27,7 +27,7 @@ import {
   isValidAskPolicy,
   needsDraftReview,
 } from './safety-floor.mjs'
-import { containsSecretOrSensitive, isSameFocusOwner } from './workflows.mjs'
+import { containsSecretOrSensitive, isSameFocusOwner, suggestWorkflow } from './workflows.mjs'
 import { PlanningTurn, StalePlan, untilAbort } from './planning-turn.mjs'
 import { changeIntent, explain, localReply, progressOf, questionKind } from './paused-questions.mjs'
 import { Activity } from './activity.mjs'
@@ -603,6 +603,10 @@ async function modelPlan(host, task, config, memory, signal, { focus, inputHeld,
     config,
     memory: memory.slice(),
     unchanged: (hash) => before != null && hash === before,
+    onGoalVerified: () => {
+      signal.throwIfAborted()
+      task.verifiedTurn = turn
+    },
     canVerifyGoal: () => before != null && frame != null && frame !== before,
     assertNextStep: (next) =>
       checkModelStep({ goal, revisions, history, before, frame, voice, flow: task.flow }, next, config),
@@ -800,6 +804,7 @@ export class Session {
     this.state = { phase: 'idle', text: '', step: 0 }
     this.memory = []
     this.lastCompletedTask = null
+    this.workflowPatterns = new Map()
     this.seq = 0
     this.escAt = -Infinity
   }
@@ -950,6 +955,7 @@ export class Session {
   forget() {
     this.stop('已重置记忆', 'cancelled')
     this.memory.length = 0
+    this.workflowPatterns.clear()
     this.lastCompletedTask = null
     this.host.invalidateControlNumbers?.('reset')
     this.host.forget?.()
@@ -2248,7 +2254,14 @@ export class Session {
             : cleanDone
           this.update('done', message, { dryRun: true, executed: false, previewed })
         } else {
-          this.update('done', cleanDone, canSaveWorkflow ? { canSaveWorkflow: true } : {})
+          const suggest = canSaveWorkflow && task.turn && task.verifiedTurn === task.turn &&
+            !task.revisions && !task.live && !task.flow && !task.external && !cfg.guide &&
+            (!cfg.desktop || (task.recordingApp && task.recordingApp === this.lastCompletedTask.appHint)) &&
+            suggestWorkflow(this.workflowPatterns, this.lastCompletedTask)
+          this.update('done', cleanDone, {
+            ...(canSaveWorkflow ? { canSaveWorkflow: true } : {}),
+            ...(suggest ? { suggestWorkflow: true } : {}),
+          })
         }
         parent.throwIfAborted()
         this.controller = this.task = null
@@ -2849,6 +2862,11 @@ export class Session {
         wf.stepMeta = null
       } else if (!cfg.dryRun && !task.external && !task.live) {
         task.recordedSteps ??= []
+        if (cfg.desktop) {
+          const app = approvalContext.focusName
+          if (task.recordingApp === undefined) task.recordingApp = app || null
+          else if (task.recordingApp !== app) task.recordingApp = null
+        }
         task.recordedSteps.push(buildRecordedStep(a, approvalContext, cfg, this.host))
       }
       // An interrupted verification must never make Resume repeat a dispatched input.

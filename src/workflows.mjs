@@ -698,6 +698,33 @@ export function extractWorkflowDraft(taskRecord, { name, description = '', keepS
   }
 }
 
+// Compare the same redacted template the editor can actually save. Never
+// include coordinates, goals, input values or authorization in the pattern.
+export function suggestWorkflow(patterns, record) {
+  if (!record?.steps?.length || (record.desktop && !record.appHint)) return false
+  if (record.steps.some(s => isSensitiveWorkflowStep(s) || s.messageReview)) return false
+  let draft
+  try {
+    draft = extractWorkflowDraft(record).workflow
+  } catch { return false }
+  if (draft.steps.length !== record.steps.length || (record.desktop && !draft.appHint)) return false
+  const shape = []
+  let target = false
+  for (const step of draft.steps) {
+    if (['click','doubleClick','rightClick'].includes(step.name)) {
+      if (!step.target && !step.canvasTarget) return false
+      target = true
+    } else if (!['type','key','scroll','wait'].includes(step.name)) return false
+    shape.push([step.name, step.canvasTarget, step.target, step.role, step.context, step.key, step.dx, step.dy])
+  }
+  if (!target) return false
+  const key = JSON.stringify([draft.scope, draft.appHint, shape])
+  const hits = patterns.get(key) || 0
+  if (!hits && patterns.size >= 64) return false
+  patterns.set(key, Math.min(2, hits + 1))
+  return hits === 1
+}
+
 export function assertWorkflowScope(workflow, desktop) {
   if (workflow.scope !== 'any' && workflow.scope !== (desktop ? 'desktop' : 'canvas')) {
     throw Error(workflow.scope === 'desktop' ? '请切换到桌面后运行此工作流' : '请切换到练习画布后运行此工作流')
