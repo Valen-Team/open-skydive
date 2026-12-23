@@ -337,5 +337,6 @@ export function stageApp(target, app, options = {}) {
       join(app, 'package.json'),
       JSON.stringify({ name, productName, version, license, type, main }) + '\n',
     )
+  bundled.push('package.json')
   return bundled
 }
