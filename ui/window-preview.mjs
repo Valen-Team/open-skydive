@@ -1,11 +1,11 @@
-export async function openWindowPreview(call) {
+export async function openWindowPreview(call, handoff = false) {
   const zh = document.documentElement.lang.startsWith('zh')
   const t = (cn, en) => (zh ? cn : en)
   const dialog = document.createElement('dialog')
   dialog.id = 'windowPreview'
   dialog.style.cssText = 'width:min(90vw,850px);border:1px solid #b7c6d0;border-radius:18px;padding:20px;color:#183443'
   const request = (action, data) => call('windowShare', { action, ...data })
-  const { windows, model } = await request('list')
+  const { windows, model } = await request('list', { handoff })
   const add = (tag, text) => {
     const element = document.createElement(tag)
     element.textContent = text || ''
@@ -15,10 +15,13 @@ export async function openWindowPreview(call) {
   const close = add('button', t('关闭共享', 'Close'))
   close.style.float = 'right'
   close.onclick = () => dialog.close()
-  add('strong', t('只读窗口问答 · ', 'Read-only window · ') + model)
+  add('strong', (handoff ? t('报错交接 · ', 'Report an error · ') : t('只读窗口问答 · ', 'Read-only window · ')) + model)
   add(
     'p',
-    t(
+    handoff ? t(
+      '先拖框裁出报错，再拖动遮挡隐私。选择可信项目。确认后会在 Codex 保留只读线程，代码写入需另行授权。',
+      'Drag to crop the error, then drag to redact. Choose a trusted project. Codex keeps the read-only thread. Approve code changes separately.',
+    ) : t(
       '拖动遮挡敏感内容。刷新会清除遮挡。仅在确认后发送预览图和问题。',
       'Drag to mask. Refresh removes masks. Only the preview and question are sent on confirmation.',
     ),
@@ -31,11 +34,22 @@ export async function openWindowPreview(call) {
   image.style.cssText =
     'display:block;max-width:100%;max-height:47vh;margin:12px auto;cursor:crosshair;touch-action:none'
   image.draggable = false
-  const input = add('input')
+  const input = add(handoff ? 'textarea' : 'input')
   input.maxLength = 2000
   input.placeholder = t('关于这个窗口的问题', 'Ask about this window')
   input.style.width = '60%'
-  const send = add('button', t('确认发送此图', 'Send this preview'))
+  const choose = handoff && add('button', t('选择 Codex 项目', 'Choose Codex project'))
+  let cropped = false, project = ''
+  const destination = handoff && add('p')
+  if (handoff) {
+    input.style.width = '96%'
+    input.rows = 4
+    input.value = t('请排查截图中的报错。\n复现步骤\n1. ', 'Diagnose the error in this crop.\nSteps to reproduce\n1. ')
+    choose.disabled = true
+    choose.onclick = () => run('project')
+    destination.style.overflowWrap = 'anywhere'
+  }
+  const send = add('button', handoff ? t('确认交给 Codex', 'Send to Codex') : t('确认发送此图', 'Send this preview'))
   const status = add('p', windows.length ? '' : t('没有可用窗口', 'No windows available'))
   status.setAttribute('role', 'status')
   status.style.userSelect = 'text'
@@ -46,7 +60,11 @@ export async function openWindowPreview(call) {
     if (refresh.disabled) return
     start = null
     send.disabled = refresh.disabled = select.disabled = true
-    status.textContent = '…'
+    if (handoff) {
+      choose.disabled = input.disabled = true
+      if (action === 'capture' || action === 'project') project = destination.textContent = ''
+    }
+    status.textContent = handoff && action === 'ask' ? t('已提交，等待只读分析…', 'Waiting for read-only analysis…') : '…'
     try {
       const result = await request(action, {
         id: select.value,
@@ -58,17 +76,29 @@ export async function openWindowPreview(call) {
         version = null
         image.src = result.frame
         await image.decode()
+        cropped = result.cropped
         version = result.revision
         refresh.textContent = t('刷新并清除遮挡', 'Refresh and clear masks')
       }
-      status.textContent = result.answer || ''
+      if (handoff && action === 'project' && result.project) {
+        project = result.project
+        destination.textContent = 'Codex · ' + project
+      }
+      if (handoff && action === 'ask') {
+        version = null
+        status.textContent = t('已完成 · 线程 ', 'Completed · Thread ') + result.thread + ' · ' + result.answer
+      } else status.textContent = result.answer || ''
     } catch (error) {
       version = null
       image.removeAttribute('src')
       status.textContent = error.message
     } finally {
       refresh.disabled = false
-      send.disabled = !version
+      if (handoff) {
+        input.disabled = false
+        choose.disabled = !version || !cropped
+      }
+      send.disabled = !version || (handoff && (!project || !cropped))
     }
   }
   refresh.onclick = () => run('capture')
@@ -90,7 +120,7 @@ export async function openWindowPreview(call) {
     if (!start) return
     const [x, y] = point(event)
     const [a, b] = start
-    run('mask', {
+    run(handoff && !cropped ? 'crop' : 'mask', {
       rect: {
         x: Math.min(a, x),
         y: Math.min(b, y),

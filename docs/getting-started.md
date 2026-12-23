@@ -220,6 +220,12 @@ node desktop/mcp.mjs --print-config claude
 
 With local Tesseract installed and Live off, share a tight region around an unobstructed status label. Type `/watch Exported | Failed` before starting the export. Replace both phrases with the complete success and failure labels. Every two seconds a changed region is read locally. Matching ignores case and spacing. A label visible at startup must disappear and reappear. The panel reports one result or a ten-minute timeout, with an OS notification where available. Stop or change scope to cancel. This checks visible text only. Covering the area with a similar label can mislead OCR. No follow-up action runs.
 
+### Send an error crop to Codex
+
+On macOS or Windows, sign in to Codex first. In the practice canvas main command bar (Single), type `/handoff`. Preview one window and drag to crop the error. Further drags black out sensitive areas. Refresh resets the crop. Edit the reproduction steps, choose the trusted Codex project, then check the final image and destination. Close before submitting to cancel.
+
+**Send to Codex** starts a persistent read-only project thread with that text and crop. The dialog shows progress, the thread ID and the response. Closing after submission cannot recall data. No desktop actions or project edits are approved. Continue in Codex to authorize work separately.
+
 ### Preview and mask one window
 
 In the installed macOS or Windows app, use Settings to choose the **Practice canvas** target and a **Single** Responses or Chat vision model. Apply, leaving desktop sharing and Live off. Type `/window` in the main command bar under the canvas (outside the poster and music tutorials), select a window, preview it and drag over sensitive areas to cover them. Inspect the image before pressing **Send this preview**. The question and that exact still image go to the selected model. No screen crop, OCR, AX, conversation history or desktop actions are used. Refresh tracks the same window after moves and clears masks. Check each new preview. Close and reselect if the title changes or the source disappears.

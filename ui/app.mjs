@@ -1635,6 +1635,10 @@ async function submit(value) {
     } catch (error) { report(error) }
     return
   }
+  if (native && /^\s*\/handoff\b/i.test(value)) {
+    field.value = ''
+    return openWindowPreview(call, true).catch(report)
+  }
   if (native && /^\s*\/window\b/i.test(value)) {
     field.value = ''
     return openWindowPreview(call).catch(report)

@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
 import { createWindowsInputVerifier } from './windows-input-verifier.mjs'
@@ -26,7 +27,7 @@ import { appPreferences, bindPreferences } from './app-preferences.mjs'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
-import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
+import { handoffToCodex, cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataDir, startCodexLogin } from './codex-planner.mjs'
 import { discoverLocalModels } from './local-discovery.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
@@ -3441,15 +3442,29 @@ function register() {
             const settings = session.config
             const connection = config
             const slot = settings.modelSlot
-            if (settings.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(slot) || settings.localOcr)
+            const handoff = data.handoff === true
+            if (!handoff && (settings.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(slot) || settings.localOcr))
               throw Error('Select a Single vision connection (Responses or Chat) with OCR off')
-            const provider = selectModel(config, slot)
+            const provider = handoff ? null : selectModel(config, slot)
             if (settings.brain === 'dual' || settings.desktop || process.platform === 'linux')
               throw Error('Use Single on the practice canvas on macOS or Windows')
             windowViewer = windowShare({
               sources: options => electron.desktopCapturer.getSources(options),
               ownId: win.getMediaSourceId(), bitmap: electron.nativeImage,
-              plan: nativePlanner(slot, provider), model: provider.model,
+              plan: handoff ? null : nativePlanner(slot, provider),
+              model: handoff ? 'Codex' : provider.model,
+              handoff: handoff && {
+                async choose() {
+                  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+                    title: 'Codex · 选择可信项目', properties: ['openDirectory'],
+                  })
+                  return canceled ? null : realpathSync(filePaths[0])
+                },
+                async send(project, prompt, frame, signal) {
+                  if (realpathSync(project) !== project) throw Error('项目路径已变化')
+                  return handoffToCodex(project, prompt, frame, signal)
+                },
+              },
               allowed: () => {
                 checkDesktopStart()
                 return !control && !sharedLive && !selecting && !session.task && !mic && !ptt.isActive() &&

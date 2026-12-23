@@ -2,9 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { windowShare } from '../desktop/window-share.mjs'
 
-function setup() {
+function setup(handoff) {
   const image = (bytes) => ({
-    getSize: () => ({ width: 2, height: 1 }),
+    getSize: () => ({ width: bytes.length / 4, height: 1 }),
+    crop: ({ x, width }) => image(bytes.subarray(x * 4, (x + width) * 4)),
     isEmpty: () => false,
     toPNG: () => bytes,
     toBitmap: () => Buffer.from(bytes),
@@ -24,6 +25,7 @@ function setup() {
     sources: [target, { id: 'window:1:0', name: 'Self' }, { id: 'screen:1:0', name: 'Screen' }],
   }
   const share = windowShare({
+    handoff,
     ownId: 'window:1:0',
     allowed: () => env.active,
     sources: async (options) => {
@@ -43,6 +45,40 @@ async function preview(env) {
   assert.deepEqual((await env.request({ action: 'list' })).windows, [{ id: 'window:3:0', name: 'Report' }])
   return env.request({ action: 'capture', id: 'window:3:0' })
 }
+test('Codex handoff requires a partial crop, project selection and one final submit', async () => {
+  const sent = []
+  const env = setup({
+    choose: () => '/project',
+    send: (...args) => { sent.push(args); return { answer: 'Diagnosis' } },
+  })
+  await preview(env)
+  await assert.rejects(env.request(ask), /Crop/)
+  const crop = { action: 'crop', version: 1, rect: { x: 0, y: 0, right: 1, bottom: 1 } }
+  await assert.rejects(env.request(crop), /region/)
+  crop.rect.right = 0.5
+  const image = await env.request(crop)
+  assert.equal(image.frame, 'ffffffff')
+  await assert.rejects(env.request({ ...ask, version: 2 }), /Crop/)
+  await env.request({ action: 'project', version: 2 })
+  const masked = await env.request({ ...crop, action: 'mask', version: 2 })
+  await assert.rejects(env.request({ ...ask, version: 2 }), /Refresh/)
+  assert.equal(sent.length, 0)
+  await env.request({ ...ask, version: 3 })
+  assert.deepEqual(sent[0].slice(0, 3), ['/project', 'What?', masked.frame])
+  assert.equal(masked.frame, '000000ff')
+  await assert.rejects(env.request({ ...ask, version: 3 }))
+  assert.equal(sent.length, 1)
+  assert.equal(env.plans.length, 0)
+})
+test('cancelled project choice never starts a Codex request', async () => {
+  const env = setup({ choose: () => null, send: assert.fail })
+  await preview(env)
+  await env.request({ action: 'crop', version: 1, rect: { x: 0, y: 0, right: 0.5, bottom: 1 } })
+  await env.request({ action: 'project', version: 2 })
+  await assert.rejects(env.request({ ...ask, version: 2 }), /Crop/)
+  env.close()
+  assert.equal(env.plans.length, 0)
+})
 test('only the exact latest masked preview reaches the planner, without side channels', async () => {
   const env = setup()
   await preview(env)
