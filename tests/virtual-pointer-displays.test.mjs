@@ -1096,3 +1096,205 @@ test('missing or invalid window bounds fall back to the existing capture-based t
     assert.doesNotThrow(() => control.assertDisplay())
   }
 })
+
+test('createOverlayCaptureGuard resolves pending settle on reset or early restore without hanging', async (t) => {
+  const { timers } = t.mock
+  timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  let hides = 0
+  let restores = 0
+  const guard = createOverlayCaptureGuard({
+    isAlive: () => true,
+    hideWindow: () => hides++,
+    restoreWindow: () => restores++,
+    settleMs: 30,
+    clearGraceMs: 0,
+    now: () => Date.now(),
+  })
+
+  // Calling reset() while hideForCapture() is awaiting settle must resolve to false rather than hanging.
+  guard.noteMark({ name: 'mark', x: 100, y: 100 })
+  const pendingNoSignal = guard.hideForCapture()
+  const ac = new AbortController()
+  const pendingWithSignal = guard.hideForCapture(ac.signal)
+  assert.equal(guard.status().depth, 2)
+  assert.equal(guard.status().settling, true)
+
+  guard.reset()
+  const outcomeNoSignal = await Promise.race([
+    pendingNoSignal,
+    new Promise((resolve) => setImmediate(() => resolve('HUNG'))),
+  ])
+  const outcomeWithSignal = await Promise.race([
+    pendingWithSignal,
+    new Promise((resolve) => setImmediate(() => resolve('HUNG'))),
+  ])
+  assert.equal(outcomeNoSignal, false)
+  assert.equal(outcomeWithSignal, false)
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+  assert.equal(guard.status().settling, false)
+
+  // Manual restoreAfterCapture() dropping depth to 0 during settle must also unblock the waiter.
+  guard.noteMark({ name: 'mark', x: 120, y: 120 })
+  const pendingManual = guard.hideForCapture()
+  assert.equal(guard.status().depth, 1)
+  guard.restoreAfterCapture()
+  const outcomeManual = await Promise.race([
+    pendingManual,
+    new Promise((resolve) => setImmediate(() => resolve('HUNG'))),
+  ])
+  assert.equal(outcomeManual, false)
+  assert.equal(hides, 2)
+  assert.equal(restores, 1)
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+})
+
+test('createOverlayCaptureGuard isolates stale captures after reset from restoring a newer capture', async (t) => {
+  const { timers } = t.mock
+  timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  let hides = 0
+  let restores = 0
+  const guard = createOverlayCaptureGuard({
+    isAlive: () => true,
+    hideWindow: () => hides++,
+    restoreWindow: () => restores++,
+    settleMs: 20,
+    clearGraceMs: 0,
+    now: () => Date.now(),
+  })
+
+  // Case 1: Capture A is inside captureFn() when reset() runs and Capture B starts.
+  // Capture A finishing must NOT decrement Capture B's hide depth or call restoreWindow() early.
+  guard.noteMark({ name: 'mark', x: 100, y: 100 })
+  const releaseCaptureA = Promise.withResolvers()
+  const captureA = withOverlayHidden(guard, async () => {
+    await releaseCaptureA.promise
+    return 'A'
+  })
+  timers.tick(20)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+
+  guard.reset()
+  guard.noteMark({ name: 'mark', x: 200, y: 200 })
+  const releaseCaptureB = Promise.withResolvers()
+  const captureB = withOverlayHidden(guard, async () => {
+    await releaseCaptureB.promise
+    return 'B'
+  })
+  timers.tick(20)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+  assert.equal(hides, 2)
+  assert.equal(restores, 0)
+
+  // Stale Capture A finishes while Capture B is still active.
+  releaseCaptureA.resolve()
+  assert.equal(await captureA, 'A')
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+  assert.equal(restores, 0)
+
+  // Now Capture B finishes and restores normally.
+  releaseCaptureB.resolve()
+  assert.equal(await captureB, 'B')
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+  assert.equal(restores, 1)
+
+  // Case 2: Capture C aborts after reset() while Capture D is active in the new epoch.
+  guard.noteMark({ name: 'mark', x: 150, y: 150 })
+  const acC = new AbortController()
+  const captureC = guard.hideForCapture(acC.signal)
+  guard.reset()
+  guard.noteMark({ name: 'mark', x: 250, y: 250 })
+  const captureD = guard.hideForCapture()
+  acC.abort(Error('stale-abort'))
+  await assert.rejects(captureC, /stale-abort/)
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+  assert.equal(restores, 1)
+
+  timers.tick(20)
+  assert.equal(await captureD, true)
+  guard.restoreAfterCapture()
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+  assert.equal(restores, 2)
+
+  // Case 3: withOverlayHidden settling when reset() runs must not hang or restore a newer capture.
+  guard.noteMark({ name: 'mark', x: 180, y: 180 })
+  const releaseCaptureE = Promise.withResolvers()
+  const captureE = withOverlayHidden(guard, async () => {
+    await releaseCaptureE.promise
+    return 'E'
+  })
+  guard.reset()
+  guard.noteMark({ name: 'mark', x: 260, y: 260 })
+  const releaseCaptureF = Promise.withResolvers()
+  const captureF = withOverlayHidden(guard, async () => {
+    await releaseCaptureF.promise
+    return 'F'
+  })
+  timers.tick(20)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+
+  releaseCaptureE.resolve()
+  assert.equal(await captureE, 'E')
+  assert.equal(guard.status().depth, 1)
+  assert.equal(guard.status().hidden, true)
+  assert.equal(restores, 2)
+
+  releaseCaptureF.resolve()
+  assert.equal(await captureF, 'F')
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+  assert.equal(restores, 3)
+})
+
+test('createOverlayCaptureGuard rolls back depth and hidden state if hideWindow throws', async () => {
+  let shouldThrow = true
+  let hides = 0
+  let restores = 0
+  const guard = createOverlayCaptureGuard({
+    isAlive: () => true,
+    hideWindow() {
+      hides++
+      if (shouldThrow) throw Error('overlay destroyed')
+    },
+    restoreWindow: () => restores++,
+    settleMs: 0,
+    clearGraceMs: 0,
+  })
+
+  guard.noteMark({ name: 'mark', x: 50, y: 50 })
+  await assert.rejects(
+    withOverlayHidden(guard, async () => 'unreachable'),
+    /overlay destroyed/,
+  )
+  assert.equal(hides, 1)
+  assert.equal(restores, 0)
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+  assert.equal(guard.status().settling, false)
+
+  // Subsequent capture after recovery still hides and restores cleanly.
+  shouldThrow = false
+  assert.equal(
+    await withOverlayHidden(guard, async () => {
+      assert.equal(guard.status().hidden, true)
+      assert.equal(guard.status().depth, 1)
+      return 'recovered'
+    }),
+    'recovered',
+  )
+  assert.equal(hides, 2)
+  assert.equal(restores, 1)
+  assert.equal(guard.status().depth, 0)
+  assert.equal(guard.status().hidden, false)
+})

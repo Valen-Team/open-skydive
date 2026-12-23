@@ -135,6 +135,8 @@ export function shouldTakeOver({
   return !jitter
 }
 
+const OVERLAY_GUARD_EPOCH = Symbol('overlayGuardEpoch')
+
 // Track overlay visuals and coordinate concurrent captures so:
 // 1) aborting during the compositor settle wait always rolls back depth & restores the overlay;
 // 2) concurrent captures share the same settle promise and never skip waiting;
@@ -156,7 +158,9 @@ export function createOverlayCaptureGuard({
   let recentlyClearedUntil = -Infinity
   let depth = 0
   let hidden = false
+  let epoch = 0
   let settlePromise = null
+  let settleResolve = null
   let settleTimer = null
 
   function clearSettle() {
@@ -165,6 +169,9 @@ export function createOverlayCaptureGuard({
       settleTimer = null
     }
     settlePromise = null
+    const resolve = settleResolve
+    settleResolve = null
+    resolve?.()
   }
 
   function needsHide() {
@@ -199,11 +206,13 @@ export function createOverlayCaptureGuard({
     }
   }
 
-  function restoreAfterCapture() {
+  function restoreAfterCapture(expectedEpoch) {
+    if (expectedEpoch !== undefined && expectedEpoch !== epoch) return
     if (depth <= 0) return
     depth--
     if (depth === 0 && hidden) {
       hidden = false
+      epoch++
       clearSettle()
       if (isAlive?.()) {
         restoreWindow?.()
@@ -218,17 +227,36 @@ export function createOverlayCaptureGuard({
       clearPointer?.()
     }
     if (!hidden && !needsHide()) return false
-    depth++
+    let startedHide = false
     if (!hidden) {
       hidden = true
-      hideWindow?.()
+      epoch++
+      startedHide = true
+    }
+    const hideEpoch = epoch
+    depth++
+    if (startedHide) {
+      try {
+        hideWindow?.()
+      } catch (err) {
+        if (epoch === hideEpoch) {
+          depth--
+          hidden = false
+          epoch++
+        }
+        throw err
+      }
+      if (epoch !== hideEpoch) return false
       if (settleMs > 0) {
         settlePromise = new Promise((resolve) => {
+          settleResolve = resolve
           settleTimer = setTimeout(() => {
             settleTimer = null
             settlePromise = null
+            settleResolve = null
             resolve()
           }, settleMs)
+          settleTimer.unref?.()
         })
       }
     }
@@ -240,14 +268,14 @@ export function createOverlayCaptureGuard({
       }
       signal?.throwIfAborted()
     } catch (err) {
-      restoreAfterCapture()
+      restoreAfterCapture(hideEpoch)
       throw err
     }
+    if (epoch !== hideEpoch) return false
     return true
   }
 
   function reset() {
-    clearSettle()
     annotations = false
     preview = false
     pointerVisible = false
@@ -255,6 +283,8 @@ export function createOverlayCaptureGuard({
     recentlyClearedUntil = -Infinity
     depth = 0
     hidden = false
+    epoch++
+    clearSettle()
   }
 
   function status() {
@@ -269,7 +299,14 @@ export function createOverlayCaptureGuard({
     }
   }
 
-  return { noteMark, hideForCapture, restoreAfterCapture, reset, status }
+  return {
+    noteMark,
+    hideForCapture,
+    restoreAfterCapture,
+    reset,
+    status,
+    [OVERLAY_GUARD_EPOCH]: () => epoch,
+  }
 }
 
 // Hide any visible overlay pixels around screenshot capture and restore cleanly
@@ -277,14 +314,20 @@ export function createOverlayCaptureGuard({
 export async function withOverlayHidden(overlay, captureFn, signal) {
   if (!overlay) return captureFn()
   let hid = false
+  let epoch
   try {
-    hid = Boolean(await overlay.hideForCapture?.(signal))
+    const hideWork = overlay.hideForCapture?.(signal)
+    if (typeof overlay[OVERLAY_GUARD_EPOCH] === 'function') {
+      epoch = overlay[OVERLAY_GUARD_EPOCH]()
+    }
+    hid = Boolean(await hideWork)
     signal?.throwIfAborted()
     return await captureFn()
   } finally {
     if (hid) {
       try {
-        overlay.restoreAfterCapture?.()
+        if (epoch !== undefined) overlay.restoreAfterCapture?.(epoch)
+        else overlay.restoreAfterCapture?.()
       } catch {
         // Best-effort restore if window was destroyed concurrently.
       }
