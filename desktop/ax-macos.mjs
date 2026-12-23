@@ -215,6 +215,8 @@ export function macAxApi() {
   const copyAttr = as.func('int32_t AXUIElementCopyAttributeValue(void *, void *, _Out_ void **)')
   const setMessagingTimeout = as.func('int32_t AXUIElementSetMessagingTimeout(void *, float)')
   const copyAtPos = as.func('int32_t AXUIElementCopyElementAtPosition(void *, float, float, _Out_ void **)')
+  const axValue = as.func('void *AXValueCreate(int32_t, const void *)')
+  const perform = as.func('int32_t AXUIElementPerformAction(void *, void *)')
   const axValGet = as.func('bool AXValueGetValue(void *, int32_t, _Out_ void *)')
   let getWindowIdFn = null
   try {
@@ -359,6 +361,20 @@ export function macAxApi() {
       const out = [null]
       const err = copyAttr(elem, key(attrName), out)
       return err !== AX_ERR_SUCCESS || !out[0] ? { err, value: null } : { err: AX_ERR_SUCCESS, ...decodeAttr(out[0]) }
+    },
+    raiseWindow(elem) {
+      return perform(elem, key('AXRaise')) === AX_ERR_SUCCESS
+    },
+    setWindowGeometry(elem, kind, rect) {
+      const set = (attr, type, a, b) => {
+        const value = axValue(type, new Float64Array([a, b]))
+        if (!value) return false
+        try { return setAttr(elem, key(attr), value) === AX_ERR_SUCCESS }
+        finally { release(value) }
+      }
+      return kind === 'position'
+        ? set('AXPosition', AX_POINT, rect.x, rect.y)
+        : set('AXSize', AX_SIZE, rect.width, rect.height)
     },
     insertAtSelection(elem, text) {
       const value = strCreate(null, text, UTF8)

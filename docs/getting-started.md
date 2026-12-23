@@ -229,3 +229,9 @@ Type `/dictate open sky dive = Open Skydive` to enable dictation and remember a 
 On macOS with desktop local Accessibility enabled and a Responses or Chat model selected, leave Guide, Live and dry run off. Enter `/ask What does this mean?` or `/rewrite Shorten to two sentences. Keep the numbers.` Select up to 2,000 characters in an editable, non-secure field fully inside the shared area. **Control + Option + S** sends the selection and your instruction to the displayed model. No clipboard, screenshot or surrounding document is included.
 
 Compare the original (top) with the reply (bottom). For rewrites, **Control + Option + R** confirms replacement while the same field and selection are still active. Changed text, caret, focus, unsupported fields or an overlapping panel prevent replacement. Questions have no write action. Close the preview or press Esc to discard it. The shortcuts expire after 90 seconds.
+
+### Offline window layout on macOS
+
+In desktop Local mode, share a full display and enable local Accessibility reading. Use `/app open Safari` for an exact application bundle name under /Applications or the system application folders. Use `/app switch Safari`, `/app left Safari`, `/app right TextEdit`, `/app maximize TextEdit` or `/app restore TextEdit` with the running application name. Select the intended window by its ID, size and position in the confirmation dialog. Cancel is the default.
+
+Only visible windows fully inside the shared display qualify. The first layout is kept in memory for up to 32 windows until restore or session exit. Applications may constrain resizing. Check a partial resize and use restore if needed. No model connection, scripts or simulated mouse drags are required.

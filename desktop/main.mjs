@@ -86,6 +86,7 @@ import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
+import { appBundles, layoutCommand, windowLayout } from './window-layout.mjs'
 import { createMacKeyStateReader, macScreenLocked } from './macos.mjs'
 import { acceleratorToPhysicalKeys } from '../src/shortcuts.mjs'
 import { createMacPermissionRequest } from './mac-permissions.mjs'
@@ -1313,6 +1314,7 @@ const host = {
   cancel(reason) {
     selection?.close()
     endDemo()
+    arranging?.abort()
     // Retire queued audio too: a question decoded after the correction
     // deadline must not start a new task on an idle session.
     if (reason === 'timeout' && session.task?.awaitingRevision && (mic || ptt.isActive())) stopMic('revision-timeout')
@@ -1767,6 +1769,10 @@ const ptt = new PttSession({
   onCommit: (text) => {
     send('voiceStage', '')
     send('transcript', { text: '', final: true, ptt: true })
+    if (layoutCommand(text)) {
+      void arrangeWindow(text).catch(error => send('error', error.message))
+      return
+    }
     if (shouldRunWorkflow(text)) {
       try {
         workflowRunner.handleCommand(text, { voice: true })
@@ -2184,6 +2190,8 @@ function supersedeSpeech({ pause = false } = {}) {
 }
 
 function dispose({ keepSpeech = false } = {}) {
+  layouts?.close()
+  layouts = null
   disableDictation()
   endWindowShare()
   pendingPortal?.abort()
@@ -2391,6 +2399,49 @@ function makePanel() {
       for (const item of queued) currentOverlay.webContents.send('mark', item)
     }
   }).catch(() => {})
+}
+
+let layouts, arranging
+async function arrangeWindow(text) {
+  const command = layoutCommand(text)
+  if (!command) throw Error('/app open | switch | left | right | maximize | restore + App name')
+  const owner = control
+  if (arranging || !canDictate() || session.config.region || demonstration)
+    throw Error('请先在 macOS 开启整屏桌面控制和本地控件读取，停止其他任务')
+  session.interrupt('window-layout')
+  const pending = arranging = new AbortController()
+  const scope = () => {
+    pending.signal.throwIfAborted()
+    if (owner !== control || !canDictate() || demonstration || session.config.region) throw Error('桌面授权已变化')
+    owner.assertDisplay()
+    return { area: owner.area, workArea: screen.getDisplayMatching(owner.area).workArea }
+  }
+  const choose = async labels => {
+    if (!labels.length || labels.length > 8) throw Error('未找到应用或匹配窗口太多')
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', message: command.op + ' · ' + command.name,
+      buttons: ['Cancel', ...labels], defaultId: 0, cancelId: 0, signal: pending.signal,
+    })
+    scope()
+    return response - 1
+  }
+  try {
+    scope()
+    controlNumbers.invalidate('cleared')
+    if (command.op === 'open') {
+      const paths = appBundles(command.name)
+      const index = await choose(paths)
+      if (index < 0) return
+      const error = await shell.openPath(paths[index])
+      if (error) throw Error('无法打开应用')
+    } else {
+      layouts ??= windowLayout(owner.driver)
+      if (!await layouts.run(command, scope, choose)) return
+    }
+    if (!pending.signal.aborted) session.update('done', command.op + ' · ' + command.name)
+  } finally {
+    arranging = null
+  }
 }
 
 function makeStudio(surface) {
@@ -3142,6 +3193,7 @@ function register() {
           return true
         case 'liveSubmit':
         case 'submit':
+          if (typeof data === 'string' && (/^\s*\/app\b/i.test(data) || layoutCommand(data))) return await arrangeWindow(data)
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {
             const { region, ocrLang } = session.config
             const owner = control
