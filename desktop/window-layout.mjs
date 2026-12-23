@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { posix } from 'node:path'
 import { macAxApi } from './ax-macos.mjs'
 
 const verbs = new Map([
@@ -27,7 +27,7 @@ export function appBundles(name, read = readdirSync) {
     try {
       return read(dir, { withFileTypes: true })
         .filter((file) => file.isDirectory() && file.name.toLowerCase() === name.toLowerCase() + '.app')
-        .map((file) => join(dir, file.name))
+        .map((file) => posix.join(dir, file.name))
     } catch {
       return []
     }
