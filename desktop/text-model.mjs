@@ -25,10 +25,40 @@ function extractMessageText(content) {
   return typeof content === 'string' ? content : ''
 }
 
-async function rejectedOptionalParams(res, present) {
+function cancelBody(res) {
+  try {
+    return Promise.resolve(res.body?.cancel?.()).catch(() => {})
+  } catch {
+    return Promise.resolve()
+  }
+}
+
+async function readJson(res, requestSignal) {
+  if (requestSignal.aborted) {
+    await cancelBody(res)
+    throw requestSignal.reason
+  }
+  let onAbort
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => {
+      void cancelBody(res)
+      reject(requestSignal.reason)
+    }
+    requestSignal.addEventListener('abort', onAbort, { once: true })
+  })
+  const reading = Promise.resolve().then(() => res.json())
+  reading.catch(() => {})
+  try {
+    return await Promise.race([reading, aborted])
+  } finally {
+    requestSignal.removeEventListener('abort', onAbort)
+  }
+}
+
+async function rejectedOptionalParams(res, present, requestSignal) {
   if (![400, 422].includes(res.status) || !present.length) return null
   try {
-    const data = await res.json()
+    const data = await readJson(res, requestSignal)
     const error = data?.error
     const param = typeof error?.param === 'string' ? error.param : ''
     const code = String(error?.code ?? '')
@@ -40,7 +70,8 @@ async function rejectedOptionalParams(res, present) {
       )
     if (!unsupported) return null
     const rejected = present.filter((name) => param === name || new RegExp(`\\b${name}\\b`, 'i').test(reason))
-    return rejected.length ? rejected : null
+    if (rejected.length) return rejected
+    return !param && (code === 'unsupported_parameter' || /extra inputs are not permitted/i.test(reason)) ? present : null
   } catch {
     return null
   }
@@ -240,7 +271,7 @@ export async function textPlan(config, task, labels, signal, send = fetch) {
   let retriedPalette = false
   let retriedLength = false
   let retriedOcr = false
-  let retriedParams = false
+  let optionalRetries = 0
   let destinationTargets
   const original = typeof task.goal === 'string' ? task.goal : task.goal.originalRequest
   // Some gateways count hidden reasoning against the output limit. Retry
@@ -266,37 +297,55 @@ export async function textPlan(config, task, labels, signal, send = fetch) {
         req.messages.at(-1).content = JSON.stringify(input)
       }
     }
-    const record = task.activity?.request()
-    let res
+    const record = task.activity?.request?.()
+    const timeout = AbortSignal.timeout(retriedLength ? 35000 : 20000)
+    const requestSignal = AbortSignal.any([signal, timeout])
+    let usage
+    let data
     try {
-      res = await send(url, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(req),
-        redirect: 'error',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(retriedLength ? 35000 : 20000)]),
-      })
-    } catch {
-      signal.throwIfAborted()
-      throw Error('Text model request failed or timed out')
-    }
-    if (!res.ok) {
-      const present = ['thinking', 'reasoning_effort', 'response_format'].filter((name) => Object.hasOwn(req, name))
-      if (!retriedParams && present.length && [400, 422].includes(res.status)) {
-        const rejected = await rejectedOptionalParams(res, present)
-        if (rejected?.length) {
-          retriedParams = true
-          for (const name of rejected) delete req[name]
-          continue
-        }
-      } else {
-        await res.body?.cancel?.()
+      let res
+      try {
+        res = await send(url, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + config.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+          redirect: 'error',
+          signal: requestSignal,
+        })
+      } catch {
+        signal.throwIfAborted()
+        throw Error('Text model request failed or timed out')
       }
-      throw Error('Text model HTTP ' + res.status)
+      if (!res.ok) {
+        const present = ['thinking', 'reasoning_effort', 'response_format'].filter((name) => Object.hasOwn(req, name))
+        if (optionalRetries < 2 && present.length && [400, 422].includes(res.status)) {
+          const rejected = await rejectedOptionalParams(res, present, requestSignal)
+          signal.throwIfAborted()
+          if (timeout.aborted) throw Error('Text model request failed or timed out')
+          if (rejected?.length) {
+            optionalRetries++
+            // If a second distinct optional param is rejected, drop all remaining
+            // optional params together so retries stay bounded at 2.
+            for (const name of optionalRetries >= 2 ? present : rejected) delete req[name]
+            continue
+          }
+        }
+        if (!res.bodyUsed) await cancelBody(res)
+        throw Error('Text model HTTP ' + res.status)
+      }
+      try {
+        data = await readJson(res, requestSignal)
+      } catch {
+        signal.throwIfAborted()
+        if (timeout.aborted) throw Error('Text model request failed or timed out')
+        data = null
+      }
+      signal.throwIfAborted()
+      if (timeout.aborted) throw Error('Text model request failed or timed out')
+      usage = data?.usage
+    } finally {
+      record?.(usage)
     }
-    const data = await res.json().catch(() => null)
-    record?.(data?.usage)
-    signal.throwIfAborted()
     const choice = data?.choices?.[0]
     if (choice?.finish_reason === 'length') {
       if (retriedLength) throw Error('The model reached its output limit before returning an action')
