@@ -204,8 +204,30 @@ function isRiskySendProse(text) {
   return isHighRiskText(stripped)
 }
 
+// Benign chat composer placeholders (e.g. Feishu "发送给 丁晟元", Slack/Discord
+// "Send a message to Alex") identify an input field, not a Send button.
+const CHAT_COMPOSER_ZH_RE = /^(?:发送给\s*(.+)|给\s*(.+?)\s*发消息)$/
+const CHAT_COMPOSER_EN_RE = /^(?:send\s+(?:a\s+)?message\s+to|message)\s+(.+)$/i
+
+export function isChatComposerPlaceholder(text) {
+  if (typeof text !== 'string') return false
+  const s = text.trim()
+  if (!s || RISKY_PROSE_SEND_RE.test(s) || mentionsEveryone(s) || sensitiveText(s)) return false
+  const match = CHAT_COMPOSER_ZH_RE.exec(s) || CHAT_COMPOSER_EN_RE.exec(s)
+  if (!match) return false
+  const recipient = (match[1] || match[2] || '').trim()
+  if (!recipient || bulkRecipient(recipient) || isHighRiskText(recipient) || /\btransfer\b/i.test(recipient)) {
+    return false
+  }
+  return true
+}
+
+export function isSensitiveDraftText(text) {
+  return sensitiveText(text) || mentionsEveryone(text)
+}
+
 export function needsDraftReview(text) {
-  return sensitiveText(text) || hasMultilineText(text) || mentionsEveryone(text)
+  return isSensitiveDraftText(text) || hasMultilineText(text)
 }
 
 const EDITABLE_ROLES = new Set([
@@ -233,7 +255,7 @@ export function isEditableLabel(label) {
   if (typeof label !== 'string') return false
   const s = label.trim()
   if (!s) return false
-  return EDITABLE_LABEL_EN_RE.test(s) || EDITABLE_LABEL_ZH_RE.test(s)
+  return EDITABLE_LABEL_EN_RE.test(s) || EDITABLE_LABEL_ZH_RE.test(s) || isChatComposerPlaceholder(s)
 }
 
 export function isSearchControl(control) {
@@ -325,9 +347,8 @@ export function assessSafetyFloor(a, ctx = {}) {
   if (!a || typeof a !== 'object') return { blocked: true, reason: 'risk-unknown', message: FLOOR_MESSAGES['risk-unknown'] }
   const isFlow = Boolean(ctx.flow || ctx.workflow)
   const submit = a.name === 'key' && isSubmitKey(a.key)
-  const turboSend =
-    Boolean(ctx.allowTurboSend && !isFlow && !ctx.live && !ctx.local && !ctx.external) &&
-    (a.name === 'click' || submit)
+  const turboSession = Boolean(ctx.allowTurboSend && !isFlow && !ctx.live && !ctx.local && !ctx.external)
+  const turboSend = turboSession && (a.name === 'click' || submit)
   if (a.messageReview) {
     const { recipient, text } = a.messageReview
     if (sensitiveText(text) || sensitiveText(recipient)) {
@@ -371,9 +392,19 @@ export function assessSafetyFloor(a, ctx = {}) {
   }
   const targetTexts = collectTargetTexts(a, ctx)
   // A reviewed draft or a previous send is not consent to send again via a different control.
+  // Keep multiline drafts gated on actual sends (Enter/Send/messageReview) without blocking
+  // additional shift+enter newlines while composing a multi-line draft.
   const unknownClick = a.name === 'click' && !hasLocalClickEvidence(a, ctx)
-  if (turboSend && ((ctx.sensitiveDraft && unknownClick) ||
-    ((ctx.previousSend || ctx.sensitiveDraft) && isSendAction(a, ctx)))) {
+  const explicitSend =
+    Boolean(a.messageReview) ||
+    (a.name === 'key' && a.key === 'enter') ||
+    (a.name === 'click' && targetTexts.some(isPlainSend))
+  if (
+    turboSend &&
+    ((ctx.sensitiveDraft && (unknownClick || isSendAction(a, ctx))) ||
+      (ctx.previousSend && isSendAction(a, ctx)) ||
+      (ctx.multilineDraft && explicitSend))
+  ) {
     return { blocked: true, reason: 'message-review', message: FLOOR_MESSAGES['message-review'] }
   }
   if (targetTexts.some(isSensitiveLabel) || (a.name === 'type' && looksLikeSecretText(a.text))) {
@@ -388,6 +419,7 @@ export function assessSafetyFloor(a, ctx = {}) {
     }
   }
   // High-risk keyword check on target controls & action intent clues.
+  // Non-mutating hover/scroll actions cannot trigger sends, deletes, payments, or approvals.
   // For `type` into a known draft/search field, check the target control labels (not draft prose text).
   const controlTexts =
     a.name === 'type'
@@ -399,15 +431,22 @@ export function assessSafetyFloor(a, ctx = {}) {
         ].filter(Boolean)
       : collectControlTexts(a, ctx)
   const proseTexts = a.name === 'type' ? [] : collectProseTexts(a)
-  const riskyControl = controlTexts.some((text) => {
-    if (turboSend && isPlainSend(text)) return false
-    return isHighRiskText(text) || (turboSend && /\btransfer\b/i.test(text))
-  })
-  const riskyProse = proseTexts.some((text) => {
-    if (turboSend && isPlainSend(text)) return false
-    if (turboSend) return isRiskySendProse(text)
-    return isHighRiskText(text)
-  })
+  const riskyControl =
+    realNonScrollInput &&
+    controlTexts.some((text) => {
+      if (turboSend && isPlainSend(text)) return false
+      if (!a.messageReview && (a.name === 'type' || a.name === 'click') && isChatComposerPlaceholder(text)) {
+        return false
+      }
+      return isHighRiskText(text) || (turboSend && /\btransfer\b/i.test(text))
+    })
+  const riskyProse =
+    realNonScrollInput &&
+    proseTexts.some((text) => {
+      if (turboSend && isPlainSend(text)) return false
+      if (turboSession) return isRiskySendProse(text)
+      return isHighRiskText(text)
+    })
   if (riskyControl || riskyProse) {
     return { blocked: true, reason: 'high-risk-action', message: FLOOR_MESSAGES['high-risk-action'] }
   }

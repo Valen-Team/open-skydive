@@ -408,7 +408,7 @@ async function observeFrame(task, signal, compact) {
     allowListUpdate: task.flow && typeof task.flow === 'object'
       ? !task.flow.tail && task.flow.index < task.flow.units.length
       : task.history.length < (literal?.length ?? 0),
-    allowDistantChange: Boolean(control && task.config.fastDecision && !task.voice && !task.flow && !literal),
+    allowDistantChange: Boolean(control && task.config.fastDecision && !task.flow && !task.live && !literal),
     earlyCheckWait: Boolean(
       task.config.fastDecision &&
         (literal || (typeof task.flow === 'object' && (task.flow?.sequence || task.flow?.started))),
@@ -784,7 +784,7 @@ async function planNativeDual(task, scene, native, signal, retried = false) {
   }
   return planWithGoalCheck({
     verifier: fastGoalVerifier, task, visibleState, image: scene.frame, plan, signal,
-    fallback: control && !task.voice && !task.flow
+    fallback: control && !task.flow && !task.live
       ? (requestSignal) => verifyScreenGoal(native, task, scene, requestSignal)
       : undefined,
     outcome: previous && { observation, effect, retry, retried },
@@ -1435,8 +1435,13 @@ const host = {
       if (!control) throw Error('桌面控制已退出')
       mark({ name: 'clearPreview' })
       await control.dodgePanelFor(a, signal)
-      const settle = cfg.mode === 'vision' && !cfg.guide && !session.task?.voice && !session.task?.flow
-      const focusBefore = settle && a.name === 'click' ? focusToken() : null
+      const settle = cfg.mode === 'vision' && !cfg.guide && !session.task?.flow && !session.task?.live
+      const hasMoreInBatch = Boolean(session.task?.pending?.length)
+      const mayLaunchApp =
+        !hasMoreInBatch &&
+        !a.messageReview &&
+        (a.name === 'click' || a.name === 'doubleClick' || (a.name === 'key' && a.key === 'enter'))
+      const focusBefore = settle && mayLaunchApp ? focusToken() : null
       const owner = control, task = session.task
       const perform = observe => owner.perform(a, cfg, signal, position => {
         assertFocus?.(position)
@@ -1454,18 +1459,39 @@ const host = {
         if (inverse && epoch === inputEpoch && task === session.task) task.inverse = inverse
       } else await perform()
       if (settle) {
-        const settleMs =
-          a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f'))
+        const settleMs = hasMoreInBatch
+          ? a.name === 'click'
+            ? 60
+            : a.name === 'key' && a.key === 'primary+a'
+              ? 35
+              : 0
+          : a.name === 'type' || (a.name === 'key' && (a.key === 'primary+k' || a.key === 'primary+f' || a.key === 'enter'))
             ? 260
             : a.name === 'scroll'
               ? 240
-              : a.name === 'click' || a.name === 'move' || a.name === 'rightClick'
+              : a.name === 'click' || a.name === 'doubleClick' || a.name === 'move' || a.name === 'rightClick'
                 ? 220
                 : 0
-        // Give desktop UI transitions, smooth scrolling, search popovers and dropdown results a brief window to paint.
+        // Give desktop UI transitions, focus/selection updates, smooth scrolling, search popovers and dropdown results a brief window to paint.
         if (settleMs) await delay(settleMs, signal)
-        // Switching/opening another app (e.g. via Dock or background window click) takes longer to finish painting.
-        if (focusBefore != null && focusToken() !== focusBefore) await delay(280, signal)
+        // Switching/opening another app (e.g. via Dock, Spotlight Enter, or double-click) takes longer to finish painting.
+        if (!hasMoreInBatch && focusBefore != null) {
+          if (focusToken() !== focusBefore) {
+            await delay(280, signal)
+          } else if (
+            (a.name === 'key' && a.key === 'enter' && !a.messageReview) ||
+            a.name === 'doubleClick' ||
+            (a.name === 'click' && a.y != null && (a.y <= 35 || a.y >= 920))
+          ) {
+            for (let i = 0; i < 4; i++) {
+              await delay(120, signal)
+              if (focusToken() !== focusBefore) {
+                await delay(240, signal)
+                break
+              }
+            }
+          }
+        }
       }
       if (stream.active) stream.invalidate()
       timing(a.name === 'scroll' ? `scroll(dy=${a.dy ?? 0},dx=${a.dx ?? 0})` : a.name, started)
@@ -1810,9 +1836,7 @@ const turns = new SpeechTurns({
     else session.stop('指令不完整，请补充')
   },
   timing,
-  takeover: (reason) => {
-    session.takeOver('正在听你的新指令', { voiceBargeIn: reason === 'bargeIn' })
-  },
+  takeover: (reason) => session.takeOver('正在听你的新指令', { voiceBargeIn: reason === 'bargeIn' }),
   transcript: (text, final) => send('transcript', { text, final }),
   submit: (text, route) => {
     if (route === 'pause') return session.takeOver('语音暂停')

@@ -3136,9 +3136,9 @@ test('local model-output validation errors self-correct once while HTTP/network 
   assert.equal(failed.session.state.phase, 'error')
   assert.equal(httpCalls, 1)
 
-  // Voice and localOcr tasks keep direct repeat errors in assertNextStep without StalePlan replans.
+  // Streaming voice flow and localOcr tasks keep direct repeat errors in assertNextStep without StalePlan replans.
   for (const [opts, submitOpts] of [
-    [{ desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false }, { voice: true }],
+    [{ desktop: true, mode: 'vision', fastClicks: true, countdown: false, quick: false }, { voice: true, flow: { hold: false, cancel() {} } }],
     [{ desktop: true, mode: 'vision', localOcr: true, countdown: false, quick: false }, {}],
   ]) {
     let seenErr
@@ -4119,4 +4119,107 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
     ['JingME', 'type'],
     ['JingME', 'click'],
   ])
+})
+
+test('completed offline voice tasks can re-focus composer, send multiple messages in the same chat, scroll repeatedly, and compose 3-line shift+enter drafts in Turbo', async () => {
+  const performed = []
+  const reviews = []
+  const steps = [
+    [{ name: 'scroll', dy: -400, note: '上翻查看历史，尚未发送' }],
+    [{ name: 'scroll', dy: -400, note: '继续上翻，尚未发送' }],
+    [{ name: 'scroll', dy: -400, note: '第三屏历史，尚未发送' }],
+    [{ name: 'click', x: 635, y: 896 }, { name: 'type', text: '消息一' }],
+    [{ name: 'click', x: 956, y: 896, messageReview: { recipient: '丁晟元', text: '消息一' } }],
+    [{ name: 'click', x: 632, y: 896 }, { name: 'type', text: '消息二' }],
+    [{ name: 'click', x: 956, y: 896, messageReview: { recipient: '丁晟元', text: '消息二' } }],
+    [{ name: 'move', x: 629, y: 785, note: '悬停消息准备引用回复，均未发送' }],
+    [{ name: 'rightClick', x: 629, y: 785, note: '右键打开回复菜单，尚未发送' }],
+    [{ name: 'click', x: 630, y: 896 }, { name: 'type', text: '第一行' }],
+    [{ name: 'key', key: 'shift+enter' }],
+    [{ name: 'type', text: '第二行' }],
+    [{ name: 'key', key: 'shift+enter' }],
+    [{ name: 'type', text: '第三行' }],
+    [done],
+  ]
+  const { session } = harness(
+    {
+      focusToken: () => 'Feishu',
+      focusName: () => 'Feishu',
+      async plan(task) {
+        await task.observeAfterInput(async () => `frame-${task.rounds}`, String)
+        return steps[task.rounds - 1]
+      },
+      perform(a) {
+        performed.push(a.name === 'key' ? `key:${a.key}` : a.name)
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
+  )
+  session.publish = (s) => {
+    if (s.phase === 'review') reviews.push(s)
+  }
+  await session.submit('在飞书发两条消息然后输入三行草稿', { voice: true })
+  assert.equal(session.state.phase, 'done')
+  assert.equal(reviews.length, 0)
+  assert.deepEqual(performed, [
+    'scroll', 'scroll', 'scroll',
+    'click', 'type', 'click',
+    'click', 'type', 'click',
+    'move', 'rightClick',
+    'click', 'type', 'key:shift+enter', 'type', 'key:shift+enter', 'type',
+  ])
+})
+
+test('a delayed app-launch focus transition after Enter or click replans once on the new window instead of pausing, while a second focus hijack still pauses', async () => {
+  let focus = 'Finder'
+  let planCalls = 0
+  const performed = []
+  const { session } = harness(
+    {
+      focusToken: () => focus,
+      focusName: () => focus,
+      async plan(task) {
+        planCalls++
+        await task.observeAfterInput(async () => `${focus}-${planCalls}`, String)
+        if (planCalls === 1) return [{ name: 'key', key: 'enter' }]
+        if (planCalls === 2) {
+          // Simulate newly launched app taking foreground focus right after Enter.
+          focus = 'Calculator'
+          throw new StalePlan('focus')
+        }
+        if (planCalls === 3) return [{ name: 'type', text: '256*384' }]
+        return [done]
+      },
+      perform(a) {
+        performed.push([focus, a.name, a.key || a.text])
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
+  )
+  await session.submit('打开计算器算 256*384', { voice: true })
+  assert.equal(session.state.phase, 'done')
+  assert.deepEqual(performed, [
+    ['Finder', 'key', 'enter'],
+    ['Calculator', 'type', '256*384'],
+  ])
+
+  // A second consecutive focus change without a new app-launch action still pauses safely.
+  let hijackCalls = 0
+  const hijack = harness(
+    {
+      focusToken: () => focus,
+      focusName: () => focus,
+      async plan(task) {
+        hijackCalls++
+        await task.observeAfterInput(async () => `h-${hijackCalls}`, String)
+        if (hijackCalls === 1) return [{ name: 'key', key: 'enter' }]
+        throw new StalePlan('focus')
+      },
+    },
+    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
+  )
+  await hijack.session.submit('打开计算器', { voice: true })
+  assert.equal(hijack.session.state.phase, 'paused')
+  assert.match(hijack.session.state.text, /目标窗口已切换/)
+  assert.equal(hijackCalls, 3)
 })

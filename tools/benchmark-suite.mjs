@@ -1793,7 +1793,7 @@ export async function runBenchmarkSuite({
         )
         session.config = { ...defaults, desktop: true, mode: 'vision', askPolicy: 'turbo', turbo: true, countdown: false }
         session.observeFocus('win-mail')
-        const run = session.submit('send message to team', { voice: true })
+        const run = session.submit('send message to team', { voice: true, flow: { hold: false, cancel() {} } })
         for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 2))
         if (session.state.phase !== 'review' || executed.length !== 0) {
           throw Error('Expected review confirmation before voice send under Turbo')

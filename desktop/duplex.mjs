@@ -244,8 +244,8 @@ export class SpeechTurns {
     const guard = this.takeGuard()
     this.reset(true)
     const assess = this.classify?.()
-    if (!assess) this.takeover('bargeIn')
-    const turn = (this.current = { start: performance.now(), committed: false, assess, bargeIn: !assess })
+    const bargedIn = !assess && this.takeover('bargeIn') === true
+    const turn = (this.current = { start: performance.now(), committed: false, assess, bargeIn: bargedIn })
     if (assess && guard) turn.acousticOwner = guard.active
     if (guard?.release) {
       if (assess && guard.active()) {

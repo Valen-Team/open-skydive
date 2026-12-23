@@ -714,3 +714,77 @@ test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels
     assert.equal(evaluateApproval(a, cfg, { focus: 'chat' }).requiresReview, true, badNote)
   }
 })
+
+test('move/scroll hover notes, rightClick Turbo progress notes, and chat composer placeholders avoid false high-risk blocks', () => {
+  const smartCfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'smart' }
+  const turboCfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
+  // Non-mutating hover and scroll never trigger high-risk-action from progress notes.
+  for (const cfg of [smartCfg, turboCfg]) {
+    assert.equal(
+      evaluateApproval(
+        action({ name: 'move', x: 629, y: 785, note: '悬停消息A，A、B均未发送' }),
+        cfg,
+        { focus: 'chat' },
+      ).requiresReview,
+      false,
+    )
+    assert.equal(
+      evaluateApproval(
+        action({ name: 'scroll', dy: -400, note: '已发送1/3，继续上翻' }),
+        cfg,
+        { focus: 'chat' },
+      ).requiresReview,
+      false,
+    )
+  }
+  // Turbo rightClick / doubleClick allow ordinary send-progress notes while still blocking destructive/bulk/payment prose.
+  assert.equal(
+    evaluateApproval(
+      action({ name: 'rightClick', x: 627, y: 785, note: '右键消息A准备回复，A、B均未发送' }),
+      turboCfg,
+      { focus: 'chat' },
+    ).requiresReview,
+    false,
+  )
+  assert.equal(
+    evaluateApproval(
+      action({ name: 'rightClick', x: 627, y: 785, note: '右键后删除聊天记录' }),
+      turboCfg,
+      { focus: 'chat' },
+    ).requiresReview,
+    true,
+  )
+  // Chat composer placeholders ("发送给 丁晟元" / "Send a message to Alex") are editable fields, not Send buttons.
+  for (const placeholder of ['发送给 丁晟元', '给 丁晟元 发消息', 'Send a message to Alex']) {
+    assert.equal(
+      evaluateApproval(
+        action({ name: 'click', x: 420, y: 895 }),
+        smartCfg,
+        { focus: 'chat', observedLabel: placeholder },
+      ).requiresReview,
+      false,
+      placeholder,
+    )
+    assert.equal(
+      evaluateApproval(
+        action({ name: 'type', text: '草稿内容' }),
+        smartCfg,
+        { focus: 'chat', verifiedTarget: { focus: 'chat', label: placeholder, editable: true } },
+      ).requiresReview,
+      false,
+      `type:${placeholder}`,
+    )
+  }
+  // Bulk or money-transfer placeholders / labels remain strictly blocked.
+  for (const dangerous of ['发送给所有人', '发送红包', 'Send money', 'Send to all', '发送给 全体成员']) {
+    assert.equal(
+      evaluateApproval(
+        action({ name: 'click', x: 420, y: 895 }),
+        smartCfg,
+        { focus: 'chat', observedLabel: dangerous },
+      ).requiresReview,
+      true,
+      dangerous,
+    )
+  }
+})

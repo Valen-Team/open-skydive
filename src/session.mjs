@@ -19,9 +19,11 @@ import {
   assessSafetyFloor,
   canUseTurboSend,
   evaluateApproval,
+  hasMultilineText,
   isEditableLabel,
   isEditableRole,
   isSendAction,
+  isSensitiveDraftText,
   isSensitiveLabel,
   isSensitiveRole,
   isValidAskPolicy,
@@ -116,14 +118,14 @@ function canRecoverValidation(task, config) {
     config.desktop &&
       !config.guide &&
       !config.localOcr &&
-      !task.voice &&
       !task.flow &&
+      !task.live &&
       (task.evidence != null || task.frame != null),
   )
 }
 
 function canRepeatNavigation(task, a, config) {
-  if (!config.desktop || config.guide || task.voice || task.flow) return false
+  if (!config.desktop || config.guide || task.flow || task.live) return false
   if (a.name !== 'scroll' && !(a.name === 'key' && repeatableNavKeys.has(a.key))) return false
   if (task.before == null || task.frame == null || task.frame === task.before) return false
   const recent = task.history.slice(-6)
@@ -173,8 +175,8 @@ function canRepeatClick(task, a, config) {
   if (
     !config.desktop ||
     config.guide ||
-    task.voice ||
     task.flow ||
+    task.live ||
     a.name !== 'click' ||
     !(a.review || a.messageReview) ||
     a[ocrTarget] ||
@@ -190,7 +192,7 @@ function canRepeatClick(task, a, config) {
   // A send cannot double as a pagination retry, even with an explicit review reason.
   if (a.messageReview || previous.messageReview) {
     if (!a.messageReview || !previous.messageReview) return false
-    return justTypedDraft(task.history) === a.messageReview.text
+    return justTypedDraft(task.history, true) === a.messageReview.text
   }
 
   // Reviewed pagination must be consecutive and is capped at three clicks.
@@ -261,21 +263,60 @@ function modelGoal(goal, revisions) {
   return revisions ? { originalRequest: goal, revisions } : goal
 }
 
+function pairedBatchType(pending) {
+  if (!Array.isArray(pending) || pending.length < 2) return null
+  if (pending[1]?.name === 'type') return pending[1]
+  if (pending[1]?.name === 'key' && pending[1].key === 'primary+a' && pending[2]?.name === 'type') {
+    return pending[2]
+  }
+  return null
+}
+
 // Ignore intermediate moves/waits, including A-B-A and other short toggle loops.
 // Distinct verified OCR labels can legitimately occupy the same location.
-function repeatedInput(history, a, currentFocus = null) {
+function repeatedInput(history, a, currentFocus = null, pending = null, frameChanged = false) {
   if (a.name === 'type') {
     const last = history.findLast((b) => isInput(b) && b.key !== 'primary+a')
     return last?.name === 'type' && last.text === a.text
   }
   if (!clicks.has(a.name)) return false
-  return recentClicks(history).some((b) => {
+  const recent = recentClicks(history)
+  const match = recent.findLast((b) => {
     if (currentFocus != null && b[actionFocus] != null && b[actionFocus] !== currentFocus)
       return false
     if (a[ocrTarget] && b[ocrTarget] && a[ocrTarget].toLowerCase() !== b[ocrTarget].toLowerCase())
       return false
     return sameSpot(a, b)
   })
+  if (!match) return false
+  // Re-focusing a composer/input field to type a fresh entry after an intervening
+  // Send/Enter/different-spot action (e.g. sending message #2 in the same chat)
+  // is a distinct workflow step, not a stuck repeat-click loop.
+  const nextType = a.name === 'click' && !a.messageReview && frameChanged ? pairedBatchType(pending) : null
+  if (nextType) {
+    const matchIndex = history.lastIndexOf(match)
+    if (matchIndex >= 0) {
+      const between = history.slice(matchIndex + 1)
+      const submittedOrSwitched = between.some(
+        (b) =>
+          Boolean(b.messageReview) ||
+          (b.name === 'key' && b.key === 'enter') ||
+          (clicks.has(b.name) && !sameSpot(a, b)),
+      )
+      if (submittedOrSwitched) {
+        const lastTyped = history.findLast((b) => b.name === 'type')
+        const sentSinceLastType =
+          lastTyped != null &&
+          history.slice(history.lastIndexOf(lastTyped) + 1).some(
+            (b) => Boolean(b.messageReview) || (b.name === 'key' && b.key === 'enter'),
+          )
+        if (!lastTyped || lastTyped.text !== nextType.text || sentSinceLastType) {
+          return false
+        }
+      }
+    }
+  }
+  return true
 }
 
 // An answer, a limitation or a guide annotation can be useful with zero
@@ -323,7 +364,9 @@ function checkModelStep(task, a, config) {
       last.length === 2 &&
       last.every((old) => describe(old) === describe(a)) &&
       !canRepeatNavigation(task, a, config))
-  const repeatedClickOrType = repeatedInput(task.history, a, task.focus) && !canRepeatClick(task, a, config)
+  const frameChanged = task.before != null && task.frame != null && task.frame !== task.before
+  const repeatedClickOrType =
+    repeatedInput(task.history, a, task.focus, task.pending, frameChanged) && !canRepeatClick(task, a, config)
   if (repeatedNonClick || repeatedClickOrType) {
     const fallbackError = Error('检测到连续重复的动作，请接管或换个说法')
     if (canRecoverValidation(task, config) && !a[ocrTarget] && !isAxClick(a)) {
@@ -1003,8 +1046,11 @@ export class Session {
 
   takeOver(reason = '已由你接管', { voiceBargeIn = false } = {}) {
     if (this.task && !voiceBargeIn) this.task.voiceBargeIn = false
-    if (!this.controller || !this.task) return
-    if (this.task.observing) return this.stop('已停止选区提醒')
+    if (!this.controller || !this.task) return false
+    if (this.task.observing) {
+      this.stop('已停止选区提醒')
+      return false
+    }
     const isWalkthrough = Boolean(this.task.walkthrough)
     const prevWalkthrough = this.state.walkthrough
     this.task.pausedDuring = this.state.phase
@@ -1019,9 +1065,10 @@ export class Session {
           paused: true,
         },
       })
-      return
+      return true
     }
     this.update('paused', reason)
+    return true
   }
 
   holdVoiceInput(owner) {
@@ -1771,6 +1818,24 @@ export class Session {
           task.pending = []
           this.host.discardPlan?.(task)
           if (error.reason === 'focus') {
+            const lastAct = task.history.at(-1)
+            const maySwitchApp =
+              !task.live &&
+              !task.flow &&
+              !task.workflow &&
+              !task.launchFocusRetried &&
+              task.inputAt != null &&
+              performance.now() - task.inputAt <= 3500 &&
+              lastAct != null &&
+              (lastAct.name === 'click' ||
+                lastAct.name === 'doubleClick' ||
+                (lastAct.name === 'key' && lastAct.key === 'enter' && !lastAct.messageReview))
+            if (maySwitchApp) {
+              task.launchFocusRetried = true
+              await delay(280, controller.signal)
+              if (controller.signal.aborted) return
+              continue
+            }
             const acted = !cfg.dryRun && task.history.some(isInput)
             settleLiveTask(
               task,
@@ -2409,6 +2474,7 @@ export class Session {
         draft: explicitPolicy === 'turbo' && a.messageReview ? justTypedDraft(task.history, true) : '',
         previousSend: task.previousSend,
         sensitiveDraft: task.sensitiveDraft,
+        multilineDraft: task.multilineDraft,
         local: task.local,
         external: task.external,
         voice: Boolean(task.voice),
@@ -2925,6 +2991,7 @@ export class Session {
         }
       }
       task.validationFeedback = null
+      task.launchFocusRetried = false
       if (focus != null) Object.defineProperty(a, actionFocus, { value: focus, enumerable: false, configurable: true })
       task.history.push(a)
       task.spentSteps = (task.spentSteps ?? 0) + 1
@@ -2968,12 +3035,15 @@ export class Session {
       if (explicitPolicy === 'turbo') {
         if (a.name === 'type') {
           task.previousSend = false
-          task.sensitiveDraft ||= needsDraftReview(a.text) || needsDraftReview(justTypedDraft(task.history, true))
+          const currentDraft = justTypedDraft(task.history, true)
+          task.sensitiveDraft ||= isSensitiveDraftText(a.text) || isSensitiveDraftText(currentDraft)
+          task.multilineDraft = hasMultilineText(currentDraft)
         } else if (a.name === 'key' && a.key === 'shift+enter') {
-          task.sensitiveDraft = true
+          task.multilineDraft = true
         } else if (isSendAction(a, approvalContext)) {
           task.previousSend = true
           task.sensitiveDraft = false
+          task.multilineDraft = false
         }
       }
       if (task.live) {
