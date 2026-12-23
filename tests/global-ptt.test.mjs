@@ -24,6 +24,7 @@ import {
   createShortcutManager,
   detectGlobalPttCapability,
   loadShortcutPreferences,
+  saveShortcutPreferences,
 } from '../desktop/global-ptt.mjs'
 import { createMacKeyStateReader } from '../desktop/macos.mjs'
 import { createWindowsKeyStateReader } from '../desktop/windows.mjs'
@@ -1015,4 +1016,20 @@ test('createShortcutManager registers emergencyStop and controlNumbers cleanly f
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('saving shortcuts repairs active conflicts but preserves an inactive control-number binding', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'open-skydive-slot-save-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const platform = 'darwin'
+  const defaults = defaultShortcuts(platform)
+  const prefs = {
+    globalPttEnabled: false,
+    shortcuts: { ...defaults, controlNumbers: 'Alt+Shift+Z', emergencyStop: 'Alt+Shift+Z' },
+  }
+  // Read back with the slot hidden, so a load-time repair cannot mask a broken save.
+  assert.equal(saveShortcutPreferences(dir, prefs, { platform }), true)
+  assert.deepEqual(loadShortcutPreferences(dir, { platform }), prefs)
+  assert.equal(saveShortcutPreferences(dir, prefs, { platform, activeSlots: SHORTCUT_SLOTS }), true)
+  assert.deepEqual(loadShortcutPreferences(dir, { platform }).shortcuts, defaults)
 })
