@@ -223,3 +223,9 @@ In the installed macOS or Windows app, use Settings to choose the **Practice can
 In desktop control, enable local Accessibility reading and install a local speech pack. Leave Live, Guide and dry run off. Type `/dictate on` in the command bar to register **Control + Option + V** for this session. Focus an enabled, non-secure text field fully inside the shared area, with an insertion point and no selection. Hold the chord to speak and release to insert literally. No command planner or automatic Return. Unsupported fields and changed focus or caret stop insertion.
 
 Type `/dictate open sky dive = Open Skydive` to enable dictation and remember a literal substitution in local app storage. Longer phrases take priority. Avoid secret values. Use `/dictate clear` to clear terms or `/dictate off` to unregister the shortcut. Changing session also unregisters it.
+
+### Ask about or rewrite a text selection
+
+On macOS with desktop local Accessibility enabled and a Responses or Chat model selected, leave Guide, Live and dry run off. Enter `/ask What does this mean?` or `/rewrite Shorten to two sentences. Keep the numbers.` Select up to 2,000 characters in an editable, non-secure field fully inside the shared area. **Control + Option + S** sends the selection and your instruction to the displayed model. No clipboard, screenshot or surrounding document is included.
+
+Compare the original (top) with the reply (bottom). For rewrites, **Control + Option + R** confirms replacement while the same field and selection are still active. Changed text, caret, focus, unsupported fields or an overlapping panel prevent replacement. Questions have no write action. Close the preview or press Esc to discard it. The shortcuts expire after 90 seconds.

@@ -1185,9 +1185,9 @@ export function createMacAxReader(api = macAxApi(), now = () => performance.now(
 
 // Explicit macOS dictation uses a pinned AX element. No pasteboard, simulated
 // Return, AXValue read or fallback to whichever control is focused later.
-export function bindInsertion(scope, api = macAxApi()) {
+export function bindInsertion(scope, api = macAxApi(), selection = false) {
   const budget = element => api.setTimeout(element, 0.08)
-  let app, field, pid, caret, closed = false
+  let app, field, pid, caret, original, closed = false
   function close() {
     if (closed) return
     closed = true
@@ -1209,8 +1209,14 @@ export function bindInsertion(scope, api = macAxApi()) {
         if (readScalarAttr(api, ref, 'AXEnabled', budget).value !== true) return false
         if (!isVisibleRect(readRect(api, ref, budget).rect, area, panel ? [panel] : [])) return false
         const range = readScalarAttr(api, ref, 'AXSelectedTextRange', budget)
-        if (range.kind !== 'range' || range.length !== 0 || !Number.isSafeInteger(range.location) || range.location < 0)
-          return false
+        if (range.kind !== 'range' || !Number.isSafeInteger(range.location) || range.location < 0) return false
+        if (selection) {
+          if (!(range.length > 0 && range.length <= 2000)) return false
+          const text = readScalarAttr(api, ref, 'AXSelectedText', budget)
+          if (text.kind !== 'string' || text.value.length !== range.length || !text.value.trim()) return false
+          original ??= text.value
+          if (text.value !== original) return false
+        } else if (range.length !== 0) return false
         caret ??= range.location
         return caret === range.location && scope().pid === pid
       } finally {
@@ -1223,10 +1229,10 @@ export function bindInsertion(scope, api = macAxApi()) {
     if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !api.isTrusted()) throw Error('请聚焦外部输入框')
     app = api.createApplication(pid)
     if (app) field = readElementAttr(api, app, 'AXFocusedUIElement', budget).ref
-    if (!field || !current()) throw Error('请在共享范围内选择非敏感输入框并取消文字选区')
+    if (!field || !current()) throw Error(selection ? '请在共享范围内的非敏感输入框中选中最多 2000 个字符' : '请在共享范围内选择非敏感输入框并取消文字选区')
     return {
-      current, close,
-      insert: text => Boolean(text && text.length <= 2000 && !/[\x00-\x1f]/.test(text) && current() &&
+      current, close, original,
+      insert: text => Boolean(text && text.length <= 2000 && !(selection ? /[\x00-\x08\x0b-\x1f]/ : /[\x00-\x1f]/).test(text) && current() &&
         api.insertAtSelection(field, text)),
     }
   } catch (error) {

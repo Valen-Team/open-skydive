@@ -1583,6 +1583,11 @@ async function continueLive(turn, revision) {
 
 async function submit(value) {
   if (!value.trim()) return
+  const selected = native && value.trim().match(/^\/(ask|rewrite)\b(.*)$/i)
+  if (selected) {
+    field.value = ''
+    return call('selection', { rewrite: selected[1].toLowerCase() === 'rewrite', instruction: selected[2].trim() }).catch(report)
+  }
   if (native && /^\s*\/dictate\b/i.test(value)) {
     field.value = ''
     try {
@@ -1803,6 +1808,11 @@ async function reply({ id, op, value }) {
       }
       result = bounds()
     }
+    else if (op === 'selectionPaint') {
+      await syncDesktopLayout()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      result = document.visibilityState === 'visible' && $('selectionAnswer').offsetHeight > 0
+    }
     else if (op === 'controls') result = canvasControls()
     else if (op === 'stopLiveAudio') result = liveAudio.stopPlayback(value)
     else if (op === 'perform') {
@@ -1820,6 +1830,18 @@ function event(op, data) {
     case 'state':
       render(data)
       break
+    case 'selectionPreview': {
+      $('selectionPreview').hidden = !data
+      $('selectionOriginal').textContent = data?.original || ''
+      $('selectionAnswer').textContent = data?.answer || ''
+      $('selectionHelp').textContent = !data ? '' : data.model
+        ? pick('Send selected text to ', '发送选中文本给 ', 'Enviar selección a ') + data.model + ' · Control + Option + S'
+        : data.rewrite ? pick('Replace selection', '确认替换选区', 'Reemplazar selección') + ' · Control + Option + R'
+          : data.answer ? pick('Answer', '回答', 'Respuesta') : '…'
+      $('selectionClose').onclick = () => call('selection', null).catch(report)
+      void syncDesktopLayout()
+      break
+    }
     case 'windowClosed':
       document.querySelector('#windowPreview')?.close()
       break

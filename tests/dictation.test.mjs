@@ -15,6 +15,7 @@ function setup() {
     release() {},
     equal: (a, b) => a === b,
     copyAttribute(_, name) {
+      if (name === 'AXSelectedText' && env.original) return { err: 0, kind: 'string', value: env.original }
       const attr = {
         AXFocusedUIElement: { kind: 'element', ref: env.focus },
         AXRole: { kind: 'string', value: 'AXTextField' },
@@ -32,8 +33,25 @@ function setup() {
   }
   env.bind = () =>
     bindInsertion(() => ({ pid: env.pid, area: { x: 0, y: 0, width: 300, height: 200 }, panel: env.panel }), api)
+  env.bindSelection = () =>
+    bindInsertion(() => ({ pid: env.pid, area: { x: 0, y: 0, width: 400, height: 300 } }), api, true)
   return env
 }
+
+test('replacement rechecks exact original and range, even inside the same field', () => {
+  const env = setup()
+  env.selected = 3
+  env.original = 'old'
+  const field = env.bindSelection()
+  assert.equal(field.original, 'old')
+  env.original = 'new'
+  assert.equal(field.insert('overwrite'), false)
+  env.original = 'old'
+  env.cursor++
+  assert.equal(field.insert('overwrite'), false)
+  assert.deepEqual(env.writes, [])
+  field.close()
+})
 
 test('literal PTT bypasses command interpretation and performs one non-cascading local edit', async () => {
   const env = setup()

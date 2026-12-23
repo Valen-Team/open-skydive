@@ -86,10 +86,12 @@ import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
 import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
-import { macScreenLocked } from './macos.mjs'
+import { createMacKeyStateReader, macScreenLocked } from './macos.mjs'
+import { acceleratorToPhysicalKeys } from '../src/shortcuts.mjs'
 import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
 import { PttSession } from './ptt.mjs'
+import { selectionReview } from './selection.mjs'
 import { bindInsertion } from './ax-macos.mjs'
 import { dictionary } from './dictation.mjs'
 import { extractWorkflowDraft, parseWorkflowTrigger } from '../src/workflows.mjs'
@@ -1308,6 +1310,7 @@ const host = {
     }
   },
   cancel(reason) {
+    selection?.close()
     // Retire queued audio too: a question decoded after the correction
     // deadline must not start a new task on an idle session.
     if (reason === 'timeout' && session.task?.awaitingRevision && (mic || ptt.isActive())) stopMic('revision-timeout')
@@ -1641,6 +1644,69 @@ function answerDiscardedQuestion(reason, text) {
   if (reason === 'cancelled') return session.answerDiscardedQuestion(text)
 }
 
+let selection
+function armSelection({ rewrite, instruction }) {
+  selection?.close()
+  const cfg = session.config
+  const owner = control
+  const connection = config
+  if (!canDictate() || cfg.mode !== 'vision' || !['primary', 'alternate', 'chat'].includes(cfg.modelSlot) ||
+      typeof instruction !== 'string' || !instruction.trim() || instruction.length > 1000)
+    throw Error('请在 macOS 开启桌面本地控件读取，使用 Responses 或 Chat 模型并输入问题')
+  const provider = selectModel(connection, cfg.modelSlot)
+  const readKey = 'Control+Alt+S'
+  const replaceKey = 'Control+Alt+R'
+  let timer, registeredRead, registeredReplace
+  const review = selection = selectionReview({
+    instruction, rewrite, provider,
+    bind: () => bindInsertion(() => {
+      if (!canDictate() || owner !== control || cfg !== session.config || connection !== config || selection !== review)
+        throw Error('选区会话已变化')
+      owner.assertDisplay()
+      owner.assertUnlocked()
+      return { pid: owner.driver.foreground(), area: owner.area, panel: win.getBounds() }
+    }, undefined, true),
+    show: async (data, signal) => {
+      send('selectionPreview', data)
+      if (!data.rewrite) return
+      if (!await request('selectionPaint', null, signal)) throw Error('无法确认预览已显示')
+      const reader = createMacKeyStateReader()
+      try {
+        const { keyCode } = acceleratorToPhysicalKeys(replaceKey, 'darwin')
+        while (reader.isKeyDown(keyCode)) await delay(40, signal)
+        signal.throwIfAborted()
+      } finally {
+        reader.close()
+      }
+    },
+    finish: () => {
+      clearTimeout(timer)
+      if (registeredRead) globalShortcut.unregister(readKey)
+      if (registeredReplace) globalShortcut.unregister(replaceKey)
+      selection = null
+      send('selectionPreview', null)
+    },
+  })
+  registeredRead = globalShortcut.register(readKey, () => {
+    void review.read().catch(error => send('error', error.message))
+  })
+  if (!registeredRead) {
+    review.close()
+    throw Error('Control + Option + S 已被占用')
+  }
+  if (rewrite) {
+    registeredReplace = globalShortcut.register(replaceKey, () => {
+      if (!review.apply() && !selection) send('error', '原选区已变化或应用拒绝替换')
+    })
+    if (!registeredReplace) {
+      review.close()
+      throw Error('Control + Option + R 已被占用')
+    }
+  }
+  timer = setTimeout(review.close, 90000)
+  send('selectionPreview', { model: provider.model })
+}
+
 const dictationKey = 'Control+Alt+V'
 let dictationRules, dictationField, fieldTimer
 function canDictate() {
@@ -1883,6 +1949,7 @@ function stopLive(reason = 'closed') {
 }
 
 async function startLive(options = {}) {
+  selection?.close()
   if (options?.consent !== true) throw Error('请先确认实时会话数据共享说明')
   if (session.config.mode === 'qwen-live' && options.provider !== 'qwen') throw Error('当前桌面仅允许千问实时连接')
   const provider = options.provider || 'gemini'
@@ -2448,6 +2515,7 @@ async function configure(options, notify = true) {
 }
 
 async function startMic(options = false) {
+  selection?.close()
   if (session.config.mode === 'qwen-live') throw Error('请在实时会话中选择麦克风输入')
   const inStudio = typeof options === 'object' && options !== null ? options.inStudio === true : options === true
   const isPtt = typeof options === 'object' && options !== null && options.ptt === true
@@ -3286,6 +3354,8 @@ function register() {
             shortcutConflicts,
           }
         }
+        case 'selection':
+          return data ? armSelection(data) : selection?.close()
         case 'dictation':
           if (!data) return disableDictation()
           if (data === 'clear') {
