@@ -1737,7 +1737,13 @@ const turns = new SpeechTurns({
   },
   createFlow(turn) {
     const settings = session.config
-    if (!settings.continuous || !turn.draft || (settings.fastDecision && session.task)) return
+    if (
+      !settings.continuous ||
+      !turn.draft ||
+      !getSpeechPack(activeSpeechConfig().pack).streaming ||
+      (settings.fastDecision && session.task)
+    )
+      return
     startStream(turn)
     return new VoiceFlow({
       config: settings,

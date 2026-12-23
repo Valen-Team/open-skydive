@@ -2529,6 +2529,11 @@ export class Session {
       // the corrected control. Review the actual input even in Turbo.
       const continuing = task.live?.continuation && isInput(a)
       const review = continuing || !!task.checkClick || !!task.targetHint || decision.requiresReview
+      if (decision.policy === 'turbo' && review) {
+        console.warn(
+          `[skydive] turbo-review floor=${decision.safetyFloor || 'policy'} action=${a.name} voice=${Boolean(task.voice)} flow=${Boolean(task.flow)} draftMatch=${!sendContext.draft || sendContext.draft === a.messageReview?.text} prevSend=${Boolean(task.previousSend)} focus=${focus != null}`,
+        )
+      }
       const strictWatch = Boolean(decision.safetyFloor || resolvedRisk === 'unknown')
       if (task.turn) task.turn.strictWatch = strictWatch
       const startApproval = decision.allowGrouped

@@ -681,3 +681,27 @@ test('Dual-brain Turbo enforces crossCheck on clicks, fastDecision low-risk vote
   const delClick = action({ name: 'click', x: 500, y: 500 })
   assert.equal(evaluateApproval(delClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', controlLabel: 'Delete' }).autoAllowed, false)
 })
+
+test('Turbo messageReview allows ordinary send prose notes and Enter-hint labels while still blocking risky send prose', () => {
+  const cfg = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
+  const messageReview = { recipient: '张智雄', text: '晚上好' }
+  for (const raw of [
+    { name: 'click', x: 950, y: 920, messageReview, note: '点击发送按钮把晚上好发送给张智雄' },
+    { name: 'key', key: 'enter', messageReview, expectedEffect: '按回车发送消息给张智雄' },
+    { name: 'click', x: 950, y: 920, messageReview, note: 'Click Send button to send message to Alex' },
+  ]) {
+    const a = action(raw)
+    assert.equal(evaluateApproval(a, cfg, { focus: 'chat', observedLabel: '发送 (Enter)' }).autoAllowed, true)
+  }
+  for (const badNote of [
+    '发送红包给张智雄',
+    'Send money to Alex',
+    '发送给所有人通知',
+    '发送并删除聊天记录',
+    'Send and transfer funds',
+    'Confirm send',
+  ]) {
+    const a = action({ name: 'click', x: 950, y: 920, messageReview, note: badNote })
+    assert.equal(evaluateApproval(a, cfg, { focus: 'chat' }).requiresReview, true, badNote)
+  }
+})
