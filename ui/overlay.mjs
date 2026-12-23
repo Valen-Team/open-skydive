@@ -53,6 +53,20 @@ export function renderControlNumbers(numbersLayer, action) {
     return
   }
   const doc = numbersLayer.ownerDocument ?? globalThis.document
+  if (action.mode === 'grid') {
+    clearControlNumbers(numbersLayer)
+    numbersLayer.dataset.mode = 'grid'
+    for (const { number, left, top, size } of items) {
+      const cell = doc.createElement('div')
+      cell.style.cssText = 'position:absolute;box-sizing:border-box;border:1px solid #2774ed;box-shadow:inset 0 0 0 1px #fffd;display:grid;place-items:center;color:white;font:bold 15px system-ui;text-shadow:0 1px 3px #102a51,0 0 4px #102a51'
+      cell.style.left = left / 10 + '%'
+      cell.style.top = top / 10 + '%'
+      cell.style.width = cell.style.height = size / 10 + '%'
+      cell.textContent = number
+      numbersLayer.append(cell)
+    }
+    return
+  }
   const mode = action.mode === 'disambiguate' ? 'disambiguate' : 'all'
   numbersLayer.replaceChildren()
   numbersLayer.dataset.mode = mode

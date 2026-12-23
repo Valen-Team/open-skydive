@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { planLocal, parseControlNumberCommand } from '../src/local.mjs'
+import { createGrid } from '../desktop/grid.mjs'
 import { quickPlan } from '../src/fast.mjs'
 import { Session } from '../src/session.mjs'
 import { evaluateApproval } from '../src/safety-floor.mjs'
@@ -1099,4 +1100,25 @@ test('Wayland AT-SPI positions are window-relative, so no control numbers are dr
   )
   assert.equal(selected.items.length, 0)
   assert.equal(selected.reason, 'wayland_window_coordinates')
+})
+
+test('grid mode retires the control numbers it replaces before capture', async () => {
+  const h = makeHarness({ observation: saveButton() })
+  await h.session.submit('显示编号')
+  assert.equal(h.session.state.phase, 'done')
+  const owner = { assertDisplay() {} }
+  const grid = createGrid({
+    numbers: h.controller,
+    scope: () => ({ owner, focus: 5000 }),
+    capture: async () => ({}),
+    unchanged: () => true,
+    mark() {},
+    failed: assert.fail,
+  })
+  h.host.gridCommand = grid.command
+  await h.session.submit('显示网格')
+  await h.session.submit('点击编号 1')
+  grid.clear()
+  assert.equal(h.session.state.phase, 'error')
+  assert.equal(h.performed.length, 0)
 })

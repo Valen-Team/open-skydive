@@ -65,6 +65,7 @@ const sources = {
     'gemini-live.mjs',
     'gemini-vision.mjs',
     'global-ptt.mjs',
+    'grid.mjs',
     'goal-check.mjs',
     'incremental.mjs',
     'mac-permissions.mjs',

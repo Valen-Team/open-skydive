@@ -43,6 +43,7 @@ import {
   createLocalAxAccess,
   observeDesktopFrame,
 } from './ax.mjs'
+import { createGrid } from './grid.mjs'
 import { createControlNumberController } from './control-numbers.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
@@ -862,7 +863,22 @@ const inputRecoveryScope = () => ({
   displays: axDisplaysMeta(),
 })
 
+const grid = createGrid({
+  numbers: controlNumbers,
+  scope: () => ({ owner: control, focus: focusToken() }),
+  capture: async signal => visualEvidence(electron.nativeImage, await image(signal)),
+  unchanged: (before, after, point) => !compareEvidence(before, after, point).relevant &&
+    isTargetStable(before, after, point),
+  mark,
+  click: (point, checks) => session.submitActions([{ name: 'click', ...point }], '网格点击', checks),
+  failed: message => { if (!session.task) session.update('error', message) },
+})
+
 const host = {
+  gridCommand(text) {
+    if (!control || session.task || selecting || sharedLive || trayController?.captureBlocked()) return null
+    return grid.command(text)
+  },
   timing,
   focusToken,
   ...(inputVerifier ? {
@@ -988,6 +1004,7 @@ const host = {
     )
   },
   controlNumbers(op, signal) {
+    grid.clear()
     if (op === 'hide') return Promise.resolve(controlNumbers.hide('command'))
     if (op === 'toggle') return controlNumbers.toggle(signal)
     return controlNumbers.show(signal)
@@ -1312,6 +1329,7 @@ const host = {
   },
   cancel(reason) {
     selection?.close()
+    grid.clear()
     endDemo()
     // Retire queued audio too: a question decoded after the correction
     // deadline must not start a new task on an idle session.
@@ -2262,6 +2280,7 @@ function checkDesktopStart() {
 }
 
 async function chooseRegion(options) {
+  grid.clear()
   endDemo()
   if (selecting) return
   checkDesktopStart()
@@ -3252,6 +3271,7 @@ function register() {
           workflowRunner?.cancelPendingParams()
           return { ok: true }
         case 'controlNumbers':
+          grid.clear()
           return session.changeControlNumbers(data?.action)
         case 'openVerifiedSource':
           if (
@@ -3307,6 +3327,7 @@ function register() {
           return await runTrialScroll(session, activeControl, data, capture)
         }
         case 'erase':
+          grid.clear()
           controlNumbers.invalidate('cleared')
           mark({ name: 'clear' })
           break

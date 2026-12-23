@@ -1393,6 +1393,10 @@ export class Session {
     if (!text || text.length > 2500)
       return paused ? this.#answerPaused('clarify', text) : this.stop('请输入 1 到 2500 个字符')
     if (!live && /^(停止|停下|取消|stop|cancel)[。.!！]?$/i.test(text)) return this.stop()
+    if (!live && !this.task && !flow) {
+      const grid = this.host.gridCommand?.(text)
+      if (grid != null) return grid
+    }
     if (paused && /^(继续|resume)[。.!！]?$/i.test(text)) return this.resume()
     if (!live && this.task) {
       const kind = followUpKind(text)
@@ -1574,7 +1578,7 @@ export class Session {
     return this.#startExternal(validated, goal, options)
   }
 
-  #startExternal(pending, goal, { onAccepted, prepare, assertTarget }) {
+  #startExternal(pending, goal, { onAccepted, prepare, assertTarget, checkClick }) {
     if (
       this.config.guide &&
       pending.some((a) => !visibleOnly.has(a.name === 'locate' ? a.gesture : a.name))
@@ -1598,6 +1602,7 @@ export class Session {
       pending,
       prepare,
       assertTarget,
+      checkClick,
       rounds: 1,
       roundLimit: this.roundsPerCheckpoint,
       stepLimit: this.stepsPerCheckpoint,
@@ -2441,7 +2446,7 @@ export class Session {
       // A matching goal cannot prove that the new coordinates point at
       // the corrected control. Review the actual input even in Turbo.
       const continuing = task.live?.continuation && isInput(a)
-      const review = continuing || decision.requiresReview
+      const review = continuing || !!task.checkClick || decision.requiresReview
       const strictWatch = Boolean(decision.safetyFloor || resolvedRisk === 'unknown')
       if (task.turn) task.turn.strictWatch = strictWatch
       const startApproval = decision.allowGrouped
@@ -2475,6 +2480,7 @@ export class Session {
           grouped: startApproval,
           required:
             continuing ||
+            !!task.checkClick ||
             Boolean(decision.safetyFloor) ||
             !decision.allowCountdown ||
             groupReview ||
@@ -2674,7 +2680,7 @@ export class Session {
         }
         signal.throwIfAborted()
         dispatchEpoch = epoch
-      } : undefined
+      } : task.checkClick ? () => task.checkClick(signal) : undefined
       let verifyAx
       if (axClick) {
         const resolved = resolveAxBinding(a, task.axContext)
