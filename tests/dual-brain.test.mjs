@@ -795,7 +795,7 @@ const messageReview = { recipient: 'Alex', text: draft.text }
 const sendClick = { name: 'click', x: 910, y: 920, messageReview }
 const sendEnter = { name: 'key', key: 'enter', messageReview }
 
-async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = false, label = 'Send' } = {}) {
+async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = false, flow = undefined, label = 'Send' } = {}) {
   const performed = [], reviews = [], checked = [], requests = []
   const decide = async ({ input, questions }) => {
     requests.push({ input, question: questions[0] })
@@ -838,7 +838,7 @@ async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = f
     false,
     true,
   )
-  await session.submit('Reply Hello to Alex and send', { voice })
+  await session.submit('Reply Hello to Alex and send', { voice, flow })
   return { performed, reviews, checked, requests, state: session.state }
 }
 
@@ -863,7 +863,7 @@ test('Dual Turbo keeps sends local when the draft or target fails the safety che
   for (const [steps, options] of [
     [[sendClick]],
     [[{ ...draft, text: 'Different' }, sendClick]],
-    [[draft, sendEnter], { voice: true }],
+    [[draft, sendEnter], { voice: true, flow: {} }],
     [[draft, sendClick], { label: 'Delete' }],
     [[draft, { name: 'click', x: sendClick.x, y: sendClick.y }]],
     [[draft, { ...sendClick, messageReview: { ...messageReview, recipient: 'All staff' } }]],

@@ -302,10 +302,9 @@ export function isSendAction(a, ctx) {
 export function assessSafetyFloor(a, ctx = {}) {
   if (!a || typeof a !== 'object') return { blocked: true, reason: 'risk-unknown', message: FLOOR_MESSAGES['risk-unknown'] }
   const isFlow = Boolean(ctx.flow || ctx.workflow)
-  const isVoice = Boolean(ctx.voice)
   const submit = a.name === 'key' && isSubmitKey(a.key)
   const turboSend =
-    Boolean(ctx.allowTurboSend && !isFlow && !isVoice && !ctx.live && !ctx.local && !ctx.external) &&
+    Boolean(ctx.allowTurboSend && !isFlow && !ctx.live && !ctx.local && !ctx.external) &&
     (a.name === 'click' || submit)
   if (a.messageReview) {
     const { recipient, text } = a.messageReview
@@ -449,7 +448,6 @@ export function canUseTurboSend(config, ctx = {}, { ignoreRisk = false } = {}) {
       (ignoreRisk || ctx.risk !== 'unknown') &&
       !ctx.local &&
       !ctx.external &&
-      !ctx.voice &&
       !ctx.live &&
       !isFlow,
   )
@@ -485,7 +483,7 @@ export function evaluateApproval(a, config, ctx = {}) {
   // Stage ②: Unwaivable safety floor across all three policies.
   // Session-only Turbo permits ordinary message sends while still enforcing
   // password/secret, terminal, protected, destructive, payment, publish and auth gates.
-  // Workflow replays (flow: true) and voice-triggered flows NEVER receive Turbo auto-send.
+  // Workflow replays / streaming voice flows (flow: true) and live sessions NEVER receive Turbo auto-send.
   const floor = assessSafetyFloor(a, { ...ctx, flow: isFlow, allowTurboSend })
   if (floor.blocked) {
     return {

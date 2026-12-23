@@ -509,11 +509,12 @@ test('smart mode and dual brain cannot authorize Enter without a current search 
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', focusName: 'Feishu' }).requiresReview, false)
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'term', focusName: 'Terminal' }).requiresReview, true)
     assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', sensitiveFocused: true }).requiresReview, true)
-    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true }).requiresReview, true)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true }).requiresReview, false)
+    assert.equal(evaluateApproval(press, turboCfg, { focus: 'chat', voice: true, flow: true }).requiresReview, true)
   }
 })
 
-test('only focused, typed Single desktop vision sessions can auto-send in explicit Turbo', () => {
+test('only focused, completed desktop vision sessions can auto-send in explicit Turbo', () => {
   const config = { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo' }
   const messageReview = { recipient: 'Alex', text: 'See you soon' }
   const click = { name: 'click', x: 100, y: 50 }
@@ -530,12 +531,13 @@ test('only focused, typed Single desktop vision sessions can auto-send in explic
     const a = action(raw)
     const check = (options, extra) => evaluateApproval(a, { ...config, ...options }, { ...ctx, ...evidence, ...extra })
     assert.equal(check().autoAllowed, true)
+    assert.equal(check({}, { voice: true }).autoAllowed, true)
     for (const options of [
       { askPolicy: 'always' }, { askPolicy: 'smart' }, { brain: 'dual' },
       { mode: 'local' }, { guide: true }, { askPolicy: null, turbo: true },
     ]) assert.equal(check(options).requiresReview, true, JSON.stringify(options))
     for (const extra of [
-      { voice: true }, { flow: true }, { local: true }, { external: true }, { crossCheck: true },
+      { voice: true, flow: true }, { live: true }, { flow: true }, { local: true }, { external: true }, { crossCheck: true },
       { focus: null }, { focusName: 'Terminal' }, { sensitiveFocused: true }, { protectedHit: true },
       { risk: 'unknown' }, { risk: 'needs_review' },
     ]) assert.equal(check({}, extra).requiresReview, true, JSON.stringify(extra))
@@ -673,8 +675,9 @@ test('Dual-brain Turbo enforces crossCheck on clicks, fastDecision low-risk vote
   // Blocked if risk is unknown or needs_review!
   assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'unknown' }).autoAllowed, false)
   assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'needs_review' }).autoAllowed, false)
-  // Voice sends and destructive actions still blocked even with crossCheck + risk:'low'!
-  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true }).autoAllowed, false)
+  // Completed voice sends are allowed under explicit Turbo, while streaming voice flows and destructive actions stay blocked.
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true }).autoAllowed, true)
+  assert.equal(evaluateApproval(sendClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', voice: true, flow: true }).autoAllowed, false)
   const delClick = action({ name: 'click', x: 500, y: 500 })
   assert.equal(evaluateApproval(delClick, dualFastTurbo, { focus: 'chat', crossCheck: true, risk: 'low', controlLabel: 'Delete' }).autoAllowed, false)
 })
