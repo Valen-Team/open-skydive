@@ -277,6 +277,62 @@ for (const provider of ['Gemini', 'OpenAI']) {
     assert.equal(live.liveGoal.snapshot(), undefined)
   })
 
+  async function correctSelection(t, correction) {
+    const fixture = await connect(t, provider)
+    const { live, session, say, propose, events } = fixture
+    await say('选择已完成')
+    await propose('original', '点击已完成')
+    assert.equal(session.state.phase, 'review')
+    const previous = session.state.id
+    live.interrupt()
+    await say('等一下，刚才点了什么？')
+    await propose('question', '点击已完成')
+    assert.deepEqual(events, ['proposal original', 'silence'])
+    await say(correction)
+    const paused = live.status().paused
+    if (provider === 'Gemini') live.pushAudio(new Float32Array(1600))
+    await say('继续')
+    return { ...fixture, previous, paused }
+  }
+
+  for (const [correction, goal] of [
+    ['Use Active instead', 'Click Active'],
+    ['改成进行中', '点击进行中'],
+    ['换成进行中', '点击进行中'],
+  ]) {
+    test(`${provider} reviews only the revised selection after "${correction}"`, async (t) => {
+      // Try each target first, with its own call ID and current frame.
+      const stale = await correctSelection(t, correction)
+      await stale.propose('obsolete', '点击已完成')
+      assert.deepEqual(stale.events, ['proposal original', 'silence'])
+
+      const { session, paused, previous, propose, events, settled } = await correctSelection(t, correction)
+      assert.equal(paused.goal, correction)
+      const revised = [{ name: 'click', x: 700, y: 200 }]
+      session.config.askPolicy = 'turbo'
+      await propose('fresh', goal, revised)
+      assert.equal(session.state.phase, 'review')
+      assert.notEqual(session.state.id, previous)
+      session.review(previous, true)
+      await tick()
+      assert.deepEqual(events, ['proposal original', 'silence', 'proposal fresh'])
+      session.review(session.state.id, true)
+      assert.deepEqual((await settled()).executedActions, revised)
+      await tick()
+      await propose('repeat', goal)
+      assert.deepEqual(events, ['proposal original', 'silence', 'proposal fresh', 'click'])
+    })
+  }
+
+  test(provider + ' asks for a clear replacement instead of resuming the old selection', async (t) => {
+    for (const correction of ['改成', '换成', '改成哪个？', '换成那个', '不对']) {
+      const { live, propose, events } = await correctSelection(t, correction)
+      await propose('obsolete', '点击已完成')
+      assert.equal(live.status().paused?.unclearIntent, true, correction)
+      assert.deepEqual(events, ['proposal original', 'silence', '请重新说明目标'])
+    }
+  })
+
   test(provider + ' can continue after confirming only an intermediate step', async (t) => {
     const { session, live, say, propose, events, settled, speak } = await connect(t, provider)
     await say('Choose Completed')
@@ -403,6 +459,43 @@ test('OpenAI cannot finish a response started during a question as the continuat
   await socket.deliver({ type: 'response.done', response: { id: 'question', status: 'completed', output } })
   assert.deepEqual(events, ['proposal old', 'silence'])
 })
+
+// Same interruption and follow-up as #179. Gemini can omit "finished"
+// while the user is still speaking. There is NO silence between parts.
+for (const [prefix, suffix, candidate, allow] of [
+  ['改成', '进行中', '点击进行中', true],
+  ['换成', '进行中', '点击进行中', true],
+  ['改成进行', '中', '点击进行中', true],
+  ['改成进行', '中', '点击进行', false],
+  ['Actually', ', select Active', 'Click Active', true],
+]) {
+  for (const samples of [1279, 1280, 1600]) {
+    test(`#179 Gemini "${prefix}|${suffix}" with ${samples} samples: ${allow ? 'review' : 'reject'} "${candidate}"`, async (t) => {
+      const { live, say, propose, events, socket, commit, session } = await connect(t, 'Gemini')
+      await say('选择已完成')
+      await propose('original', '点击已完成')
+      assert.equal(session.state.phase, 'review')
+      live.interrupt()
+      await say('等一下，刚才点了什么？')
+      await propose('question', '点击已完成')
+      assert.deepEqual(events, ['proposal original', 'silence'])
+
+      await commit()
+      const part = (text) => socket.deliver({ serverContent: { inputTranscription: { text } } })
+      await part(prefix)
+      live.pushAudio(new Float32Array(samples).fill(0.25))
+      await part(suffix)
+      const paused = live.status().paused
+      live.pushAudio(new Float32Array(1600))
+      await say('继续')
+      await propose('candidate', candidate)
+      const trace = JSON.stringify({ paused, events, phase: session.state.phase })
+      assert.equal(events.includes('proposal candidate'), allow, trace)
+      if (allow) assert.equal(session.state.phase, 'review', trace)
+      assert.equal(events.includes('click'), false, trace)
+    })
+  }
+}
 
 for (const finished of [true, undefined]) {
   test(`Gemini joins an unmarked correction before a separate Continue (finished=${finished})`, async (t) => {

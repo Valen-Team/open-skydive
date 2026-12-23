@@ -2,12 +2,15 @@ import { goalCorrection, newTask } from '../../src/session.mjs'
 import { questionKind } from '../../src/paused-questions.mjs'
 import { isSensitiveLabel } from '../../src/safety-floor.mjs'
 import { containsSecretOrSensitive } from '../../src/workflows.mjs'
+import { voiceLabel } from '../voice-intent.mjs'
 import { LiveFollowUpGuard } from './follow-up.mjs'
 import { isLiveInput } from './tools.mjs'
 
 export const CONTINUATION_POLICY =
   ' After interruption wait for explicit continuation. Use a new frame and call ID. ' +
   'For the goal repeat the user’s request or latest corrected target. Never repeat a completed or uncertain input.'
+
+export const continuation = /^(?:continue|resume|继续)[.!。！]?$/i
 
 function summary(text) {
   if (isSensitiveLabel(text) || containsSecretOrSensitive(text)) return '[redacted]'
@@ -19,7 +22,7 @@ function summary(text) {
 // Coordinates and the actual control still need review on the new frame.
 function target(text) {
   return text.trim().toLowerCase().replace(/[.!。！]+$/, '')
-    .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成)/, '')
+    .replace(/^(?:(?:use|choose|select|pick|click)\s+|点击|选择|改成|换成)/, '')
     .replace(/\s+instead$/, '').replace(/^["“]|["”]$/g, '').trim()
 }
 
@@ -56,7 +59,8 @@ export class LiveGoal {
     this.paused = false
     this.pendingSpeech = null
     this.turnEnded = false
-    this.revision = ''
+    // null keeps the original goal. An empty correction needs a replacement.
+    this.revision = null
     this.scope = null
     this.readyToContinue = false
     this.completed = false
@@ -74,10 +78,13 @@ export class LiveGoal {
         this.goal = summary(replacement[1])
         return true
       }
-      if (!/^(?:continue|resume|继续)[.!。！]?$/i.test(text)) {
+      if (!continuation.test(text)) {
         const edit = goalCorrection(text)
-        if (edit && !questionKind(edit)) {
+        if (edit !== undefined && !questionKind(edit)) {
           this.revision = summary(edit)
+        } else if (/^(?:改成|换成)/.test(text)) {
+          // A paused selection can be revised with just a control label.
+          this.revision = !questionKind(text) && voiceLabel('点击' + target(text)) ? summary(text) : ''
         }
         return false
       }
@@ -85,11 +92,12 @@ export class LiveGoal {
         handlers.onError?.('上次输入结果不确定，请先核对，再下达新指令')
         return false
       }
-      if ((this.revision || this.goal) === '[redacted]') {
-        handlers.onError?.('已隐藏上次输入内容，请重新说明目标')
+      const expected = this.revision ?? this.goal
+      if (!expected || expected === '[redacted]') {
+        handlers.onError?.(expected ? '已隐藏上次输入内容，请重新说明目标' : '请重新说明目标')
         return false
       }
-      if (this.confirmedTarget === target(this.revision || this.goal)) return false
+      if (this.confirmedTarget === target(expected)) return false
       this.readyToContinue = true
       return true
     }
@@ -108,7 +116,7 @@ export class LiveGoal {
     if (!this.readyToContinue || !frame.reliable) return false
     if (this.scope && (frame.displayId !== this.scope.displayId ||
         frame.regionKey !== this.scope.regionKey || frame.focusToken !== this.scope.focusToken)) return false
-    const expected = this.revision || this.goal
+    const expected = this.revision ?? this.goal
     const label = target(expected)
     if (!label || label === '[redacted]' || target(entry.goal) !== label) return false
     if (entry.actions.some((a) => a.name === 'type' && a.text.trim().toLowerCase() !== label))
@@ -147,7 +155,7 @@ export class LiveGoal {
       this.confirmedTarget = this.goal === '[redacted]' ? null : target(summary(entry.goal))
       if (!entry.continuation) return
       if (this.revision) this.goal = this.revision
-      this.revision = ''
+      this.revision = null
       this.paused = false
       this.completed = true
     }
@@ -171,7 +179,7 @@ export class LiveGoal {
 
   pausedState() {
     if (!this.paused || this.readyToContinue) return null
-    const label = this.revision || this.goal
+    const label = this.revision ?? this.goal
     return {
       active: true,
       reason: this.uncertain ? 'interrupted_in_flight' : 'interrupted',
@@ -179,7 +187,7 @@ export class LiveGoal {
       pendingAction: this.pendingAction,
       wasSpeaking: this.wasSpeaking,
       uncertain: this.uncertain,
-      unclearIntent: label === '[redacted]',
+      unclearIntent: !label || label === '[redacted]',
     }
   }
 

@@ -1,4 +1,4 @@
-import { CONTINUATION_POLICY, LiveGoal, panelRevision } from './interruption.mjs'
+import { CONTINUATION_POLICY, LiveGoal, continuation, panelRevision } from './interruption.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { questionKind } from '../../src/paused-questions.mjs'
 import { visibleOnly } from '../../src/actions.mjs'
@@ -402,6 +402,9 @@ export class LiveSession {
             this.liveGoal.readyToContinue = false
           }
         }
+      } else if (speech.samplesAfterEdit !== undefined) {
+        // A provisional edit can still be part of the same utterance.
+        speech.samplesAfterEdit += samples.length
       }
     } else {
       this.bargeInSamples = 0
@@ -623,7 +626,10 @@ export class LiveSession {
     // Gemini can omit finished even on a single transcript. Apply it now,
     // but keep a bounded prefix in case the next event completes the phrase.
     const pending = goal.pendingSpeech
-    text = (pending?.text ?? '') + text
+    // Without silence, only a separate Continue backed by fresh audio
+    // can discard the prefix of an unmarked correction.
+    const separate = pending?.samplesAfterEdit >= BARGE_IN_MIN_SAMPLES && continuation.test(text.trim())
+    if (!separate) text = (pending?.text ?? '') + text
     goal.pendingSpeech = null
     if (goal.paused && text.length > 200) return
     if (finished === false) {
@@ -638,10 +644,9 @@ export class LiveSession {
       this.#advanceTurn()
       this.handlers.onFreshFrame?.()
     } else if (finished === undefined && (goal.paused ? goal.revision : goal.goal) !== '[redacted]') {
-      // A handled edit or question can be followed by a separate command
-      // even when Gemini omits the final marker and no quiet PCM was sent.
-      const handled = goal.paused && (goal.revision !== revision || questionKind(text))
-      goal.pendingSpeech = { text: text.slice(0, 200), ended: pending?.ended || Boolean(handled) }
+      const question = goal.paused && questionKind(text)
+      goal.pendingSpeech = { text: text.slice(0, 200), ended: pending?.ended || Boolean(question) }
+      if (goal.paused && goal.revision !== revision) goal.pendingSpeech.samplesAfterEdit = 0
     }
     this.#emitState()
   }
