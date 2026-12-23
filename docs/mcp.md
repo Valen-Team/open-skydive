@@ -7,7 +7,13 @@ For agent-guided setup that reviews configuration and permissions before writing
 ## Source checkout vs packaged desktop app
 
 - **Source checkout (`desktop/mcp.mjs`)**: Requires **Node.js 22.12+**. Provides the stdio MCP server plus `--status` and `--print-config <claude|codex|cursor|opencode>`. Running the desktop app from the current source tree (`npm start`) also includes the opt-in Settings auto-discovery toggle (`bridge.json`).
-- **Packaged desktop installers (`Open Skydive.app`, Windows `.exe`, Linux `.deb`/`.tar.gz`)**: Do **not** bundle `desktop/mcp.mjs` or `skills/`. Run `node /path/to/open-skydive/desktop/mcp.mjs` from a source checkout. Desktop v0.6.2 adds opt-in local auto-discovery (`bridge.json`). For v0.6.0–v0.6.1, set matching `SKYDIVE_MCP_PORT` and `SKYDIVE_MCP_TOKEN` in both processes.
+- **Installers built from this revision** include a bridge-only stdio server. Launch the installed executable with `--skydive-mcp`. No checkout or separate Node installation is required. Older installers through v0.6.4 need the source CLI above.
+
+### Connect a client from the installed app
+
+1. In Single, type `/mcp` and select [Codex](https://developers.openai.com/codex/mcp/) or [Cursor](https://cursor.com/docs/context/mcp). Preview the file path and the exact Open Skydive entry. Confirm **Register** to update `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) or `~/.cursor/mcp.json`. Restart the client.
+2. Separately enable local MCP auto-discovery in Settings and share an area. Screen requests fail while disconnected, including the first connection. Visual tools can send images to the configured endpoint. Desktop approvals still apply.
+3. Run `/mcp` again for the same client, preview **Remove**, confirm and restart the client. Disable discovery to stop sharing immediately. Modified entries, unsupported TOML and nonstandard JSON may require manual edits. Other servers stay in place.
 
 ## Check status & generate client config
 

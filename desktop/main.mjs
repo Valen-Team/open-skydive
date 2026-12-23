@@ -23,6 +23,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import { appPreferences, bindPreferences } from './app-preferences.mjs'
+import { clientCommand, registration } from './mcp-clients.mjs'
 import { createSetup } from './setup.mjs'
 import { probeConnection } from './probe.mjs'
 import { createCodexBootstrapController } from './codex-bootstrap.mjs'
@@ -911,6 +912,28 @@ async function managePreferences(text) {
     message: active.app + ' · ' + notes.length + '/5',
     detail: notes.map((note, i) => (i + 1) + '. ' + note).join('\n') || '/prefs add …',
   })
+}
+
+async function manageMcp(client) {
+  if (!app.isPackaged) throw Error('请使用安装版，源码模式请运行 npm run mcp -- --print-config codex')
+  if (!client) {
+    const { response } = await dialog.showMessageBox(win, {
+      message: 'MCP · 选择客户端', buttons: ['Cancel', 'Codex', 'Cursor'], defaultId: 0, cancelId: 0,
+    })
+    if (!response) return
+    client = response === 1 ? 'codex' : 'cursor'
+  }
+  const change = registration(client, clientCommand(process.execPath, process.env))
+  const verb = change.remove ? 'Remove' : 'Register'
+  const { response } = await dialog.showMessageBox(win, {
+    message: verb + ' · Open Skydive MCP · ' + client,
+    detail: change.path + '\n\n' + change.diff + '\n\n仅通过桌面共享桥接。视觉验证可发送图片到配置的模型服务。请重启客户端使配置生效。',
+    buttons: ['Cancel', verb], defaultId: 0, cancelId: 0,
+  })
+  if (response === 1) {
+    change.apply()
+    await dialog.showMessageBox(win, { message: client + ' · 配置已更新，请重启客户端。桌面桥接需在设置中单独开启。' })
+  }
 }
 
 const host = {
@@ -3309,6 +3332,10 @@ function register() {
           if (typeof data === 'string' && /^\s*\/undo\b/i.test(data)) {
             if (data.trim().toLowerCase() !== '/undo' || op !== 'submit') throw Error('请输入 /undo')
             return await undoLast()
+          }
+          if (typeof data === 'string' && /^\s*\/mcp\b/i.test(data)) {
+            if (op !== 'submit' || session.task || sharedLive) throw Error('请先结束当前任务或实时会话')
+            return await manageMcp(data.trim().slice(4).trim().toLowerCase())
           }
           if (typeof data === 'string' && /^\s*\/prefs\b/i.test(data)) return await managePreferences(data)
           if (typeof data === 'string' && /^\s*\/(?:watch|提醒)/i.test(data)) {

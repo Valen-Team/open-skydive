@@ -198,7 +198,7 @@ export function verifyAppDir(
   const pkgPath = checkFile(join(appRoot, 'package.json'))
   if (pkgPath) {
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    if (pkg.version !== version || pkg.main !== 'desktop/main.mjs') {
+    if (pkg.version !== version || pkg.main !== 'desktop/start.mjs') {
       issues.push(`staged package.json mismatch (version=${pkg.version}, main=${pkg.main})`)
     }
   }

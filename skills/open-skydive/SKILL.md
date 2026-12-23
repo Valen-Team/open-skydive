@@ -12,7 +12,7 @@ Use this skill when a user wants to connect a coding agent (Claude Code, Codex, 
 Always distinguish these two artifacts before giving commands:
 
 - **Source checkout (`desktop/mcp.mjs`)**: Zero-dependency stdio MCP server requiring **Node.js 22.12+**. Provides the stdio server plus `--status` and `--print-config <claude|codex|cursor|opencode>`. Running the desktop app from the current source tree (`npm start`) also includes the opt-in Settings auto-discovery toggle (`bridge.json`).
-- **Packaged desktop installer (`Open Skydive.app`, Windows `.exe`, Linux `.deb`/`.tar.gz`)**: **Does not bundle `desktop/mcp.mjs` or `skills/`**. Run `node /path/to/open-skydive/desktop/mcp.mjs` from a source checkout. Desktop v0.6.2 adds opt-in local auto-discovery (`bridge.json`). For v0.6.0–v0.6.1, set matching `SKYDIVE_MCP_PORT` and `SKYDIVE_MCP_TOKEN` in both processes.
+- **Installers built from this revision** bundle a bridge-only stdio server under `--skydive-mcp`. Use `/mcp` in Single to preview registration or removal for Codex or Cursor, then restart that client. Enable local auto-discovery separately. The status and config-printing commands below require the source CLI, which older installers through v0.6.4 also require.
 
 ## 1. Check Status First (Read-Only)
 

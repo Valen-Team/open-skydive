@@ -1031,7 +1031,7 @@ export function createMcpServer({
     return executeMessage(msg, signal)
   }
 
-  function startStdio(input = process.stdin, output = process.stdout) {
+  function startStdio(input = process.stdin, output = process.stdout, onDrained) {
     const rl = createInterface({ input, crlfDelay: Infinity })
     const stdioAbort = new AbortController()
     let queue = Promise.resolve()
@@ -1045,7 +1045,10 @@ export function createMcpServer({
       output.off?.('close', onOutputClose)
     }
     const maybeCleanup = () => {
-      if (rlClosed && active === 0 && writing === 0 && !closed) cleanupListeners()
+      if (rlClosed && active === 0 && writing === 0 && !closed) {
+        cleanupListeners()
+        onDrained?.()
+      }
     }
     const shutdown = (reason, detach = false) => {
       if (detach) cleanupListeners()
@@ -1055,6 +1058,7 @@ export function createMcpServer({
       stdioAbort.abort(err)
       abortPending(err)
       rl.close()
+      onDrained?.()
     }
     const onOutputError = (err) => {
       shutdown(err, false)
@@ -1336,7 +1340,7 @@ export function formatClientConfig(client, { scriptPath } = {}) {
     '# Enable Settings -> Speech and action options -> Allow local MCP auto-discovery,',
     '# or pass explicit SKYDIVE_MCP_PORT and SKYDIVE_MCP_TOKEN environment variables (env takes priority; required for published v0.6.0-v0.6.1 installers).',
     '# Packaging note: desktop/mcp.mjs runs from a source checkout (Node.js 22.12+);',
-    '# packaged desktop installers do not bundle desktop/mcp.mjs but can connect via the same local bridge.',
+    '# packaged desktop installers built from this revision offer --skydive-mcp for bridge-only operation.',
   ].join('\n')
 
   if (key === 'claude') {
