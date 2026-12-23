@@ -1818,24 +1818,7 @@ export class Session {
           task.pending = []
           this.host.discardPlan?.(task)
           if (error.reason === 'focus') {
-            const lastAct = task.history.at(-1)
-            const maySwitchApp =
-              !task.live &&
-              !task.flow &&
-              !task.workflow &&
-              !task.launchFocusRetried &&
-              task.inputAt != null &&
-              performance.now() - task.inputAt <= 3500 &&
-              lastAct != null &&
-              (lastAct.name === 'click' ||
-                lastAct.name === 'doubleClick' ||
-                (lastAct.name === 'key' && lastAct.key === 'enter' && !lastAct.messageReview))
-            if (maySwitchApp) {
-              task.launchFocusRetried = true
-              await delay(280, controller.signal)
-              if (controller.signal.aborted) return
-              continue
-            }
+            // A recent click or Enter cannot establish which app took focus.
             const acted = !cfg.dryRun && task.history.some(isInput)
             settleLiveTask(
               task,
@@ -2602,11 +2585,6 @@ export class Session {
       // the corrected control. Review the actual input even in Turbo.
       const continuing = task.live?.continuation && isInput(a)
       const review = continuing || !!task.checkClick || !!task.targetHint || decision.requiresReview
-      if (decision.policy === 'turbo' && review) {
-        console.warn(
-          `[skydive] turbo-review floor=${decision.safetyFloor || 'policy'} action=${a.name} voice=${Boolean(task.voice)} flow=${Boolean(task.flow)} draftMatch=${!sendContext.draft || sendContext.draft === a.messageReview?.text} prevSend=${Boolean(task.previousSend)} focus=${focus != null}`,
-        )
-      }
       const strictWatch = Boolean(decision.safetyFloor || resolvedRisk === 'unknown')
       if (task.turn) task.turn.strictWatch = strictWatch
       const startApproval = decision.allowGrouped
@@ -2991,7 +2969,6 @@ export class Session {
         }
       }
       task.validationFeedback = null
-      task.launchFocusRetried = false
       if (focus != null) Object.defineProperty(a, actionFocus, { value: focus, enumerable: false, configurable: true })
       task.history.push(a)
       task.spentSteps = (task.spentSteps ?? 0) + 1

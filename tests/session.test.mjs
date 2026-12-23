@@ -4082,6 +4082,16 @@ test('transient voice hold released while perform() unwinds its abort still paus
   })
 })
 
+function approveEachReview(session) {
+  const reviews = []
+  session.publish = (state) => {
+    if (state.phase !== 'review') return
+    reviews.push(state)
+    queueMicrotask(() => session.review(state.id, true))
+  }
+  return reviews
+}
+
 test('repeated-click detection is scoped per foreground app so multi-app chat workflows can reuse composer/send coordinates', async () => {
   let activeApp = 'Feishu'
   const performed = []
@@ -4108,7 +4118,9 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
     },
     { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
   )
+  const reviews = approveEachReview(session)
   await session.submit('打开飞书和京me分别给张智雄发送晚上好', { voice: true })
+  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['晚上好', '晚上好'])
   assert.equal(session.state.phase, 'done')
   assert.deepEqual(performed, [
     ['Feishu', 'click'],
@@ -4121,9 +4133,8 @@ test('repeated-click detection is scoped per foreground app so multi-app chat wo
   ])
 })
 
-test('completed offline voice tasks can re-focus composer, send multiple messages in the same chat, scroll repeatedly, and compose 3-line shift+enter drafts in Turbo', async () => {
+test('offline voice tasks can re-focus the composer, confirm each send and compose multiline drafts in Turbo', async () => {
   const performed = []
-  const reviews = []
   const steps = [
     [{ name: 'scroll', dy: -400, note: '上翻查看历史，尚未发送' }],
     [{ name: 'scroll', dy: -400, note: '继续上翻，尚未发送' }],
@@ -4155,12 +4166,11 @@ test('completed offline voice tasks can re-focus composer, send multiple message
     },
     { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
   )
-  session.publish = (s) => {
-    if (s.phase === 'review') reviews.push(s)
-  }
+  const reviews = approveEachReview(session)
   await session.submit('在飞书发两条消息然后输入三行草稿', { voice: true })
   assert.equal(session.state.phase, 'done')
-  assert.equal(reviews.length, 0)
+  assert.deepEqual(reviews.flatMap((s) => s.messageReview?.text ?? []), ['消息一', '消息二'])
+  assert.ok(reviews.every((s) => !s.countdownMs && !s.taskReview))
   assert.deepEqual(performed, [
     'scroll', 'scroll', 'scroll',
     'click', 'type', 'click',
@@ -4170,56 +4180,33 @@ test('completed offline voice tasks can re-focus composer, send multiple message
   ])
 })
 
-test('a delayed app-launch focus transition after Enter or click replans once on the new window instead of pausing, while a second focus hijack still pauses', async () => {
-  let focus = 'Finder'
-  let planCalls = 0
-  const performed = []
-  const { session } = harness(
-    {
-      focusToken: () => focus,
-      focusName: () => focus,
-      async plan(task) {
-        planCalls++
-        await task.observeAfterInput(async () => `${focus}-${planCalls}`, String)
-        if (planCalls === 1) return [{ name: 'key', key: 'enter' }]
-        if (planCalls === 2) {
-          // Simulate newly launched app taking foreground focus right after Enter.
-          focus = 'Calculator'
-          throw new StalePlan('focus')
-        }
-        if (planCalls === 3) return [{ name: 'type', text: '256*384' }]
-        return [done]
+test('a stale focus after Enter, click or double-click pauses before typing into an unexpected app', async () => {
+  for (const first of [{ name: 'key', key: 'enter' }, click, { ...click, name: 'doubleClick' }]) {
+    let focus = 'Finder'
+    let calls = 0
+    const { session, actions } = harness(
+      {
+        focusToken: () => focus,
+        focusName: () => focus,
+        async plan(task) {
+          calls++
+          await task.observeAfterInput(async () => `${focus}-${calls}`, String)
+          if (calls === 1) return [first]
+          if (calls === 2) {
+            focus = 'Messages'
+            throw new StalePlan('focus')
+          }
+          return calls === 3 ? [{ name: 'type', text: '256*384' }] : [done]
+        },
       },
-      perform(a) {
-        performed.push([focus, a.name, a.key || a.text])
-      },
-    },
-    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
-  )
-  await session.submit('打开计算器算 256*384', { voice: true })
-  assert.equal(session.state.phase, 'done')
-  assert.deepEqual(performed, [
-    ['Finder', 'key', 'enter'],
-    ['Calculator', 'type', '256*384'],
-  ])
-
-  // A second consecutive focus change without a new app-launch action still pauses safely.
-  let hijackCalls = 0
-  const hijack = harness(
-    {
-      focusToken: () => focus,
-      focusName: () => focus,
-      async plan(task) {
-        hijackCalls++
-        await task.observeAfterInput(async () => `h-${hijackCalls}`, String)
-        if (hijackCalls === 1) return [{ name: 'key', key: 'enter' }]
-        throw new StalePlan('focus')
-      },
-    },
-    { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
-  )
-  await hijack.session.submit('打开计算器', { voice: true })
-  assert.equal(hijack.session.state.phase, 'paused')
-  assert.match(hijack.session.state.text, /目标窗口已切换/)
-  assert.equal(hijackCalls, 3)
+      { desktop: true, mode: 'vision', brain: 'single', askPolicy: 'turbo', quick: false },
+    )
+    approveEachReview(session)
+    await session.submit('打开计算器算 256*384', { voice: true })
+    assert.equal(session.state.phase, 'paused')
+    assert.match(session.state.text, /目标窗口已切换/)
+    assert.equal(calls, 2)
+    assert.deepEqual(actions, [first])
+    session.stop()
+  }
 })

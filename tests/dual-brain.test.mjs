@@ -863,6 +863,8 @@ test('Dual Turbo keeps sends local when the draft or target fails the safety che
   for (const [steps, options] of [
     [[sendClick]],
     [[{ ...draft, text: 'Different' }, sendClick]],
+    [[draft, sendEnter], { voice: true }],
+    [[draft, sendClick], { voice: true }],
     [[draft, sendEnter], { voice: true, flow: {} }],
     [[draft, sendClick], { label: 'Delete' }],
     [[draft, { name: 'click', x: sendClick.x, y: sendClick.y }]],

@@ -210,7 +210,7 @@ test('Combo 2: Gemini Vision, loopback local model, and Codex routes obey askPol
     )
     session.config = { ...defaults, desktop: true, mode: 'vision', modelSlot: 'codex', askPolicy: 'turbo', turbo: true }
     session.observeFocus('win-mail')
-    const run = session.submit('send email', { voice: true, flow: { hold: false, cancel() {} } })
+    const run = session.submit('send email', { voice: true })
     for (let i = 0; i < 40 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 5))
     assert.equal(session.state.phase, 'review')
     assert.equal(executed.length, 0)
