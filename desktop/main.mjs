@@ -1,4 +1,3 @@
-import { parseBudget } from '../src/activity.mjs'
 import { createHash } from 'node:crypto'
 import { maintainWindowsPanel, raiseWindowsPanel } from './windows.mjs'
 import { createWindowsInputVerifier } from './windows-input-verifier.mjs'
@@ -31,6 +30,7 @@ import { cancelCodexLogin, closeCodexRuntime, readCodexStatus, setCodexUserDataD
 import { discoverLocalModels } from './local-discovery.mjs'
 import { SpeechPool } from './speech-pool.mjs'
 import electron from 'electron'
+import { parseBudget } from '../src/activity.mjs'
 import { viewport } from '../src/viewport.mjs'
 import { createVoiceTest } from '../src/voice-test.mjs'
 import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs'
