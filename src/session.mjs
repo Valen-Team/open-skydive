@@ -844,7 +844,10 @@ export class Session {
     if (phase === 'paused' && this.config.reviseGoal && canReviseTask(this.task) && !this.task.walkthrough)
       extra.canRevise = true
     this.task?.activity.change(phase, extra.kind)
-    if (this.task && ['done', 'error', 'idle'].includes(phase)) extra.report = this.task.activity.report()
+    if (this.task && ['paused', 'done', 'error', 'idle'].includes(phase)) {
+      this.task.activity.interruptStep()
+      extra.report = this.task.activity.report()
+    }
     if (this.task?.approvedFocus != null && this.state.approvedApp) extra.approvedApp = this.state.approvedApp
     this.state = { phase, text, step: this.task?.history.length ?? 0, ...extra }
     this.publish(this.state)
@@ -1131,6 +1134,8 @@ export class Session {
         return
       }
       // The effect is visible. Retire the old action without dispatching it again.
+      const recovered = task.activity.timeline.at(-1)
+      if (recovered?.kind === 'type') recovered.outcome = 'verified'
       task.history.push(interrupted.action)
       task.spentSteps = (task.spentSteps ?? 0) + 1
       task.recoveredVerified = true
@@ -1234,6 +1239,7 @@ export class Session {
           : this.task?.localControlAction && a.note
             ? describe(a) + ' · ' + a.note
             : describe(a)
+      if (!backgroundApproval && !recoveryApproval) this.task?.activity.propose?.(a.name)
       this.update('review', title, {
         id,
         review: a.review || reviewReason || '',
@@ -1505,6 +1511,10 @@ export class Session {
     }
     // A local follow-up can only use the immediately preceding scroll. Never
     // include its direction or timestamp in the task given to a model planner.
+    if (revisions) {
+      prev.activity.interruptStep()
+      this.task.activity.timeline = prev.activity.report().timeline
+    }
     return this.advance(previous)
   }
 
@@ -1649,6 +1659,7 @@ export class Session {
       } catch (error) {
         if (controller.signal.aborted) return
         if (error instanceof StalePlan && !task.inputInFlight) {
+          task.activity.interruptStep()
           if (task.turn) {
             this.host.timing?.('planInterrupted', task.turn.started)
             this.host.timing?.('invalidated' + error.reason, task.turn.started)
@@ -2680,6 +2691,7 @@ export class Session {
           checkProtectedDrag: (start, end) => ctx.hitsProtectedDrag(start, end),
         }
       }
+      const stepRecord = task.activity.dispatch(a.name)
       if (a.name === 'wait') await delay(a.ms, signal)
       else if (cfg.dryRun && typeof this.host.perform !== 'function' && !visibleOnly.has(a.name)) {
         if (a.x != null && a.y != null) {
@@ -2749,6 +2761,7 @@ export class Session {
         }
       }
       signal.throwIfAborted()
+      stepRecord.outcome = cfg.dryRun ? 'previewed' : 'executed'
       if (a.name === 'scroll' && !cfg.dryRun) {
         this.host.invalidateControlNumbers?.('scroll')
       }
@@ -2802,6 +2815,7 @@ export class Session {
           )
           signal.throwIfAborted()
           if (!check?.ok) throw Error(check?.message || '未能确认步骤预期效果，已停止工作流重放')
+          if (currentStep.expectedEffect && isInput(a)) stepRecord.outcome = 'verified'
         }
         wf.index++
         wf.currentStep = null

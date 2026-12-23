@@ -1556,6 +1556,12 @@ body:not(.desktop) #feedback[data-live-paused='true'] {
   display: block;
   max-height: 180px;
 }
+body:not(.desktop) #feedback:has(#activity[open]) {
+  display: block;
+  top: auto;
+  bottom: calc(100% + 12px);
+  max-height: min(340px, 50vh);
+}
 body:not(.desktop) #resume {
   margin: 0;
 }
@@ -1613,6 +1619,19 @@ body:not(.desktop) #status {
 .desktop #workflow {
   max-height: 185px;
 }
+.stepHistory {
+  padding: 0 0 6px 2.4em;
+  margin: 0 0 5px;
+  line-height: 1.9;
+  border-bottom: 1px solid var(--line);
+}
+.stepHistory strong {
+  margin-inline-start: 1em;
+  color: #365a94;
+  font-weight: 500;
+}
+.stepHistory [data-outcome='uncertain'] { color: #964700 }
+.stepHistory [data-outcome='verified'] { color: #127054 }
 #workflow > div {
   display: flex;
   align-items: center;

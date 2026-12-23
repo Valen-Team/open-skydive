@@ -17,6 +17,10 @@ export function showReport(report) {
         ' tokens' +
         (reported === requests.length ? '' : pick(' (partial)', '（未完整上报）', ' (parcial)')),
     )
+  if (report.timeline?.length) {
+    const count = report.timeline.length
+    parts[0] = pick('Step history', '步骤回看', 'Historial de pasos') + ' (' + count + ')'
+  }
   $('runSummary').textContent = parts.join('   ·   ')
   function row(name, value, ms) {
     const item = document.createElement('div')
@@ -54,6 +58,29 @@ export function showReport(report) {
       wait: '等待',
       scroll: '滚动',
     })[kind]
+  if (report.timeline?.length) {
+    const outcomes = {
+      proposed: pick('Proposed', '已提议', 'Propuesto'),
+      cancelled: pick('Cancelled before action', '执行前已取消', 'Cancelado antes de ejecutar'),
+      uncertain: pick('Interrupted · check result', '已中断 · 请核对结果', 'Interrumpido · revisar'),
+      executed: pick('Executed', '已执行', 'Ejecutado'),
+      previewed: pick('Preview only', '仅预演', 'Solo vista previa'),
+      verified: pick('Verified', '已核验', 'Verificado'),
+    }
+    const history = document.createElement('ol')
+    history.className = 'stepHistory'
+    history.reversed = true
+    history.setAttribute('aria-label', pick('Latest step first', '最近的步骤在前', 'Último paso primero'))
+    for (const { kind, outcome } of report.timeline) {
+      const entry = document.createElement('li')
+      const result = document.createElement('strong')
+      result.dataset.outcome = outcome
+      result.textContent = outcomes[outcome]
+      entry.append(t(name(kind) ?? kind), result)
+      history.prepend(entry)
+    }
+    $('workflow').append(history)
+  }
   const phases =
     lang === 'zh'
       ? { thinking: '观察与规划', paused: '暂停', review: '等待确认' }

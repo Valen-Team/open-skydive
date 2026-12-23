@@ -54,7 +54,43 @@ test('a report includes only action kinds, timing and usage', async () => {
   const { report } = s.state
   assert.equal(report.actions, 1)
   assert.ok(report.steps.some((step) => step.kind === 'type'))
+  assert.deepEqual(report.timeline, [{ kind: 'type', outcome: 'executed' }])
   assert.ok(!JSON.stringify(report).includes('private'))
   s.forget()
   assert.equal(s.state.report, undefined)
+})
+
+test('pausing during approval records a cancellation without a dispatch or target data', async () => {
+  const calls = []
+  const s = new Session({ perform: a => calls.push(a) }, () => {})
+  s.config = { ...s.config, desktop: true, countdown: false }
+  const pending = s.submitActions([{ name: 'click', x: 338, y: 779 }])
+  assert.equal(s.state.phase, 'review')
+  const id = s.state.id
+  s.takeOver()
+  await pending
+  assert.deepEqual(s.state.report.timeline, [{ kind: 'click', outcome: 'cancelled' }])
+  s.review(id, true)
+  assert.deepEqual(calls, [])
+  assert.equal(s.state.phase, 'paused')
+})
+
+test('a takeover inside the driver leaves uncertain input in the read-only report', async () => {
+  const s = new Session({ perform: () => s.takeOver() }, () => {})
+  await s.submit('type "private content"')
+  assert.deepEqual(s.state.report.timeline, [{ kind: 'type', outcome: 'uncertain' }])
+  assert.ok(!JSON.stringify(s.state.report).includes('private'))
+})
+
+test('dry runs stay distinct and later actions cannot rewrite a snapshot', async () => {
+  const s = new Session({}, () => {})
+  s.config.dryRun = true
+  await s.submit('type "private content"')
+  assert.deepEqual(s.state.report.timeline, [{ kind: 'type', outcome: 'previewed' }])
+  const a = new Activity()
+  a.propose('scroll')
+  const before = a.report()
+  a.dispatch('scroll').outcome = 'executed'
+  assert.equal(before.timeline[0].outcome, 'proposed')
+  assert.deepEqual(a.report().timeline, [{ kind: 'scroll', outcome: 'executed' }])
 })

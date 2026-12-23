@@ -1,4 +1,4 @@
-// A single run, held in memory. Only timings, action kinds and token counts.
+// A single run, held in memory. Only timings, action kinds, outcomes and token counts.
 // Never retain a model response, prompt, screen, keyboard content or coordinates.
 export function tokenCounts(usage) {
   const input = usage?.input_tokens ?? usage?.prompt_tokens
@@ -13,6 +13,23 @@ export class Activity {
     this.start = clock()
     this.events = []
     this.calls = []
+    this.timeline = []
+  }
+  propose(kind) {
+    this.interruptStep()
+    this.timeline.push({ kind, outcome: 'proposed' })
+    if (this.timeline.length > 180) this.timeline.shift()
+  }
+  dispatch(kind) {
+    const last = this.timeline.at(-1)
+    if (last?.outcome !== 'proposed' || last.kind !== kind) this.propose(kind)
+    const step = this.timeline.at(-1)
+    step.outcome = 'uncertain'
+    return step
+  }
+  interruptStep() {
+    const step = this.timeline.at(-1)
+    if (step?.outcome === 'proposed') step.outcome = 'cancelled'
   }
   request() {
     const call = { usage: null, started: this.clock() }
@@ -57,6 +74,7 @@ export class Activity {
       actingMs: total('running'),
       requests,
       steps,
+      timeline: this.timeline.map(({ kind, outcome }) => ({ kind, outcome })),
       tokens: reported || !requests.length ? { input, output, total: input + output } : null,
       reported,
     }
