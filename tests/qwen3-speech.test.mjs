@@ -99,7 +99,7 @@ test('Qwen3 pack metadata, aliases, hotwords sanitization, and file validation',
   assert.equal(fromEnv?.dir, dir)
 })
 
-test('resolveSpeechSelection keeps explicit qwen3 across all languages and doctor reports it', async (t) => {
+test('resolveSpeechSelection keeps supported Qwen3 languages and routes Bengali to Whisper', async (t) => {
   const root = tempDir(t)
   const qwenDir = makeQwen3Dir(join(root, '.cache', 'open-skydive', QWEN3_ASR_MODEL_NAME))
   const packs = listSpeechPacks({ env: { HOME: root }, resourcesPath: '', appRoot: root })
@@ -108,10 +108,19 @@ test('resolveSpeechSelection keeps explicit qwen3 across all languages and docto
   assert.equal(byId.qwen3.supportsHotwords, true)
   assert.equal(byId.qwen3.dir, qwenDir)
 
-  for (const lang of ['zh', 'en', 'bn', 'hi', 'pl', 'auto']) {
+  for (const lang of ['zh', 'en', 'hi', 'pl', 'auto']) {
     const sel = resolveSpeechSelection({ pack: QWEN3_SPEECH_PACK, language: lang, packs: byId })
     assert.equal(sel.effectivePack, QWEN3_SPEECH_PACK)
     assert.equal(sel.ready, true)
+  }
+
+  assert.equal(byId.qwen3.languages.includes('bn'), false)
+  for (const installed of [false, true]) {
+    const packs = { ...byId, multilingual: { installed } }
+    const sel = resolveSpeechSelection({ pack: QWEN3_SPEECH_PACK, language: 'bn', packs })
+    assert.equal(sel.language, 'bn')
+    assert.equal(sel.effectivePack, 'multilingual')
+    assert.equal(sel.ready, installed)
   }
 
   // Implicit fallback selects installed qwen3 when default zh-en is absent.
@@ -222,6 +231,13 @@ test('Qwen3Speech configures qwen3Asr with hotwords, scopes Chinese language opt
     ['打开京me，给张智雄发个你好', true],
     ['Open GitHub in Chrome.', true],
   ])
+
+  speech.hotwords = '曲晓, 赞庭, 停职, 发宋'
+  for (const control of ['取消', '暂停', '停止', '不要发送']) {
+    outputs.push(control)
+    speech.push(new Float32Array([0.8]))
+    assert.deepEqual(emitted.at(-1), [control, true])
+  }
 
   assert.equal(new Speech(dir, () => {}, 'normal', { pack: QWEN3_SPEECH_PACK, sherpa }).engine, 'qwen3')
 })
@@ -347,6 +363,13 @@ test('installSpeechPack installs qwen3 archive atomically with verified Silero V
   assert.equal(qwen3ModelFiles(join(home, QWEN3_ASR_MODEL_NAME)), undefined)
   assert.equal(SILERO_VAD_SPEC.fileName, SILERO_VAD_FILE)
   assert.notEqual(DEFAULT_SPEECH_PACK, QWEN3_SPEECH_PACK)
+})
+
+test('pinyin hotwords cannot turn names into local controls or remove a veto', () => {
+  assert.equal(applySpeechHotwords('曲晓', '取消'), '曲晓')
+  assert.equal(applySpeechHotwords('停职', '停止'), '停职')
+  assert.equal(applySpeechHotwords('请暂停。', '赞庭'), '请暂停。')
+  assert.equal(applySpeechHotwords('先暂停然后打开', '赞庭'), '先暂停然后打开')
 })
 
 test('applySpeechHotwords fixes CJK homophones, polyphones, mixed CJK+ASCII, and ASCII casing safely', () => {

@@ -2194,7 +2194,7 @@ if (native) {
   if (['zh-en', 'multilingual', 'qwen3'].includes(savedSpeechPack)) speechPack = savedSpeechPack
   if (['zh', 'en', 'bn', 'hi', 'pl', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
   if (typeof savedSpeechHotwords === 'string') speechHotwords = savedSpeechHotwords
-  if (speechPack === 'zh-en' && ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+  if (!supportsSpeechLanguage(speechPack)) speechPack = 'multilingual'
   if (
     savedTts ||
     savedHeadphones ||
@@ -2372,6 +2372,10 @@ function resetProbe() {
   probeVersion++
   $('testResult').hidden = true
   $('testResult').textContent = ''
+}
+
+function supportsSpeechLanguage(pack) {
+  return caps.speechPacks.find((item) => item.id === pack)?.languages.includes(speechLanguage)
 }
 
 function refreshSpeechPrefs() {
@@ -4164,16 +4168,13 @@ if (native) {
     const ttsHeadphones = ttsEnabled && $('ttsHeadphones').checked
     if (nextLanguage !== undefined) {
       speechLanguage = nextLanguage
-      if (speechPack !== 'qwen3') {
-        if (['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
-        else if (nextPack === undefined) speechPack = 'zh-en'
+      if (speechPack !== 'qwen3' || !supportsSpeechLanguage(speechPack)) {
+        speechPack = supportsSpeechLanguage('zh-en') ? 'zh-en' : 'multilingual'
       }
     }
     if (nextPack !== undefined) {
       speechPack = nextPack
-      if (speechPack === 'zh-en' && ['bn', 'hi', 'pl', 'auto'].includes(speechLanguage)) {
-        speechLanguage = en ? 'en' : 'zh'
-      }
+      if (!supportsSpeechLanguage(speechPack)) speechLanguage = en ? 'en' : 'zh'
     }
     if (nextHotwords !== undefined) {
       speechHotwords = String(nextHotwords).trim()

@@ -302,7 +302,7 @@ export async function runDoctor({
   const speechDetail = voiceReady
     ? [
         zhEnReady ? 'Sherpa-ONNX (Mandarin & English)' : '',
-        qwen3Ready ? 'Qwen3-ASR 0.6B + Silero VAD (52 languages)' : '',
+        qwen3Ready ? 'Qwen3-ASR 0.6B + Silero VAD (30 languages, 22 Chinese dialects and accents)' : '',
         multilingualReady ? 'Whisper Base + Silero VAD (bn/hi/pl/zh/en/auto)' : '',
       ]
         .filter(Boolean)

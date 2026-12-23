@@ -1671,9 +1671,9 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     const sizeLabel = speechPack === 'qwen3' ? '838 MB' : speechPack === 'multilingual' ? '198 MB' : '134 MB'
     $('launchSpeechNote').textContent = speechPack === 'qwen3'
       ? pick(
-          'Qwen3-ASR 0.6B + Silero VAD delivers high-accuracy local recognition across 52 languages (Chinese, English, mixed code-switching, dialects) and supports custom hotwords. For offline import, put silero_vad.onnx next to the .tar.bz2 file.',
-          'Qwen3-ASR 0.6B + Silero VAD 提供高精度本机语音识别，支持中英混说、52 种语言与自定义热词。离线导入时请将 silero_vad.onnx 与 .tar.bz2 归档放在同一目录。',
-          'Qwen3-ASR 0.6B + Silero VAD ofrece reconocimiento local de alta precisión en 52 idiomas (chino, inglés y mezcla de idiomas) con palabras clave personalizadas. Para importar sin conexión, coloca silero_vad.onnx junto al archivo .tar.bz2.',
+          'Qwen3-ASR 0.6B + Silero VAD delivers high-accuracy local recognition across 30 languages and 22 Chinese dialects and accents and supports custom hotwords. For offline import, put silero_vad.onnx next to the .tar.bz2 file.',
+          'Qwen3-ASR 0.6B + Silero VAD 提供高精度本机语音识别，支持 30 种语言、22 种中文方言和口音、中英混说与自定义热词。离线导入时请将 silero_vad.onnx 与 .tar.bz2 归档放在同一目录。',
+          'Qwen3-ASR 0.6B + Silero VAD ofrece reconocimiento local de alta precisión en 30 idiomas y 22 dialectos y acentos del chino con palabras clave personalizadas. Para importar sin conexión, coloca silero_vad.onnx junto al archivo .tar.bz2.',
         )
       : speechPack === 'multilingual'
         ? pick(

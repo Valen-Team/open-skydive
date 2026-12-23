@@ -4,6 +4,8 @@
 // (e.g. 京米/京末 -> 京me), and ASCII casing (e.g. pr -> PR) with zero
 // external dependencies.
 
+import { recordingIntent } from './voice-intent.mjs'
+
 const CJK_RE = /^[\u4e00-\u9fa5]$/
 const PURE_CJK_RE = /^[\u4e00-\u9fa5]{2,}$/
 const PURE_ASCII_RE = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/
@@ -415,6 +417,9 @@ export function applySpeechHotwords(text, hotwords) {
   if (typeof text !== 'string' || !text) return text
   const list = Array.isArray(hotwords) ? hotwords : parseSpeechHotwords(hotwords)
   if (!list.length) return text
+  // A name must neither replace a spoken control nor become one.
+  const intent = recordingIntent(text)
+  if (intent && intent !== 'uncertain') return text
   const cjk = []
   const mixed = []
   const ascii = []
@@ -427,5 +432,5 @@ export function applySpeechHotwords(text, hotwords) {
   if (mixed.length) out = replaceMixedHotwords(out, mixed)
   if (cjk.length) out = replaceCjkHomophones(out, cjk)
   if (ascii.length) out = replaceAsciiHotwords(out, ascii)
-  return out
+  return out === text || recordingIntent(out) === intent ? out : text
 }

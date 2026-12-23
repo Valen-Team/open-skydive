@@ -146,7 +146,7 @@ export const SPEECH_PACKS = Object.freeze({
     maxArchiveBytes: MAX_QWEN3_ARCHIVE_BYTES,
     sizeLabel: '838 MB',
     license: 'Apache-2.0',
-    languages: Object.freeze(['auto', 'zh', 'en', 'bn', 'hi', 'pl']),
+    languages: Object.freeze(['auto', 'zh', 'en', 'hi', 'pl']),
     vad: SILERO_VAD_SPEC,
   }),
 })
