@@ -690,9 +690,19 @@ test('streaming local mode without draft cancels withdrawn utterances cleanly wi
       submit: (text) => events.push(['submit', text]),
       stop: () => events.push(['stop']),
     })
-    turns.local(phrase.slice(0, 4), false, { offline: false })
-    turns.local(phrase, true, { offline: false })
+    turns.local(phrase.slice(0, 4), false, { offline: false, mode: 'local' })
+    turns.local(phrase, true, { offline: false, mode: 'local' })
     assert.deepEqual(events, [['stop']], phrase)
     assert.equal(turns.current, null, phrase)
+  }
+})
+
+test('streaming vision without a draft preserves button labels and dictated text', () => {
+  for (const phrase of ['点击取消', 'Click Stop', '输入不要忘记']) {
+    const { turns, events } = setup()
+    turns.local(phrase.slice(0, 3), false, { mode: 'vision' })
+    turns.local(phrase, true, { mode: 'vision' })
+    assert.equal(events.at(-1), 'submit ' + phrase)
+    assert.ok(!events.includes('stop'))
   }
 })

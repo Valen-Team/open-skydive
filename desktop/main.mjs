@@ -2944,7 +2944,7 @@ async function startMic(options = false) {
       }
       // SpeechTurns must see the final transcript to retire an echo's partial draft.
       onset?.transcript(final)
-      turns.local(text, final, { offline: !streamingPack, onsetId })
+      turns.local(text, final, { offline: !streamingPack, onsetId, mode: session.config.mode })
     },
   })
   if (run !== voiceRun) return

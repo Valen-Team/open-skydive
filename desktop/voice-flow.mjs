@@ -6,10 +6,8 @@ const boundary = /\s*[,，。.]?\s*(?:然后再?|接着|随后|(?:\band\s+)?\bth
 // Punctuation left inside a clause can introduce a qualification or a
 // different addressee ("click Help, John"). Wait for the complete utterance.
 const uncertainContext = (parts) => parts.some((part) => /[,，:：]/u.test(part))
-const unsafeWithoutRepairVerb =
-  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
 const unsafe =
-  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|改成|改为|换成|换为|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
+  /[「」“”"‘’？?;；\p{C}]|(?:如果|要是|先别|除非|不要|不想|等等|取消|停止|别点|并非|撤回|暂时|等一下|别再|只有|是否|的话|别动|不是)|\b(?:if|whether|unless|except|never|before|wait|without|not|don't|instead|actually|sorry|stop|cancel|until|maybe|ignore|or)\b/iu
 const nextVerb =
   /^(?:请|帮我|点击|单击|点一下|圈出|标注|向[上下]|往[上下]|选中|选择|切换|打开|输入|查找|查看|把|再|(?:please|click|circle|mark|scroll|select|switch|open|type|find|show|choose)\b)/i
 const strip = (s) =>
@@ -35,7 +33,7 @@ function splitCorrection(text) {
 }
 
 export function vetoSpeech(text) {
-  return unsafe.test(text) || reservation.test(text) || cancelled(text)
+  return unsafe.test(text) || bareCorrectionMarker.test(text) || reservation.test(text) || cancelled(text)
 }
 
 export function awaitingReplacement(text) {
@@ -59,7 +57,7 @@ function repairUnit(text) {
   if (unit) return { goal, gesture: unit.gesture }
   // A Chinese theme command ("把配色改成日落") uses 改成/换成 as its own verb,
   // not as a mid-clause repair marker. Allow it when no other veto cues exist.
-  if (goal && !unsafeWithoutRepairVerb.test(goal) && !reservation.test(goal) && !cancelled(goal)) {
+  if (goal && !unsafe.test(goal) && !reservation.test(goal) && !cancelled(goal)) {
     const intent = voiceLabel(goal)
     if (intent?.desired) return { goal, gesture: intent.gesture }
   }
@@ -82,7 +80,7 @@ export function amendSpeech(text) {
     .replace(/\s+instead[.!]?$/i, '')
   const parts = base.split(boundary)
   const previous = repairUnit(parts.at(-1))
-  if (!previous || parts.length > 8 || unsafeWithoutRepairVerb.test(base) || parts.slice(0, -1).some((p) => !voiceUnit(p)))
+  if (!previous || parts.length > 8 || unsafe.test(base) || parts.slice(0, -1).some((p) => !voiceUnit(p)))
     return { text }
   let replacement = repairUnit(suffix)
   // A short label can inherit the last verb, but a new instruction cannot.

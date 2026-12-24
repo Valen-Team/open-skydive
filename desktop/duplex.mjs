@@ -262,7 +262,7 @@ export class SpeechTurns {
 
   // Keep the same draft budget across an ASR endpoint that splits an
   // unfinished sentence. Never dispatch a dangling "click" or "and then".
-  local(text, final, { offline = false, onsetId } = {}) {
+  local(text, final, { offline = false, onsetId, mode } = {}) {
     if (this.discardSegment) {
       if (final && !offline) this.discardSegment = false
       return
@@ -400,7 +400,7 @@ export class SpeechTurns {
     if (!final) return this.partial(text, turn)
     const declinedRepair = /^no[。.!！?？]*$/i.test(raw.trim()) && awaitingReplacement(turn.prefix)
     if (
-      (turn.prefix || !turn.assess) &&
+      (turn.prefix || (!turn.assess && (turn.draft || mode === 'local'))) &&
       (declinedRepair || cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim())))
     ) {
       const started = !!turn.flow?.started
