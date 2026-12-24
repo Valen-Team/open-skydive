@@ -43,99 +43,99 @@ export function isPrivateNetworkUrl(value) {
   return isPrivateIpv4(url.hostname.split('.').map(Number))
 }
 
-// Optional persistent WebSocket transport for a local proxy hub. When
-// SKYDIVE_WS_HUB is set, requests are multiplexed by id over ONE WebSocket and
-// aborting a request sends a cancel frame; without the env var the normal
-// fetch path is used unchanged.
-let hubSocket = null
-const hubPending = new Map()
-let hubSeq = 0
-function wsHubFetch(urlString, init = {}) {
-  const signal = init?.signal
-  return new Promise((resolve, reject) => {
-    let ws = hubSocket
-    if (!ws || (ws.readyState !== 0 && ws.readyState !== 1)) {
-      ws = new WebSocket(process.env.SKYDIVE_WS_HUB)
-      hubSocket = ws
-      ws.addEventListener('message', (ev) => {
-        let m
-        try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) } catch { return }
-        const p = hubPending.get(m.id)
-        if (!p) return
-        if (m.type === 'head') p.head(m)
-        else if (m.type === 'chunk') p.chunk(Buffer.from(m.data, 'base64'))
-        else if (m.type === 'end') { hubPending.delete(m.id); p.end() }
-        else if (m.type === 'error') { hubPending.delete(m.id); p.fail(new Error(m.message || 'WS hub error')) }
-      })
-      const drop = () => {
-        if (hubSocket === ws) hubSocket = null
-        for (const [id, p] of [...hubPending]) {
-          p.fail(new Error('WS hub 连接断开'))
-        }
-        hubPending.clear()
-      }
-      ws.addEventListener('close', drop)
-      ws.addEventListener('error', () => {})
-    }
-    const id = String(++hubSeq)
-    const path = (() => { try { const u = new URL(urlString); return u.pathname + (u.search || '') } catch { return '/v1/chat/completions' } })()
-    let body = init?.body
-    try { if (typeof body === 'string') body = JSON.parse(body) } catch {}
-    let controller = null
-    const queue = []
-    let finished = false
-    let headSent = false
-    const entry = {
-      head(m) {
-        headSent = true
-        const headers = new Headers()
-        for (const [k, v] of Object.entries(m.headers || {})) { try { headers.set(k, v) } catch {} }
-        const stream = new ReadableStream({
-          start(c) { controller = c; for (const b of queue) c.enqueue(b); queue.length = 0 },
-        })
-        resolve(new Response(stream, { status: m.status || 200, headers }))
-      },
-      chunk(bytes) {
-        if (finished) return
-        if (controller) controller.enqueue(new Uint8Array(bytes))
-        else queue.push(new Uint8Array(bytes))
-      },
-      end() {
-        if (finished) return
-        finished = true
-        if (controller) { try { controller.close() } catch {} }
-        else if (!headSent) reject(new Error('WS hub closed without response'))
-      },
-      fail(err) {
-        if (finished) return
-        finished = true
-        if (controller) { try { controller.error(err) } catch {} }
-        if (!headSent) reject(err)
-      },
-    }
-    hubPending.set(id, entry)
-    const sendReq = () => {
-      let xh = {}
-      try {
-        const H = init?.headers
-        if (H && typeof H.forEach === 'function') H.forEach((v, k) => { if (String(k).toLowerCase().startsWith('x-desk-')) xh[k] = String(v) })
-        else if (H && typeof H === 'object') for (const [k, v] of Object.entries(H)) if (String(k).toLowerCase().startsWith('x-desk-')) xh[k] = String(v)
-      } catch {}
-      try { ws.send(JSON.stringify({ type: 'req', id, path, body, headers: xh })) } catch (e) { hubPending.delete(id); entry.fail(e) }
-    }
-    const abort = () => {
-      if (!hubPending.has(id)) return
-      hubPending.delete(id)
-      try { ws.send(JSON.stringify({ type: 'cancel', id })) } catch {}
-      entry.fail(new DOMException('Aborted', 'AbortError'))
-    }
-    if (signal) {
-      if (signal.aborted) return abort()
-      signal.addEventListener('abort', abort, { once: true })
-    }
-    if (ws.readyState === 1) sendReq()
-    else ws.addEventListener('open', sendReq, { once: true })
+// A late close or response from an old socket must only affect its own requests.
+let hub
+function openHub(endpoint) {
+  const socket = new WebSocket(endpoint)
+  const pending = new Map()
+  let sequence = 0
+  const disconnect = () => {
+    if (hub?.socket === socket) hub = undefined
+    for (const entry of pending.values()) entry.finish(Error('WS hub 连接断开'))
+  }
+  socket.addEventListener('error', disconnect)
+  socket.addEventListener('close', disconnect)
+  socket.addEventListener('open', () => {
+    for (const entry of pending.values()) entry.send()
   })
+  socket.addEventListener('message', ({ data }) => {
+    let message
+    try {
+      message = JSON.parse(data)
+    } catch {
+      return
+    }
+    pending.get(message?.id)?.receive(message)
+  })
+
+  function request(url, { body, headers, signal }) {
+    signal.throwIfAborted()
+    const id = String(++sequence)
+    const path = new URL(url).pathname
+    const forwarded = Object.fromEntries(Object.entries(headers).filter(([key]) => /^x-desk-/i.test(key)))
+    const payload = JSON.stringify({ type: 'req', id, path, headers: forwarded, body: JSON.parse(body) })
+    return new Promise((resolve, reject) => {
+      let controller
+      let sent = false
+      function finish(error) {
+        if (!pending.delete(id)) return
+        signal.removeEventListener('abort', cancel)
+        if (!controller) reject(error ?? Error('WS hub 缺少响应头'))
+        else if (error) controller.error(error)
+        else controller.close()
+      }
+      function cancel() {
+        if (!pending.has(id)) return
+        finish(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+        if (sent && socket.readyState === 1) socket.send(JSON.stringify({ type: 'cancel', id }))
+      }
+      function send() {
+        if (!pending.has(id) || sent) return
+        try {
+          sent = true
+          socket.send(payload)
+        } catch (error) {
+          finish(error)
+        }
+      }
+      function receive(message) {
+        try {
+          if (message.type === 'head' && !controller) {
+            const stream = new ReadableStream({
+              start(c) { controller = c },
+              cancel,
+            })
+            resolve(new Response(stream, { status: message.status, headers: message.headers }))
+          } else if (message.type === 'chunk' && controller && typeof message.data === 'string') {
+            controller.enqueue(Buffer.from(message.data, 'base64'))
+          } else if (message.type === 'end') finish()
+          else finish(Error('WS hub 响应无效'))
+        } catch (error) {
+          reject(error)
+          finish(error)
+        }
+      }
+      pending.set(id, { send, receive, finish })
+      signal.addEventListener('abort', cancel, { once: true })
+      if (socket.readyState === 1) send()
+    })
+  }
+  return { socket, endpoint, request }
+}
+
+function localHubSend(endpoint, url) {
+  const ws = URL.parse(endpoint)
+  if (!ws || !['ws:', 'wss:'].includes(ws.protocol) || ws.username || ws.password || ws.search || ws.hash ||
+      !isLoopbackUrl(ws.href.replace(/^ws/, 'http')) || url.username || url.password || url.search || url.hash)
+    throw Error('WS hub 需要本机地址且不能包含凭据、查询或片段')
+  return (target, init) => {
+    init.signal.throwIfAborted()
+    if (hub?.endpoint !== ws.href || hub.socket.readyState > 1) {
+      hub?.socket.close()
+      hub = openHub(ws.href)
+    }
+    return hub.request(target, init)
+  }
 }
 
 // Optional local Paint integration. Card text and IDs are untrusted. Project
@@ -224,11 +224,12 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   }
   const headers = { 'Content-Type': 'application/json' }
   if (key) headers.Authorization = 'Bearer ' + key
-  const transport = send === fetch && process.env.SKYDIVE_WS_HUB ? wsHubFetch : send
   const deepseek = isDeepSeekVisionModel(model)
   const shortReview = (task.reviewing || task.verifyingGoal) && deepseek
   const { signal: combined, expiresAt } = planDeadline(signal)
   const bounds = process.env.SKYDIVE_UI_CARD_URL ? await paintBounds(task, url, combined, send) : null
+  if (send === fetch && isLoopbackUrl(url) && process.env.SKYDIVE_WS_HUB)
+    send = localHubSend(process.env.SKYDIVE_WS_HUB, url)
   const mapCanvas = bounds ? (a) => deskCanvasToScreen(a, bounds) : undefined
   const prompt = plannerInstructions(task) + (bounds ? '\n' + canvasInstructions : '')
   const userText = requestText(task)
@@ -269,7 +270,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
     try {
       const request = ({ omit, ...options }) => {
         if (omit) for (const name of omit) delete baseBody[name]
-        return transport(url.toString(), {
+        return send(url.toString(), {
           method: 'POST',
           headers,
           body: JSON.stringify({ ...baseBody, max_tokens: maxTokens, ...options }),

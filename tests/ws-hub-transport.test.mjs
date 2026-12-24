@@ -17,10 +17,18 @@ class FakeWebSocket {
     this.sent = []
     this.listeners = new Map()
     FakeWebSocket.instances.push(this)
-    setTimeout(() => {
-      this.readyState = 1
-      this.emit('open', {})
-    }, 0)
+    if (!FakeWebSocket.pause) setImmediate(() => this.open())
+  }
+  open() {
+    this.readyState = 1
+    this.emit('open', {})
+  }
+  close() {
+    this.readyState = 2
+  }
+  disconnect() {
+    this.readyState = 3
+    this.emit('close', {})
   }
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, [])
@@ -42,17 +50,22 @@ class FakeWebSocket {
   }
 }
 
-test('SKYDIVE_WS_HUB multiplexes planner requests over one persistent WebSocket', async (t) => {
+function setup(t, path, pause = false) {
   const previous = globalThis.WebSocket
   const oldEnv = process.env.SKYDIVE_WS_HUB
   globalThis.WebSocket = FakeWebSocket
-  process.env.SKYDIVE_WS_HUB = 'ws://127.0.0.1:8084/hub'
+  FakeWebSocket.instances = []
+  FakeWebSocket.pause = pause
+  process.env.SKYDIVE_WS_HUB = 'ws://127.0.0.1:8084/' + path
   t.after(() => {
     globalThis.WebSocket = previous
     if (oldEnv === undefined) delete process.env.SKYDIVE_WS_HUB
     else process.env.SKYDIVE_WS_HUB = oldEnv
   })
+}
 
+test('SKYDIVE_WS_HUB multiplexes planner requests over one persistent WebSocket', async (t) => {
+  setup(t, 'hub')
   const actions = await planChatVision(provider, task, image)
   assert.deepEqual(actions, [{ name: 'click', x: 10, y: 20 }])
   assert.equal(FakeWebSocket.instances.length, 1)
@@ -62,6 +75,7 @@ test('SKYDIVE_WS_HUB multiplexes planner requests over one persistent WebSocket'
   assert.equal(ws.sent[0].type, 'req')
   assert.equal(ws.sent[0].path, '/v1/chat/completions')
   assert.equal(ws.sent[0].body.model, 'local')
+  assert.deepEqual(ws.sent[0].headers, {})
 
   await planChatVision(provider, task, image)
   assert.equal(FakeWebSocket.instances.length, 1, 'second request reuses the same socket')
@@ -69,26 +83,72 @@ test('SKYDIVE_WS_HUB multiplexes planner requests over one persistent WebSocket'
 })
 
 test('aborting a request sends a cancel frame for its id and rejects with AbortError', async (t) => {
-  const previous = globalThis.WebSocket
-  const oldEnv = process.env.SKYDIVE_WS_HUB
-  globalThis.WebSocket = FakeWebSocket
-  process.env.SKYDIVE_WS_HUB = 'ws://127.0.0.1:8084/hub'
-  t.after(() => {
-    globalThis.WebSocket = previous
-    if (oldEnv === undefined) delete process.env.SKYDIVE_WS_HUB
-    else process.env.SKYDIVE_WS_HUB = oldEnv
-  })
-
-  // Ensure a socket exists and is open, then hold responses.
-  const warm = FakeWebSocket.instances[0] || new FakeWebSocket('ws://127.0.0.1:8084/hub')
-  warm.hold = true
+  setup(t, 'abort', true)
   const controller = new AbortController()
   const pending = planChatVision(provider, task, image, controller.signal)
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  const warm = FakeWebSocket.instances[0]
+  warm.hold = true
+  warm.open()
   controller.abort()
   await assert.rejects(pending, (e) => e.name === 'AbortError')
   const cancel = warm.sent.find((m) => m.type === 'cancel')
   assert.ok(cancel, 'cancel frame sent')
   const req = warm.sent.filter((m) => m.type === 'req').at(-1)
   assert.equal(cancel.id, req.id)
+})
+
+test('aborting before open never transmits the cancelled screenshot', async (t) => {
+  setup(t, 'early', true)
+  const controller = new AbortController()
+  const pending = planChatVision(provider, task, image, controller.signal)
+  const socket = FakeWebSocket.instances[0]
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  socket.open()
+  assert.deepEqual(socket.sent, [])
+  await planChatVision(provider, task, image)
+  assert.equal(socket.sent.length, 1)
+})
+
+test('a late old socket response and close cannot settle the replacement request', async (t) => {
+  setup(t, 'reconnect', true)
+  const first = planChatVision(provider, task, image)
+  const old = FakeWebSocket.instances[0]
+  old.hold = true
+  old.open()
+  old.close()
+  const next = planChatVision(provider, task, image)
+  const current = FakeWebSocket.instances[1]
+  current.open()
+  old.emit('message', { data: JSON.stringify({ id: current.sent[0].id, type: 'error' }) })
+  old.disconnect()
+  await assert.rejects(first)
+  assert.equal((await next)[0].name, 'click')
+})
+
+test('hub endpoints must be local and free of credentials or query strings', async (t) => {
+  setup(t, 'invalid')
+  for (const endpoint of ['wss://example.org/hub', 'ws://user@localhost/hub', 'ws://localhost/?key=x', 'http://localhost/hub']) {
+    process.env.SKYDIVE_WS_HUB = endpoint
+    await assert.rejects(planChatVision(provider, task, image), /WS hub/)
+  }
+  assert.equal(FakeWebSocket.instances.length, 0)
+})
+
+test('a cancelled body ignores late chunks while another request completes', async (t) => {
+  setup(t, 'body', true)
+  const controller = new AbortController()
+  const pending = planChatVision(provider, task, image, controller.signal)
+  const socket = FakeWebSocket.instances[0]
+  socket.hold = true
+  socket.open()
+  const id = socket.sent[0].id
+  socket.emit('message', { data: JSON.stringify({ type: 'head', id, status: 200 }) })
+  socket.hold = false
+  const next = planChatVision(provider, task, image)
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort()
+  socket.emit('message', { data: JSON.stringify({ type: 'chunk', id, data: 'e30=' }) })
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal((await next)[0].name, 'click')
 })
