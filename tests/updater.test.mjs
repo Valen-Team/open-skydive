@@ -748,3 +748,268 @@ test('createUpdater supports bundled-voice installer sizes above 300 MiB up to M
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('createUpdater aborts stalled download reads on idleTimeoutMs, removes partial files, and recovers on retry', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-stall-'))
+  const payload = Buffer.from('healthy-linux-archive-v0.7.0')
+  const digest = hexSha(payload)
+  const baseUrl = 'https://releases.example.test/releases'
+  const linuxTarget = (root) => ({
+    assetKey: 'linux-x64-tar',
+    canInstallInPlace: true,
+    targetPath: join(root, 'open-skydive'),
+    installRoot: root,
+  })
+  const manifestBody = (base, version) =>
+    JSON.stringify({
+      version,
+      tag: `v${version}`,
+      assets: {
+        'linux-x64-tar': {
+          name: 'open-skydive-linux-x64.tar.gz',
+          url: `${base}/download/v${version}/open-skydive-linux-x64.tar.gz`,
+          sha256: digest,
+        },
+      },
+    })
+  const withGuard = (promise, label, ms = 1000) => {
+    let timer
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error(`${label} hung past ${ms}ms`)), ms)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
+  }
+
+  let mode = 'stall-stream'
+  let cancelCalled = false
+  let signalAborted = false
+
+  try {
+    const updater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: join(dir, 'userData'),
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      idleTimeoutMs: 60,
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      installTarget: linuxTarget(join(dir, 'open-skydive')),
+      async fetchImpl(url, init) {
+        if (url.endsWith('/latest.json')) {
+          return new Response(manifestBody(baseUrl, '0.7.0'), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        if (mode === 'stall-stream') {
+          init?.signal?.addEventListener('abort', () => { signalAborted = true }, { once: true })
+          let reads = 0
+          const stallCancel = () => {
+            cancelCalled = true
+            return new Promise(() => {})
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ 'content-length': String(payload.length) }),
+            body: {
+              getReader: () => ({
+                read: () => (++reads === 1 ? Promise.resolve({ done: false, value: payload.subarray(0, 4) }) : new Promise(() => {})),
+                cancel: stallCancel,
+                releaseLock() {},
+              }),
+              cancel: stallCancel,
+            },
+          }
+        }
+        return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
+      },
+    })
+
+    // 1. Stalled stream whose read() and cancel() never settle aborts on idleTimeoutMs and cleans .part-*.
+    assert.equal((await withGuard(updater.check(), 'stalled stream download')).phase, 'error')
+    assert.equal(signalAborted, true)
+    assert.equal(cancelCalled, true)
+    assert.deepEqual(readdirSync(join(dir, 'userData', 'updates')), [])
+
+    // 2. Subsequent healthy check succeeds without wedged inflight state.
+    mode = 'healthy'
+    assert.equal((await withGuard(updater.check(), 'recovered download')).phase, 'ready')
+    assert.equal(existsSync(join(dir, 'userData', 'updates', 'open-skydive-linux-x64.tar.gz')), true)
+
+    // 3. Real loopback HTTP server stalling mid-body also aborts on idleTimeoutMs and leaves no .part-* file.
+    const openSockets = new Set()
+    const server = createServer((req, res) => {
+      const srvBase = `http://127.0.0.1:${server.address().port}/releases`
+      if (req.url === '/releases/latest/download/latest.json') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(manifestBody(srvBase, '0.7.0'))
+        return
+      }
+      if (req.url === '/releases/download/v0.7.0/open-skydive-linux-x64.tar.gz') {
+        res.writeHead(200, { 'content-length': String(payload.length) })
+        res.write(payload.subarray(0, 4))
+        return
+      }
+      res.writeHead(404).end()
+    })
+    server.on('connection', (sock) => {
+      openSockets.add(sock)
+      sock.on('close', () => openSockets.delete(sock))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const httpUpdater = createUpdater({
+        currentVersion: '0.6.0',
+        directory: join(dir, 'httpData'),
+        isPackaged: true,
+        platform: 'linux',
+        arch: 'x64',
+        idleTimeoutMs: 80,
+        env: { SKYDIVE_UPDATE_URL: `http://127.0.0.1:${server.address().port}/releases` },
+        installTarget: linuxTarget(join(dir, 'open-skydive')),
+      })
+      assert.equal((await withGuard(httpUpdater.check(), 'loopback HTTP stalled download')).phase, 'error')
+      assert.deepEqual(readdirSync(join(dir, 'httpData', 'updates')), [])
+    } finally {
+      for (const sock of openSockets) sock.destroy()
+      server.closeAllConnections?.()
+      server.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('createUpdater dispose() aborts in-flight checks and downloads, cleans partial files, and suppresses post-dispose updates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-dispose-'))
+  const payload = Buffer.from('disposed-linux-archive-v0.8.0')
+  const digest = hexSha(payload)
+  const baseUrl = 'https://releases.example.test/releases'
+  const withGuard = (promise, label, ms = 1000) => {
+    let timer
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error(`${label} hung past ${ms}ms`)), ms)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
+  }
+
+  try {
+    // 1. Disposing during an active download aborts the stream, cleans up .part-*, and suppresses post-dispose status/checks.
+    let downloadStarted
+    const downloadEntered = new Promise((resolve) => { downloadStarted = resolve })
+    let downloadAborted = false
+    let readerCancelled = false
+    let fetchCalls = 0
+    let disposed = false
+    const statusesAfterDispose = []
+
+    const updater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: join(dir, 'downloadData'),
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      installTarget: {
+        assetKey: 'linux-x64-tar',
+        canInstallInPlace: true,
+        targetPath: join(dir, 'open-skydive', 'open-skydive'),
+        installRoot: join(dir, 'open-skydive'),
+      },
+      onStatus: (s) => { if (disposed) statusesAfterDispose.push(s) },
+      async fetchImpl(url, init) {
+        fetchCalls++
+        if (url.endsWith('/latest.json')) {
+          return new Response(
+            JSON.stringify({
+              version: '0.8.0',
+              tag: 'v0.8.0',
+              assets: {
+                'linux-x64-tar': {
+                  name: 'open-skydive-linux-x64.tar.gz',
+                  url: `${baseUrl}/download/v0.8.0/open-skydive-linux-x64.tar.gz`,
+                  sha256: digest,
+                },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        init?.signal?.addEventListener('abort', () => { downloadAborted = true }, { once: true })
+        let reads = 0
+        const markCancel = () => { readerCancelled = true; return Promise.resolve() }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-length': String(payload.length) }),
+          body: {
+            getReader: () => ({
+              read() {
+                if (++reads === 1) return Promise.resolve({ done: false, value: payload.subarray(0, 4) })
+                downloadStarted()
+                return new Promise(() => {})
+              },
+              cancel: markCancel,
+              releaseLock() {},
+            }),
+            cancel: markCancel,
+          },
+        }
+      },
+    })
+
+    const inflightDownload = updater.check()
+    await withGuard(downloadEntered, 'waiting for download start')
+    disposed = true
+    updater.dispose()
+    await withGuard(inflightDownload, 'disposed download settlement')
+    assert.equal(downloadAborted, true)
+    assert.equal(readerCancelled, true)
+    assert.deepEqual(statusesAfterDispose, [])
+    assert.deepEqual(readdirSync(join(dir, 'downloadData', 'updates')), [])
+
+    const callsAtDispose = fetchCalls
+    await updater.check()
+    assert.equal(fetchCalls, callsAtDispose)
+
+    // 2. Disposing during metadata fetch aborts immediately and does not write updater.json or emit status.
+    let metaStarted
+    const metaEntered = new Promise((resolve) => { metaStarted = resolve })
+    let metaAborted = false
+    let metaDisposed = false
+    const metaStatusesAfterDispose = []
+    const metaDir = join(dir, 'metaData')
+    const metaUpdater = createUpdater({
+      currentVersion: '0.6.0',
+      directory: metaDir,
+      isPackaged: true,
+      platform: 'linux',
+      arch: 'x64',
+      env: { SKYDIVE_UPDATE_URL: baseUrl },
+      onStatus: (s) => { if (metaDisposed) metaStatusesAfterDispose.push(s) },
+      fetchImpl(_url, init) {
+        init?.signal?.addEventListener('abort', () => { metaAborted = true }, { once: true })
+        metaStarted()
+        return new Promise(() => {})
+      },
+    })
+
+    const inflightMeta = metaUpdater.check()
+    await withGuard(metaEntered, 'waiting for metadata fetch')
+    metaDisposed = true
+    metaUpdater.dispose()
+    await withGuard(inflightMeta, 'disposed metadata settlement')
+    assert.equal(metaAborted, true)
+    assert.deepEqual(metaStatusesAfterDispose, [])
+    assert.equal(existsSync(join(metaDir, 'updater.json')), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -155,6 +155,51 @@ async function cancelResponseBody(response) {
   } catch {}
 }
 
+function linkAbort(signal, controller) {
+  if (!signal) return () => {}
+  const onAbort = () => controller.abort(signal.reason || Error('请求已取消'))
+  if (signal.aborted) {
+    onAbort()
+    return () => {}
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  return () => signal.removeEventListener('abort', onAbort)
+}
+
+function awaitWithSignal(work, signal, onAbort) {
+  const settled = Promise.resolve(work)
+  if (!signal) return settled
+  settled.catch(() => {})
+  if (signal.aborted) {
+    onAbort?.()
+    return Promise.reject(signal.reason || Error('请求超时'))
+  }
+  let handleAbort
+  const aborted = new Promise((_, reject) => {
+    handleAbort = () => {
+      onAbort?.()
+      reject(signal.reason || Error('请求超时'))
+    }
+    signal.addEventListener('abort', handleAbort, { once: true })
+  })
+  return Promise.race([settled, aborted]).finally(() => signal.removeEventListener('abort', handleAbort))
+}
+
+function fetchWithSignal(fetchImpl, url, init) {
+  const work = Promise.resolve().then(() => fetchImpl(url, init))
+  if (init?.signal) work.then((res) => init.signal.aborted && void cancelResponseBody(res), () => {})
+  return awaitWithSignal(work, init?.signal)
+}
+
+async function cancelReader(reader, aborted) {
+  if (!reader) return
+  const cancel = Promise.resolve().then(() => reader.cancel?.()).catch(() => {})
+  if (!aborted) await cancel
+  try {
+    reader.releaseLock?.()
+  } catch {}
+}
+
 async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal } = {}) {
   const rawLen = response.headers?.get?.('content-length')
   if (/^\d+$/.test(rawLen ?? '') && Number(rawLen) > maxBytes) {
@@ -167,28 +212,16 @@ async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal
   }
   const reader = response.body?.getReader?.()
   if (!reader) {
-    const text = typeof response.text === 'function' ? await response.text() : ''
+    const text = typeof response.text === 'function' ? await awaitWithSignal(response.text(), signal) : ''
     if (signal?.aborted) throw signal.reason || Error('请求超时')
     if (Buffer.byteLength(text, 'utf8') > maxBytes) throw Error('更新元数据体积超过安全上限')
     return text
   }
-  let onAbort
-  const abortPromise = signal
-    ? new Promise((_, reject) => {
-        onAbort = () => {
-          void reader.cancel().catch(() => {})
-          reject(signal.reason || Error('请求超时'))
-        }
-        signal.addEventListener('abort', onAbort, { once: true })
-      })
-    : null
   const chunks = []
   let received = 0
   try {
     for (;;) {
-      const readPromise = reader.read()
-      if (abortPromise) readPromise.catch(() => {})
-      const { value, done } = abortPromise ? await Promise.race([readPromise, abortPromise]) : await readPromise
+      const { value, done } = await awaitWithSignal(reader.read(), signal, () => void cancelReader(reader, true))
       if (done) break
       if (!value?.byteLength) continue
       received += value.byteLength
@@ -197,28 +230,25 @@ async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal
     }
     return Buffer.concat(chunks, received).toString('utf8')
   } finally {
-    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
-    try {
-      await reader.cancel()
-    } catch {}
-    try {
-      reader.releaseLock()
-    } catch {}
+    await cancelReader(reader, Boolean(signal?.aborted))
   }
 }
 
 async function fetchChecked(
   fetchImpl,
   rawUrl,
-  { allowLoopbackHttp = false, timeoutMs = CHECK_TIMEOUT_MS, read = 'none', maxBytes = MAX_METADATA_BYTES } = {},
+  { allowLoopbackHttp = false, timeoutMs = CHECK_TIMEOUT_MS, read = 'none', maxBytes = MAX_METADATA_BYTES, signal } = {},
 ) {
+  if (signal?.aborted) throw signal.reason || Error('请求已取消')
   let target = parseUpdateUrl(rawUrl, undefined, allowLoopbackHttp)
   const controller = new AbortController()
+  const unlink = linkAbort(signal, controller)
   const timer = setTimeout(() => controller.abort(Error('请求超时')), timeoutMs)
+  timer.unref?.()
   const headers = { 'accept-encoding': 'identity', 'user-agent': USER_AGENT }
   try {
     for (let hops = 0; ; hops++) {
-      const response = await fetchImpl(target.href, {
+      const response = await fetchWithSignal(fetchImpl, target.href, {
         headers,
         credentials: 'omit',
         redirect: 'manual',
@@ -245,6 +275,7 @@ async function fetchChecked(
     }
   } finally {
     clearTimeout(timer)
+    unlink()
   }
 }
 
@@ -260,20 +291,30 @@ async function streamVerifiedDownload(
   fetchImpl,
   rawUrl,
   destFile,
-  { expectedSha256, allowLoopbackHttp = false, idleTimeoutMs = IDLE_TIMEOUT_MS, maxUpdateBytes = MAX_UPDATE_BYTES, onProgress } = {},
+  {
+    expectedSha256,
+    allowLoopbackHttp = false,
+    idleTimeoutMs = IDLE_TIMEOUT_MS,
+    maxUpdateBytes = MAX_UPDATE_BYTES,
+    onProgress,
+    signal,
+  } = {},
 ) {
+  if (signal?.aborted) throw signal.reason || Error('更新下载已取消')
   const expected = String(expectedSha256 || '').toLowerCase()
   if (!DIGEST_RE.test(expected)) throw Error('更新包缺少有效的 SHA-256 校验值')
   let target = parseUpdateUrl(rawUrl, undefined, allowLoopbackHttp)
   const controller = new AbortController()
+  const unlink = linkAbort(signal, controller)
   let timer
   let timedOut = false
   const arm = () => {
     clearTimeout(timer)
     timer = setTimeout(() => {
       timedOut = true
-      controller.abort()
+      controller.abort(Error('更新下载超时'))
     }, idleTimeoutMs)
+    timer.unref?.()
   }
   const headers = { 'accept-encoding': 'identity', 'user-agent': USER_AGENT }
   let reader
@@ -282,16 +323,15 @@ async function streamVerifiedDownload(
   try {
     let response
     for (let hops = 0; ; hops++) {
-      response = await fetchImpl(target.href, {
+      arm()
+      response = await fetchWithSignal(fetchImpl, target.href, {
         headers,
         credentials: 'omit',
         redirect: 'manual',
         signal: controller.signal,
       })
       if (response.ok) break
-      try {
-        await response.body?.cancel()
-      } catch {}
+      await cancelResponseBody(response)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
         if (!location || hops >= MAX_REDIRECTS) throw Error('更新重定向无效')
@@ -312,7 +352,11 @@ async function streamVerifiedDownload(
     try {
       for (;;) {
         arm()
-        const { value, done } = await reader.read()
+        const { value, done } = await awaitWithSignal(
+          reader.read(),
+          controller.signal,
+          () => void cancelReader(reader, true),
+        )
         arm()
         if (done) break
         if (!value?.byteLength) continue
@@ -330,6 +374,7 @@ async function streamVerifiedDownload(
       }
       await handle.close()
       handle = null
+      if (controller.signal.aborted) throw controller.signal.reason || Error('更新下载已取消')
       if (total != null && received !== total) throw Error('更新包下载不完整')
       if (hash.digest('hex') !== expected) throw Error('更新包 SHA-256 校验未通过')
       renameSync(tempFile, destFile)
@@ -344,12 +389,8 @@ async function streamVerifiedDownload(
     throw e
   } finally {
     clearTimeout(timer)
-    try {
-      await reader?.cancel?.()
-    } catch {}
-    try {
-      reader?.releaseLock?.()
-    } catch {}
+    unlink()
+    await cancelReader(reader, controller.signal.aborted)
     await handle?.close().catch(() => {})
   }
 }
@@ -368,6 +409,7 @@ export function createUpdater({
   spawnImpl = spawn,
   installTarget,
   checkTimeoutMs = CHECK_TIMEOUT_MS,
+  idleTimeoutMs = IDLE_TIMEOUT_MS,
   maxUpdateBytes = MAX_UPDATE_BYTES,
   onStatus,
   quit = () => {},
@@ -419,8 +461,10 @@ export function createUpdater({
   let downloadedFile = ''
   let expectedSha256 = ''
   let inflight = null
+  let checkController = null
   let applying = null
   let restarting = false
+  let disposed = false
   let startupTimer = null
   let periodicTimer = null
 
@@ -430,7 +474,7 @@ export function createUpdater({
 
   function emit(patch) {
     state = { ...state, ...patch, autoCheck: prefs.autoCheck, canInstallInPlace: target.canInstallInPlace }
-    onStatus?.(snapshotState())
+    if (!disposed) onStatus?.(snapshotState())
     return snapshotState()
   }
 
@@ -453,12 +497,13 @@ export function createUpdater({
     return parsed.href
   }
 
-  async function resolveLatestRelease() {
+  async function resolveLatestRelease(signal) {
     try {
       const { data } = await fetchChecked(fetchImpl, `${baseHref}/latest/download/latest.json`, {
         allowLoopbackHttp,
         timeoutMs: checkTimeoutMs,
         read: 'json',
+        signal,
       })
       const ver = String(data?.version || '').trim()
       if (!VERSION_RE.test(ver)) throw Error('更新清单版本号无效')
@@ -486,6 +531,7 @@ export function createUpdater({
       allowLoopbackHttp,
       timeoutMs: checkTimeoutMs,
       read: 'none',
+      signal,
     })
     const match = /\/tag\/v(\d+\.\d+\.\d+)\/?$/.exec(finalUrl.pathname)
     if (!match) throw Error('无法解析最新发布版本')
@@ -501,6 +547,7 @@ export function createUpdater({
       allowLoopbackHttp,
       timeoutMs: checkTimeoutMs,
       read: 'text',
+      signal,
     })
     const sumText = rawSum.trim()
     const digest = sumText.split(/\s+/)[0]?.toLowerCase() || ''
@@ -509,12 +556,15 @@ export function createUpdater({
   }
 
   async function check() {
-    if (applying || restarting) return snapshotState()
+    if (disposed || applying || restarting) return snapshotState()
     if (inflight) return inflight
+    const controller = new AbortController()
+    checkController = controller
     inflight = (async () => {
       emit({ phase: 'checking', error: '', progress: null })
       try {
-        const latest = await resolveLatestRelease()
+        const latest = await resolveLatestRelease(controller.signal)
+        if (disposed || controller.signal.aborted) return snapshotState()
         prefs = { ...prefs, lastCheckedAt: Date.now() }
         writePrefs(prefs)
         if (compareVersions(latest.version, currentVersion) <= 0) {
@@ -543,7 +593,9 @@ export function createUpdater({
         const dest = join(updatesDir, latest.asset.name)
         if (existsSync(dest)) {
           try {
-            if ((await fileSha256(dest)) === latest.asset.sha256) {
+            const existingHash = await fileSha256(dest)
+            if (disposed || controller.signal.aborted) return snapshotState()
+            if (existingHash === latest.asset.sha256) {
               downloadedFile = dest
               expectedSha256 = latest.asset.sha256
               return emit({
@@ -555,6 +607,7 @@ export function createUpdater({
               })
             }
           } catch {}
+          if (disposed || controller.signal.aborted) return snapshotState()
           rmSync(dest, { force: true })
         }
         emit({
@@ -567,12 +620,16 @@ export function createUpdater({
         await streamVerifiedDownload(fetchImpl, latest.asset.url, dest, {
           expectedSha256: latest.asset.sha256,
           allowLoopbackHttp,
+          idleTimeoutMs,
           maxUpdateBytes,
+          signal: controller.signal,
           onProgress(received, total) {
+            if (disposed || controller.signal.aborted) return
             const pct = total ? Math.min(99, Math.floor((received / total) * 100)) : null
             if (pct !== state.progress) emit({ progress: pct })
           },
         })
+        if (disposed || controller.signal.aborted) return snapshotState()
         downloadedFile = dest
         expectedSha256 = latest.asset.sha256
         return emit({
@@ -583,8 +640,10 @@ export function createUpdater({
           error: '',
         })
       } catch {
+        if (disposed || controller.signal.aborted) return snapshotState()
         return emit({ phase: 'error', progress: null, error: '检查或下载更新失败，请稍后重试' })
       } finally {
+        if (checkController === controller) checkController = null
         inflight = null
       }
     })()
@@ -790,7 +849,7 @@ export function createUpdater({
   }
 
   function shouldSchedule() {
-    if (restarting || env?.SKYDIVE_DISABLE_UPDATER === '1' || env?.SKYDIVE_TEST_SANDBOX === '1') return false
+    if (disposed || restarting || env?.SKYDIVE_DISABLE_UPDATER === '1' || env?.SKYDIVE_TEST_SANDBOX === '1') return false
     return Boolean(prefs.autoCheck && (isPackaged || customBase))
   }
 
@@ -817,7 +876,11 @@ export function createUpdater({
   }
 
   function dispose() {
+    disposed = true
     stopSchedule()
+    const active = checkController
+    checkController = null
+    active?.abort(Error('更新器已释放'))
     try {
       unlinkSync(join(updatesDir, '.keep'))
     } catch {}
