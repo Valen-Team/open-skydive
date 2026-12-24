@@ -749,6 +749,16 @@ test('createUpdater supports bundled-voice installer sizes above 300 MiB up to M
   }
 })
 
+function withGuard(promise, label, ms = 1000) {
+  let timer
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Error(`${label} hung past ${ms}ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
 test('createUpdater aborts stalled download reads on idleTimeoutMs, removes partial files, and recovers on retry', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-updater-stall-'))
   const payload = Buffer.from('healthy-linux-archive-v0.7.0')
@@ -772,18 +782,9 @@ test('createUpdater aborts stalled download reads on idleTimeoutMs, removes part
         },
       },
     })
-  const withGuard = (promise, label, ms = 1000) => {
-    let timer
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error(`${label} hung past ${ms}ms`)), ms)
-        timer.unref?.()
-      }),
-    ]).finally(() => clearTimeout(timer))
-  }
 
   let mode = 'stall-stream'
+  let stalledBody
   let cancelCalled = false
   let signalAborted = false
 
@@ -806,24 +807,16 @@ test('createUpdater aborts stalled download reads on idleTimeoutMs, removes part
         }
         if (mode === 'stall-stream') {
           init?.signal?.addEventListener('abort', () => { signalAborted = true }, { once: true })
-          let reads = 0
-          const stallCancel = () => {
-            cancelCalled = true
-            return new Promise(() => {})
-          }
-          return {
-            ok: true,
-            status: 200,
-            headers: new Headers({ 'content-length': String(payload.length) }),
-            body: {
-              getReader: () => ({
-                read: () => (++reads === 1 ? Promise.resolve({ done: false, value: payload.subarray(0, 4) }) : new Promise(() => {})),
-                cancel: stallCancel,
-                releaseLock() {},
-              }),
-              cancel: stallCancel,
+          stalledBody = new ReadableStream({
+            start(controller) {
+              controller.enqueue(payload.subarray(0, 4))
             },
-          }
+            cancel() {
+              cancelCalled = true
+              return new Promise(() => {})
+            },
+          })
+          return new Response(stalledBody, { headers: { 'content-length': String(payload.length) } })
         }
         return new Response(payload, { status: 200, headers: { 'content-length': String(payload.length) } })
       },
@@ -833,6 +826,7 @@ test('createUpdater aborts stalled download reads on idleTimeoutMs, removes part
     assert.equal((await withGuard(updater.check(), 'stalled stream download')).phase, 'error')
     assert.equal(signalAborted, true)
     assert.equal(cancelCalled, true)
+    assert.equal(stalledBody.locked, false)
     assert.deepEqual(readdirSync(join(dir, 'userData', 'updates')), [])
 
     // 2. Subsequent healthy check succeeds without wedged inflight state.
@@ -889,16 +883,6 @@ test('createUpdater dispose() aborts in-flight checks and downloads, cleans part
   const payload = Buffer.from('disposed-linux-archive-v0.8.0')
   const digest = hexSha(payload)
   const baseUrl = 'https://releases.example.test/releases'
-  const withGuard = (promise, label, ms = 1000) => {
-    let timer
-    return Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(Error(`${label} hung past ${ms}ms`)), ms)
-        timer.unref?.()
-      }),
-    ]).finally(() => clearTimeout(timer))
-  }
 
   try {
     // 1. Disposing during an active download aborts the stream, cleans up .part-*, and suppresses post-dispose status/checks.

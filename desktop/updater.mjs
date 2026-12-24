@@ -149,9 +149,14 @@ export async function fileSha256(file) {
   return hash.digest('hex')
 }
 
-async function cancelResponseBody(response) {
+// Start cancellation while the reader owns the lock. A stalled source may
+// never settle its cancellation promise, even after the request is aborted.
+function cancelStream(stream) {
   try {
-    await response?.body?.cancel?.()
+    stream?.cancel?.()?.catch(() => {})
+  } catch {}
+  try {
+    stream?.releaseLock?.()
   } catch {}
 }
 
@@ -166,48 +171,34 @@ function linkAbort(signal, controller) {
   return () => signal.removeEventListener('abort', onAbort)
 }
 
-function awaitWithSignal(work, signal, onAbort) {
-  const settled = Promise.resolve(work)
-  if (!signal) return settled
-  settled.catch(() => {})
-  if (signal.aborted) {
-    onAbort?.()
-    return Promise.reject(signal.reason || Error('请求超时'))
-  }
+function awaitWithSignal(work, signal) {
+  if (!signal) return work
   let handleAbort
   const aborted = new Promise((_, reject) => {
-    handleAbort = () => {
-      onAbort?.()
-      reject(signal.reason || Error('请求超时'))
-    }
+    handleAbort = () => reject(signal.reason)
+    if (signal.aborted) return handleAbort()
     signal.addEventListener('abort', handleAbort, { once: true })
   })
-  return Promise.race([settled, aborted]).finally(() => signal.removeEventListener('abort', handleAbort))
+  return Promise.race([aborted, work]).finally(() => signal.removeEventListener('abort', handleAbort))
 }
 
 function fetchWithSignal(fetchImpl, url, init) {
-  const work = Promise.resolve().then(() => fetchImpl(url, init))
-  if (init?.signal) work.then((res) => init.signal.aborted && void cancelResponseBody(res), () => {})
-  return awaitWithSignal(work, init?.signal)
-}
-
-async function cancelReader(reader, aborted) {
-  if (!reader) return
-  const cancel = Promise.resolve().then(() => reader.cancel?.()).catch(() => {})
-  if (!aborted) await cancel
-  try {
-    reader.releaseLock?.()
-  } catch {}
+  init.signal.throwIfAborted()
+  const work = Promise.resolve(fetchImpl(url, init)).then((response) => {
+    if (init.signal.aborted) cancelStream(response?.body)
+    return response
+  })
+  return awaitWithSignal(work, init.signal)
 }
 
 async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal } = {}) {
   const rawLen = response.headers?.get?.('content-length')
   if (/^\d+$/.test(rawLen ?? '') && Number(rawLen) > maxBytes) {
-    await cancelResponseBody(response)
+    cancelStream(response.body)
     throw Error('更新元数据体积超过安全上限')
   }
   if (signal?.aborted) {
-    await cancelResponseBody(response)
+    cancelStream(response.body)
     throw signal.reason || Error('请求超时')
   }
   const reader = response.body?.getReader?.()
@@ -221,7 +212,7 @@ async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal
   let received = 0
   try {
     for (;;) {
-      const { value, done } = await awaitWithSignal(reader.read(), signal, () => void cancelReader(reader, true))
+      const { value, done } = await awaitWithSignal(reader.read(), signal)
       if (done) break
       if (!value?.byteLength) continue
       received += value.byteLength
@@ -230,7 +221,7 @@ async function readBoundedText(response, { maxBytes = MAX_METADATA_BYTES, signal
     }
     return Buffer.concat(chunks, received).toString('utf8')
   } finally {
-    await cancelReader(reader, Boolean(signal?.aborted))
+    cancelStream(reader)
   }
 }
 
@@ -256,13 +247,13 @@ async function fetchChecked(
       })
       if (response.ok) {
         if (read === 'none') {
-          await cancelResponseBody(response)
+          cancelStream(response.body)
           return { finalUrl: target }
         }
         const text = await readBoundedText(response, { maxBytes, signal: controller.signal })
         return read === 'json' ? { data: JSON.parse(text), finalUrl: target } : { text, finalUrl: target }
       }
-      await cancelResponseBody(response)
+      cancelStream(response.body)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
         if (!location || hops >= MAX_REDIRECTS) throw Error('更新重定向无效')
@@ -319,7 +310,6 @@ async function streamVerifiedDownload(
   const headers = { 'accept-encoding': 'identity', 'user-agent': USER_AGENT }
   let reader
   let handle
-  arm()
   try {
     let response
     for (let hops = 0; ; hops++) {
@@ -331,7 +321,7 @@ async function streamVerifiedDownload(
         signal: controller.signal,
       })
       if (response.ok) break
-      await cancelResponseBody(response)
+      cancelStream(response.body)
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
         if (!location || hops >= MAX_REDIRECTS) throw Error('更新重定向无效')
@@ -342,7 +332,10 @@ async function streamVerifiedDownload(
     }
     const rawLen = response.headers?.get?.('content-length')
     const total = /^\d+$/.test(rawLen ?? '') ? Number(rawLen) : undefined
-    if (total != null && total > maxUpdateBytes) throw Error('更新包体积超过安全上限')
+    if (total != null && total > maxUpdateBytes) {
+      cancelStream(response.body)
+      throw Error('更新包体积超过安全上限')
+    }
     reader = response.body?.getReader?.()
     if (!reader) throw Error('更新响应为空')
     const tempFile = `${destFile}.part-${randomUUID()}`
@@ -352,11 +345,7 @@ async function streamVerifiedDownload(
     try {
       for (;;) {
         arm()
-        const { value, done } = await awaitWithSignal(
-          reader.read(),
-          controller.signal,
-          () => void cancelReader(reader, true),
-        )
+        const { value, done } = await awaitWithSignal(reader.read(), controller.signal)
         arm()
         if (done) break
         if (!value?.byteLength) continue
@@ -390,7 +379,7 @@ async function streamVerifiedDownload(
   } finally {
     clearTimeout(timer)
     unlink()
-    await cancelReader(reader, controller.signal.aborted)
+    cancelStream(reader)
     await handle?.close().catch(() => {})
   }
 }
