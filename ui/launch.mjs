@@ -37,7 +37,7 @@ const apiProviderButtons = {
 export const LAUNCH_MODELS = {
   openai: DEFAULT_OPENAI_MODEL,
   gemini: 'gemini-helium',
-  anthropic: 'claude-sonnet-4-5',
+  anthropic: 'claude-sonnet-4-6',
   openrouter: 'anthropic/claude-sonnet-4.5',
   nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
 }

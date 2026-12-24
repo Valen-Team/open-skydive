@@ -3,7 +3,7 @@ import { plannerInstructions, requestText } from './vision.mjs'
 import { planDeadline, requestPlan, StreamError } from './action-stream.mjs'
 
 export const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages'
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-5'
+export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-4-6'
 
 function splitImage(image) {
   const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/.exec(String(image || ''))
@@ -19,8 +19,8 @@ export async function planAnthropic(provider, task, image, signal, send = fetch)
   const { media_type, data: imgData } = splitImage(image)
   const body = {
     model: provider.model || DEFAULT_ANTHROPIC_MODEL,
-    max_tokens: 1400,
-    temperature: 0,
+    // Leave room for models that think before answering; newer models reject temperature.
+    max_tokens: 16000,
     system: plannerInstructions(task),
     messages: [
       {

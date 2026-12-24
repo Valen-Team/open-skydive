@@ -181,7 +181,7 @@ async function checkConnection(config, signal, send, { openai, gemini, customCha
       ],
     }
   } else if (anthropic) {
-    body = { model, max_tokens: 16, messages: [{ role: 'user', content: prompt }] }
+    body = { model, max_tokens: 1024, messages: [{ role: 'user', content: prompt }] }
   } else if (chat) {
     body = {
       model,
