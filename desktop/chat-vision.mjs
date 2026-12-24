@@ -131,8 +131,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
   if (key) headers.Authorization = 'Bearer ' + key
   const deepseek = isDeepSeekVisionModel(model)
   const shortReview = (task.reviewing || task.verifyingGoal) && deepseek
-  // Local thinking models can take 30-90 s per reply; keep the deadline generous.
-  const { signal: combined, expiresAt } = planDeadline(signal, 180000)
+  const { signal: combined, expiresAt } = planDeadline(signal)
   const bounds = process.env.SKYDIVE_UI_CARD_URL ? await paintBounds(task, url, combined, send) : null
   const mapCanvas = bounds ? (a) => deskCanvasToScreen(a, bounds) : undefined
   const prompt = plannerInstructions(task) + (bounds ? '\n' + canvasInstructions : '')
@@ -201,7 +200,7 @@ export async function planChatVision(provider, task, image, signal, send = fetch
         }
         throw Error(e.message)
       }
-      throw Error(e.name === 'TimeoutError' ? '模型 180 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
+      throw Error(e.name === 'TimeoutError' ? '模型 45 秒内没有响应' : '模型连接失败，请检查网络和基础地址')
     }
     signal?.throwIfAborted()
     if (!res.ok) throw Error('模型请求失败 (HTTP ' + res.status + ')，请检查模型名称、权限和额度')

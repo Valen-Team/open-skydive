@@ -79,13 +79,6 @@ function number(n, min = 0, max = 1000) {
   if (!Number.isFinite(n) || n < min || n > max) throw Error('动作坐标或数值超出范围')
   return Math.round(n)
 }
-// Some models write the drag end as a second "y" key instead of "y2"; JSON.parse
-// then drops y2 and action() throws out-of-range on number(undefined). Rename a
-// "y" key directly after "x2":<number> back to "y2" before parsing. Well-formed
-// x2/y2 pairs never match.
-export function fixDragEndKey(s) {
-  return s.replace(/("x2"\s*:\s*-?\d+(?:\.\d+)?\s*,\s*)"y"(\s*:)/g, '$1"y2"$2')
-}
 function string(s, max, { multiline = false, nonblank = false } = {}) {
   if (multiline && typeof s === 'string') s = s.replace(/\r\n?/g, '\n')
   if (
@@ -560,18 +553,9 @@ export function parseResult(response, controls, axContext, mapCanvas) {
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
-  // The stream parser tolerates prose before the JSON envelope; the final
-  // validator must extract the same object or a reply like
-  // "I'll click it. {"actions":[...]}" fails after the action already ran.
-  let jsonText = raw
-  if (!jsonText.startsWith('{')) {
-    const start = jsonText.search(/\{\s*"(?:actions|name)"\s*:/)
-    const end = jsonText.lastIndexOf('}')
-    if (start >= 0 && end > start) jsonText = jsonText.slice(start, end + 1)
-  }
   let data
   try {
-    data = JSON.parse(fixDragEndKey(jsonText))
+    data = JSON.parse(raw)
   } catch {
     throw Error('模型没有返回有效的 JSON 动作，已停止')
   }
@@ -617,14 +601,6 @@ export function describe(a) {
     return a.corner ? '移动控制条到' + corners[a.corner] : '移动控制条'
   }
   if (a.name === 'done') return a.text
-  // A multi-stroke drawing is legitimately several draws with different points.
-  // describe() is what the repeat guard compares — without the point signature
-  // every stroke looked identical and the second stroke tripped "检测到重复动作".
-  if (a.name === 'draw' && Array.isArray(a.points) && a.points.length) {
-    const first = a.points[0]
-    const last = a.points[a.points.length - 1]
-    return names.draw + ' ' + a.points.length + '点 (' + first[0] + ',' + first[1] + ')→(' + last[0] + ',' + last[1] + ')'
-  }
   return (
     names[a.name] +
     (a.x == null ? '' : ' (' + a.x + ', ' + a.y + ')') +

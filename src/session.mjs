@@ -350,6 +350,10 @@ function claimedAction(goal, answer) {
   )
 }
 
+// The display label for every stroke is the same. Compare its actual path,
+// including interior points, without putting raw coordinates in the UI.
+const repeatKey = (a) => a.name === 'draw' ? JSON.stringify(a.points) : describe(a)
+
 function checkModelStep(task, a, config) {
   if (a.name === 'done') {
     const acted = task.history.some(isInput)
@@ -371,7 +375,7 @@ function checkModelStep(task, a, config) {
     scrollLoop ||
     (!clicks.has(a.name) &&
       last.length === 2 &&
-      last.every((old) => describe(old) === describe(a)) &&
+      last.every((old) => repeatKey(old) === repeatKey(a)) &&
       !canRepeatNavigation(task, a, config))
   const frameChanged = task.before != null && task.frame != null && task.frame !== task.before
   const repeatedClickOrType =
@@ -457,7 +461,7 @@ function modelBatch(batch, adaptive, before, frame, allowUnchanged = false) {
 }
 
 function batchSignature(task, config) {
-  const signature = JSON.stringify(task.pending.map((a) => [describe(a), a[ocrTarget]]))
+  const signature = JSON.stringify(task.pending.map((a) => [repeatKey(a), a[ocrTarget]]))
   const allowSingle =
     task.pending.length === 1 &&
     (canRepeatClick(task, task.pending[0], config) || canRepeatNavigation(task, task.pending[0], config))

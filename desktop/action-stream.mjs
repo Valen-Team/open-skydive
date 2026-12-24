@@ -1,4 +1,4 @@
-import { axTarget, delay, fixDragEndKey, isMetadataAction, modelAction, visibleOnly } from '../src/actions.mjs'
+import { axTarget, delay, isMetadataAction, modelAction, visibleOnly } from '../src/actions.mjs'
 
 export class StreamError extends Error {
   constructor(message = '模型流式响应无效', options = {}) {
@@ -12,14 +12,11 @@ function invalid(options) {
   throw new StreamError('模型流式响应无效', options)
 }
 
-// Local models sometimes prefix prose or a <tool_call> wrapper before the
-// JSON envelope and close it with </tool_call>. The envelope itself must stay
-// canonical; parseResult still validates the entire final plan.
-const openPlain = /^[^`]*?\{\s*"actions"\s*:\s*\[\s*$/
+const openPlain = /^\s*\{\s*"actions"\s*:\s*\[\s*$/
 const openFenced = /^\s*```(?:json(?=\s))?\s*\{\s*"actions"\s*:\s*\[\s*$/i
 // A few providers add a note after the array. Keep the allowlist small,
 // require JSON strings and never permit a second actions key or tool call.
-const closePlain = /^\s*\]\s*(?:,\s*"(?:note|expectedEffect)"\s*:\s*"(?:[^"\\]|\\.)*"\s*)*\}\s*(?:<\/tool_call>)?\s*$/
+const closePlain = /^\s*\]\s*(?:,\s*"(?:note|expectedEffect)"\s*:\s*"(?:[^"\\]|\\.)*"\s*)*\}\s*$/
 
 // Scan the canonical {"actions":[...]} envelope once, allowing an optional
 // matching markdown JSON fence. Only a closed object is a preview candidate.
@@ -73,7 +70,7 @@ function candidates(signal, notify, controls, ax, mapCanvas) {
         end = i + 1
         let raw
         try {
-          raw = JSON.parse(fixDragEndKey(text.slice(start, end)))
+          raw = JSON.parse(text.slice(start, end))
         } catch {
           invalid()
         }
@@ -85,10 +82,7 @@ function candidates(signal, notify, controls, ax, mapCanvas) {
         } catch (e) {
           throw new StreamError(e?.message || '模型流式响应无效')
         }
-        // Key presses (undo primary+z, arrows, redo) are meant to repeat; only
-        // click/type/drag stay guarded against ambiguous re-emission. Session
-        // still guards dangerous or repeated keys.
-        if (!visibleOnly.has(candidate.name) && candidate.name !== 'key') {
+        if (!visibleOnly.has(candidate.name)) {
           // Without transport sequence numbers a repeated input is ambiguous.
           // Never merge arbitrary equal text deltas (e.g. digits in a label).
           const { review, expectedEffect, messageReview, note, ...input } = candidate
