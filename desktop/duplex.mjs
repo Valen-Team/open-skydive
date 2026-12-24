@@ -400,7 +400,7 @@ export class SpeechTurns {
     if (!final) return this.partial(text, turn)
     const declinedRepair = /^no[。.!！?？]*$/i.test(raw.trim()) && awaitingReplacement(turn.prefix)
     if (
-      (turn.prefix || (turn.draft && !turn.assess)) &&
+      (turn.prefix || !turn.assess) &&
       (declinedRepair || cancelled(raw.trim()) || (turn.prefix && cancelled(text.trim())))
     ) {
       const started = !!turn.flow?.started

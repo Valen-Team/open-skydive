@@ -1042,3 +1042,25 @@ test('pauses after English and Chinese correction cues wait for the replacement,
     assert.deepEqual(events, [['stop']])
   }
 })
+
+test('amendSpeech prioritizes explicit Mandarin correction markers over initial 改成/换成 theme verbs', () => {
+  assert.deepEqual(amendSpeech('把配色改成日落，不对，改成森林'), {
+    text: '把配色改成森林',
+    revised: true,
+  })
+  assert.deepEqual(amendSpeech('把颜色换成日落，不对，换成森林'), {
+    text: '把颜色换成森林',
+    revised: true,
+  })
+  assert.deepEqual(amendSpeech('把配色改成日落，不对，点击森林'), {
+    text: '点击森林',
+    revised: true,
+  })
+  assert.equal(awaitingReplacement('把配色改成日落，不对'), true)
+  assert.equal(awaitingReplacement('把配色改成日落，不对，改成'), true)
+  assert.equal(awaitingReplacement('把配色改成日落，不对，算了'), false)
+  // Standalone theme commands without a correction marker remain unrevised.
+  assert.deepEqual(amendSpeech('把配色改成日落'), { text: '把配色改成日落' })
+  // Cancelled theme commands are never revised.
+  assert.deepEqual(amendSpeech('把配色改成日落，不对，算了'), { text: '把配色改成日落，不对，算了' })
+})
