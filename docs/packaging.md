@@ -1,21 +1,21 @@
 # Desktop packages
 
-## Install Open Skydive 0.6.4
+## Install Open Skydive 0.6.5
 
-Download the installer and its matching checksum from [the 0.6.4 release](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4). The desktop packages bundle Electron, the native input driver, the speech recognition runtime and the offline Mandarin/English speech pack. Launch the app and choose **Open practice canvas** for typed offline exercises. You can start without an API key, microphone or separate Node.js installation.
+Download the installer and its matching checksum from [the 0.6.5 release](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.5). The desktop packages bundle Electron, the native input driver, the speech recognition runtime and the offline Mandarin/English speech pack. Launch the app and choose **Open practice canvas** for typed offline exercises. You can start without an API key, microphone or separate Node.js installation.
 
 | System | Download | Install and launch |
 | --- | --- | --- |
-| Apple silicon Mac | `Open-Skydive-0.6.4-mac-arm64.dmg` or `Open-Skydive-0.6.4-mac-arm64.pkg` | Use the DMG for the [first launch steps](#macos-first-launch). Both installers are signed with Developer ID and notarized by Apple. |
-| Windows x64 | `Open-Skydive-0.6.4-windows-x64.exe` | Run under your own account. Launch from **Start → Open Skydive**. The installer writes to `%LOCALAPPDATA%\Programs\Open Skydive`. Uninstall through **Installed apps** or the Start menu shortcut. Windows SmartScreen may flag the unsigned installer. |
-| Debian or Ubuntu x64 | `open-skydive_0.6.4_amd64.deb` | Open with your package manager, or run `sudo apt install ./open-skydive_0.6.4_amd64.deb` from the download directory. Launch from the applications menu or run `open-skydive`. |
+| Apple silicon Mac | `Open-Skydive-0.6.5-mac-arm64.dmg` or `Open-Skydive-0.6.5-mac-arm64.pkg` | Use the DMG for the [first launch steps](#macos-first-launch). Both installers are signed with Developer ID and notarized by Apple. |
+| Windows x64 | `Open-Skydive-0.6.5-windows-x64.exe` | Run under your own account. Launch from **Start → Open Skydive**. The installer writes to `%LOCALAPPDATA%\Programs\Open Skydive`. Uninstall through **Installed apps** or the Start menu shortcut. Windows SmartScreen may flag the unsigned installer. |
+| Debian or Ubuntu x64 | `open-skydive_0.6.5_amd64.deb` | Open with your package manager, or run `sudo apt install ./open-skydive_0.6.5_amd64.deb` from the download directory. Launch from the applications menu or run `open-skydive`. |
 | Linux x64, portable | `open-skydive-linux-x64.tar.gz` | [Extract and launch](#portable-linux) as your regular desktop user. Use the archive and checksum from the same release. |
 
 **Verify the download** in the download directory. Stop if the digest differs. A checksum detects a corrupted or mismatched file.
 
-- On macOS, run `shasum -a 256 -c Open-Skydive-0.6.4-mac-arm64.dmg.sha256`. For the package installer, use its `.pkg.sha256` file.
-- In Windows PowerShell, compare the hash from `Get-FileHash .\Open-Skydive-0.6.4-windows-x64.exe -Algorithm SHA256` with the first field from `Get-Content .\Open-Skydive-0.6.4-windows-x64.exe.sha256`.
-- On Linux, run `sha256sum -c open-skydive_0.6.4_amd64.deb.sha256` or use the portable command below.
+- On macOS, run `shasum -a 256 -c Open-Skydive-0.6.5-mac-arm64.dmg.sha256`. For the package installer, use its `.pkg.sha256` file.
+- In Windows PowerShell, compare the hash from `Get-FileHash .\Open-Skydive-0.6.5-windows-x64.exe -Algorithm SHA256` with the first field from `Get-Content .\Open-Skydive-0.6.5-windows-x64.exe.sha256`.
+- On Linux, run `sha256sum -c open-skydive_0.6.5_amd64.deb.sha256` or use the portable command below.
 
 ### One-line install, Homebrew and updates
 
@@ -30,7 +30,7 @@ You can also install from the terminal. Both scripts verify the release SHA-256 
 
 ### Code signing policy
 
-**The Windows installer for v0.6.4 is unsigned.** The release certificate is pending. Windows may warn or block installation. Check the SHA-256 digest for file integrity. It cannot verify publisher identity.
+**The Windows installer for v0.6.5 is unsigned.** The release certificate is pending. Windows may warn or block installation. Check the SHA-256 digest for file integrity. It cannot verify publisher identity.
 
 Free code signing on Windows provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). Release installers are built from the public [GitHub Actions workflow](../.github/workflows/installers.yml).
 
@@ -42,9 +42,9 @@ Free code signing on Windows provided by [SignPath.io](https://about.signpath.io
 
 ### macOS first launch · macOS 首次打开
 
-Open the DMG and drag **Open Skydive** to **Applications**, or run the signed PKG. Start the app from **Applications**. Apple has notarized both v0.6.4 installers. If macOS blocks the app, verify the download and checksum before trying again.
+Open the DMG and drag **Open Skydive** to **Applications**, or run the signed PKG. Start the app from **Applications**. Apple has notarized both v0.6.5 installers. If macOS blocks the app, verify the download and checksum before trying again.
 
-打开 DMG 并把 **Open Skydive** 拖入「应用程序」，或运行已签名的 PKG。安装后从「应用程序」启动。v0.6.4 的两种安装包均通过 Apple 公证。如果 macOS 拦截应用，请先核对下载来源和校验和。
+打开 DMG 并把 **Open Skydive** 拖入「应用程序」，或运行已签名的 PKG。安装后从「应用程序」启动。v0.6.5 的两种安装包均通过 Apple 公证。如果 macOS 拦截应用，请先核对下载来源和校验和。
 
 After launch, follow [your first session](getting-started.md) or the [Chinese guide](getting-started.zh-CN.md) for offline speech, model connections and your first desktop action.
 
@@ -92,6 +92,8 @@ Keep the extracted files together. If your distribution blocks the user-namespac
       --archive ./sherpa-onnx-whisper-base.tar.bz2 --vad ./silero_vad.onnx --target ./voice
     ```
 
+- **Optional high-accuracy Qwen3-ASR 0.6B pack (v0.6.5, `838 MB`, Apache-2.0, `#279`):** `sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25` (`838 MB`, Apache-2.0, pinned SHA-256 `393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96`) paired with `silero_vad.onnx` (`644 KB`, MIT, pinned SHA-256 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`), supporting `auto`, `zh`, `en`, `hi`, and `pl` with a Silero VAD pre-roll ring and deterministic pinyin hotwords. Download on demand or import offline (`--pack qwen3`). Set `SKYDIVE_QWEN3_VOICE_URL` to override the archive URL; SHA-256 verification still applies.
+
 - **Optional official Codex CLI component (v0.6.3, separate download).** Choosing **Use ChatGPT account → Prepare official sign-in component** downloads the platform-specific official `openai/codex` release (`rust-v0.179.0`, ~`114–196 MiB` depending on platform) into app-private user data and verifies its pinned SHA-256 without modifying system `PATH` or `~/.codex`. **Import offline archive** and `SKYDIVE_CODEX_DOWNLOAD_URL` are supported; automatic background downloads are never performed.
 
 ### Download mirrors and offline launchers
@@ -102,7 +104,7 @@ If GitHub is slow, set one of these environment variables before launching the a
 
 - `SKYDIVE_GITHUB_MIRRORS=auto` probes GitHub and the [built-in third-party mirrors](../tools/voice-download.mjs) in parallel when you start the download. The mirrors receive your IP address and the public model URL. GitHub is preferred at 1 MiB/s or faster. Otherwise the installer tries the fastest responding mirror first. A failed download or checksum mismatch moves to the next available source.
 - `SKYDIVE_GITHUB_MIRRORS` also accepts a comma-separated list of trusted HTTPS prefixes instead of the built-in list.
-- `SKYDIVE_VOICE_URL` sets a single HTTPS archive URL for the `134 MB` Mandarin & English pack and takes precedence over mirror selection. `SKYDIVE_MULTILINGUAL_VOICE_URL` does the same for the optional `198 MB` multilingual pack (v0.6.4).
+- `SKYDIVE_VOICE_URL` sets a single HTTPS archive URL for the `134 MB` Mandarin & English pack and takes precedence over mirror selection. `SKYDIVE_MULTILINGUAL_VOICE_URL` does the same for the optional `198 MB` multilingual pack (v0.6.4), and `SKYDIVE_QWEN3_VOICE_URL` does the same for the optional `838 MB` Qwen3-ASR 0.6B pack (v0.6.5).
 
 You can also use a launcher under the same account that runs Open Skydive. Restart the app after installing from a launcher.
 

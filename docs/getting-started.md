@@ -1,8 +1,8 @@
 # Your first session with Open Skydive
 
-[简体中文](getting-started.zh-CN.md) · [Download v0.6.4](../README.md#download) · [Run from source](../README.md#build) · [MCP setup](mcp.md)
+[简体中文](getting-started.zh-CN.md) · [Download v0.6.5](../README.md#download) · [Run from source](../README.md#build) · [MCP setup](mcp.md)
 
-> This guide covers [Open Skydive v0.6.4](../README.md#download). Practice offline first, then choose which display or region to share.
+> This guide covers [Open Skydive v0.6.5](../README.md#download). Practice offline first, then choose which display or region to share.
 
 ## 1. Try the offline practice canvas (no key or permissions)
 
@@ -95,7 +95,7 @@ Choose **Approval** with a desktop vision model and **Guide only** turned off. A
 
 Smart and Always ask before sending messages. **All three tiers** ask before sending by voice, sending via a saved workflow (v0.6.4), sending bulk messages or drafts containing secrets, deleting, paying, publishing, granting access, entering terminal commands, interacting with sensitive fields or protected regions, using dangerous shortcuts or entering multiline text.
 
-**Source builds from main.** In v0.6.4, voice sends always ask. On main, if you enable Turbo for this session, a completed offline voice command like “Send Hello to Alex” can send once by clicking Send or pressing Enter. The proposed recipient and text must match your command, and the assistant must have just typed the same single-line draft in the same window. Dual also requires the checks above. Requests to draft a message, unclear or multiple sends, live or streaming speech, workflow replays and any explicit review prompt still need your confirmation.
+**Voice sends in Turbo (v0.6.5+).** If you enable Turbo for this session, a completed offline voice command like “Send Hello to Alex” can send once by clicking Send or pressing Enter. The proposed recipient and text must match your command, and the assistant must have just typed the same single-line draft in the same window. Dual also requires the checks above. Requests to draft a message, unclear or multiple sends, live or streaming speech, workflow replays and any explicit review prompt still need your confirmation.
 
 **v0.6.1** has separate options for typed requests, including **Group keyboard approvals** and, in Single, **Auto-run routine steps**. AX clicks still require confirmation.
 
@@ -127,6 +127,8 @@ When goal checks are enabled, the app verifies favorite, unfavorite and reset ac
 In **v0.6.2**, choose **Set up speech → Download · 134 MB** from Welcome (SHA-256 verified before extraction). In **v0.6.3**, default installers bundle this `134 MB` Apache-2.0 Mandarin & English streaming Zipformer pack so offline voice works immediately without internet, and also support **Import archive** for a local `.tar.bz2`. **Test mic** checks the volume for six seconds. With the pack installed, click **Start test** and read the suggested phrase to see the local transcript. The test stops after 12 seconds, keeps audio on the device and runs no commands. Skip this step if you prefer typing.
 
 In **v0.6.4**, you can also download or import the optional **Multilingual · Whisper Base + VAD (198 MB · MIT)** pack (`#145`) under **Offline speech pack**, adding Bengali (`বাংলা`, `bn`), Hindi (`हिन्दी`, `hi`), Polish (`pl`) and multilingual auto-detect (`auto`) while keeping all audio strictly on device. Unlike the default streaming `zh-en` Zipformer pack, this optional pack uses **VAD-segmented offline decoding** (`streaming: false`, no speculative streaming lookahead). As a compact `74M` model, Bengali (`bn`), Hindi (`hi`) and code-switched speech may output phonetic spelling variations or Latin romanization, whereas deterministic offline `bn`/`hi` shortcuts match Bengali and Devanagari Unicode script phrases; live-microphone WER and latency remain pending wider real-device verification.
+
+In **v0.6.5**, you can also download or import the optional **High-accuracy · Qwen3-ASR 0.6B + VAD (838 MB · Apache-2.0)** pack (`#279`) under **Offline speech pack**, supporting `auto`, `zh`, `en`, `hi`, and `pl` with a Silero VAD pre-roll ring and deterministic pinyin hotwords while keeping all audio strictly on device.
 
 - **Speech warmup.** Once a pack is installed, **Speech and action options → Preload local speech while ready** loads the recognizer without opening the mic. Turn it off there or launch with `SKYDIVE_SPEECH_WARMUP=0`.
 - **Local offline voice playback (off by default).** Enable this under **Speech and action options** for short completion, interruption and approval prompts. Speaker mode pauses mic input during playback. With headphones, enable **Headphone mode** to interrupt by speaking. **Esc** and **Stop speaking** also interrupt playback.
@@ -271,3 +273,25 @@ Compare the original (top) with the reply (bottom). For rewrites, **Control + Op
 In desktop Local mode, share a full display and enable local Accessibility reading. Use `/app open Safari` for an exact application bundle name under /Applications or the system application folders. Use `/app switch Safari`, `/app left Safari`, `/app right TextEdit`, `/app maximize TextEdit` or `/app restore TextEdit` with the running application name. Select the intended window by its ID, size and position in the confirmation dialog. Cancel is the default.
 
 Only visible windows fully inside the shared display qualify. The first layout is kept in memory for up to 32 windows until restore or session exit. Applications may constrain resizing. Check a partial resize and use restore if needed. No model connection, scripts or simulated mouse drags are required.
+
+### Record manual workflow drafts
+
+In desktop mode with **Allow local control reading (Accessibility)** enabled, open the Workflows panel and click **Record demonstration**. Focus the target window, hover over a named control until the panel shows `✓`, then click. Recording uses only local Accessibility and pointer sampling. Clicking a text field adds an empty parameter placeholder without capturing keystrokes or typed values. Password fields, clicks that fail hit-testing and clicks past the recording limit are skipped. Consecutive scrolls merge into one step when wheel counts are available; fill in a signed scroll distance in the draft (for example `300` down, `-300` up).
+
+Click **Recording · Done** to inspect each step, remove unnecessary parameter steps and save manually. Press Esc or leave sharing to discard the recording. Check replay behavior in Dry Run first; live replay keeps all existing approvals, duplicate-name disambiguation and sensitive-action checks.
+
+### Recursive desktop grid
+
+On desktops with foreground-window verification, type or hold push-to-talk and say `show grid` in Local mode. Call digits `1`–`9` (left-to-right, top-to-bottom) to narrow down up to four levels, or speak a full path such as `grid 537`. The blue pointer previews only. Say `grid click` and confirm manually to click. Say `hide grid` or press Esc to close.
+
+While the grid is visible, the shared region is checked locally; significant target or page changes require re-aiming. Move the panel aside or refocus the target window if it is covered or cannot be verified.
+
+### Repeated task reminder
+
+With goal verification enabled, if two verified tasks in the same session target the same application with matching controls and action order, the completion panel offers once to save them as a workflow. Different typed inputs still match and turn into placeholders in the save preview. Ignore the prompt if you do not want to save; nothing is saved or replayed automatically. Only the first 64 eligible templates are compared in memory and cleared on reset. Unverified completions, sensitive steps, unnamed coordinate clicks and dry runs are excluded.
+
+### Per-app preferences
+
+Focus the target application in desktop mode and enter `/prefs add Use formal tone in email`. Confirm the application name in the dialog. Use `/prefs list` to view preferences for that app, `/prefs remove 1` to delete the first entry, and `/prefs clear` to clear all entries for that app. Up to 5 entries per app, 160 characters each, shared by application name. Preferences are stored in plain text in local app data—do not store secrets.
+
+Single-model typed task planning displays and sends the current app's preferences, re-matching when you switch apps. Voice, Live sessions, Dual, Valen locate and offline shortcuts do not use them, and preferences never alter approval rules for sending or destructive actions. If the preferences file is corrupted, tasks skip it; confirm `/prefs recover` to back up the corrupted file locally and start fresh.

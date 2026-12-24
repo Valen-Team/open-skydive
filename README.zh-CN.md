@@ -36,7 +36,7 @@ Open Skydive 读左边的报价，算好含运费的总价，再到右边填入�
 
 [看 64 秒实录（中文字幕）](docs/media/quote-to-draft-zh.mp4?raw=true) · [自己试一试](#workflow)
 
-[macOS 源码版 `96e2dae`](https://github.com/Valen-Team/open-skydive/tree/96e2dae8996cb273b390736597a993f429371a70) 实录，比下方的 v0.6.4 安装包更新。动图和视频放大了操作细节，剪去了部分等待时间。
+[macOS 源码版 `96e2dae`](https://github.com/Valen-Team/open-skydive/tree/96e2dae8996cb273b390736597a993f429371a70) 实录（已包含在 v0.6.5 中）。动图和视频放大了操作细节，剪去了部分等待时间。
 
 <details>
 <summary>报价对比与选择依据</summary>
@@ -71,18 +71,18 @@ Open Skydive 读左边的报价，算好含运费的总价，再到右边填入�
 
 ## 下载安装
 
-**桌面正式版 [v0.6.4](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4)** 内置中英文离线语音识别。练习画布和本地指令免密钥，要让助手看懂报价并填表，需[连接视觉模型](#connections)。
+**桌面正式版 [v0.6.5](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.5)** 内置中英文离线语音识别。练习画布和本地指令免密钥，要让助手看懂报价并填表，需[连接视觉模型](#connections)。
 
-- **macOS · Apple 芯片**　[DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.dmg) · [PKG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.pkg)　两种安装包均已签名并经 Apple 公证。控制桌面需开启[录屏和辅助功能权限](docs/packaging.md#macos-first-launch)。
-- **Windows · x64**　[EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-windows-x64.exe)　**未签名**，Windows 可能警告或阻止安装。打开前请[核对 SHA-256](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt)，使用普通权限的目标窗口。
-- **Linux · x64**　[DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive_0.6.4_amd64.deb) · [便携版](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive-linux-x64.tar.gz)　完整桌面控制请用 X11，需 `libX11` 和 `libXtst`。[Wayland](docs/getting-started.zh-CN.md#linux) 默认仅支持标注。
+- **macOS · Apple 芯片**　[DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-mac-arm64.dmg) · [PKG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-mac-arm64.pkg)　两种安装包均已签名并经 Apple 公证。控制桌面需开启[录屏和辅助功能权限](docs/packaging.md#macos-first-launch)。
+- **Windows · x64**　[EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-windows-x64.exe)　**未签名**，Windows 可能警告或阻止安装。打开前请[核对 SHA-256](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/SHA256SUMS.txt)，使用普通权限的目标窗口。
+- **Linux · x64**　[DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/open-skydive_0.6.5_amd64.deb) · [便携版](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/open-skydive-linux-x64.tar.gz)　完整桌面控制请用 X11，需 `libX11` 和 `libXtst`。[Wayland](docs/getting-started.zh-CN.md#linux) 默认仅支持标注。
 
-[校验和](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) · [签名与安装排障](docs/packaging.md) · [版本动态与历史下载](https://github.com/Valen-Team/open-skydive/releases)
+[校验和](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/SHA256SUMS.txt) · [签名与安装排障](docs/packaging.md) · [版本动态与历史下载](https://github.com/Valen-Team/open-skydive/releases)
 
 <details>
 <summary>通过终端或 Homebrew 安装</summary>
 
-终端安装脚本会获取最新发行版并校验 SHA-256。Homebrew 按仓库配方中的版本安装，可能晚于 GitHub 发布。要安装 v0.6.4，请使用上方下载链接。
+终端安装脚本会获取最新发行版并校验 SHA-256。Homebrew 按仓库配方中的版本安装，可能晚于 GitHub 发布。要安装 v0.6.5，请使用上方下载链接。
 
 ```sh
 # macOS（Apple 芯片）或 Linux（x64）

@@ -7,7 +7,7 @@ For agent-guided setup that reviews configuration and permissions before writing
 ## Source checkout vs packaged desktop app
 
 - **Source checkout (`desktop/mcp.mjs`)**: Requires **Node.js 22.12+**. Provides the stdio MCP server plus `--status` and `--print-config <claude|codex|cursor|opencode>`. Running the desktop app from the current source tree (`npm start`) also includes the opt-in Settings auto-discovery toggle (`bridge.json`).
-- **Installers built from this revision** include a bridge-only stdio server. Launch the installed executable with `--skydive-mcp`. No checkout or separate Node installation is required. Older installers through v0.6.4 need the source CLI above.
+- **Packaged installers (v0.6.5+)** include a bridge-only stdio server. Launch the installed executable with `--skydive-mcp`. No checkout or separate Node installation is required. Older installers through v0.6.4 need the source CLI above.
 
 ### Connect a client from the installed app
 
@@ -108,7 +108,7 @@ After either setup method, run `opencode mcp list` from the same project. Look f
 
 | Tool | What it does |
 | --- | --- |
-| `skydive_observe` | Captures the desktop shared area when bridged (`desktop-shared`), the primary display when standalone (`full-screen`), or reads `image_path` / `image_url` (`supplied-image`), returning an MCP image block and optional offline Tesseract OCR labels (`include_ocr: true`). |
+| `skydive_observe` | Captures the desktop shared area when bridged (`desktop-shared`), the primary display when standalone (`full-screen`), or reads `image_path` / `image_url` (`supplied-image`), returning an MCP image block, optional offline Tesseract OCR labels (`include_ocr: true`), and opt-in acknowledged OCR frame deltas (`frame_delta: true`, `base_frame_ids`; see [standalone-frame-delta.md](standalone-frame-delta.md)). |
 | `skydive_locate` | Locates any UI element, icon or button by description via **Valen-Decision** `bbox` and returns normalized `0..1000` coordinates `(x, y, width, height)` plus confidence. Set `annotate: true` to circle it on screen when connected to the desktop bridge. |
 | `skydive_decide` | Asks 1–8 typed questions (`predicate`, `choice`, `score`, `bbox`) about the current screen or text in a single forward pass via **Valen-Decision**. |
 | `skydive_annotate` | Draws click-through visual overlays (`mark`, `arrow`, `draw`, `clear`) without clicking or expanding screen sharing. Dry-run when standalone; live on screen when connected to the desktop bridge. |

@@ -35,7 +35,7 @@ Open Skydive reads the quotes on the left, adds shipping and fills in the suppli
 
 [64-second demo with captions](docs/media/quote-to-draft-en.mp4?raw=true) · [Try a desktop task](#workflow)
 
-Recorded on macOS from [source `96e2dae`](https://github.com/Valen-Team/open-skydive/tree/96e2dae8996cb273b390736597a993f429371a70), newer than the v0.6.4 download. The GIF and video use close-ups and skip some waiting time.
+Recorded on macOS from [source `96e2dae`](https://github.com/Valen-Team/open-skydive/tree/96e2dae8996cb273b390736597a993f429371a70) (included in v0.6.5). The GIF and video use close-ups and skip some waiting time.
 
 <details>
 <summary>Quote comparison and supplier selection</summary>
@@ -70,18 +70,18 @@ Check the math and the active field before each approval. The sample stores its 
 
 ## Download and installation
 
-**Desktop release [v0.6.4](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.4)** includes local English and Mandarin speech recognition. Practice and local commands need no API key. To compare quotes on screen, [connect a vision model](#connections).
+**Desktop release [v0.6.5](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.5)** includes local English and Mandarin speech recognition. Practice and local commands need no API key. To compare quotes on screen, [connect a vision model](#connections).
 
-- **macOS · Apple silicon**　[DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.dmg) · [PKG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-mac-arm64.pkg) — Both are signed and notarized. Allow [Screen Recording and Accessibility](docs/packaging.md#macos-first-launch) for desktop control.
-- **Windows · x64**　[EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/Open-Skydive-0.6.4-windows-x64.exe) — **Unsigned.** Windows may warn or block it. Check the [SHA-256 digest](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) before opening. Use non-elevated target windows.
-- **Linux · x64**　[DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive_0.6.4_amd64.deb) · [Portable archive](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/open-skydive-linux-x64.tar.gz) — Use X11 with `libX11` and `libXtst` for full control. [Wayland](docs/getting-started.md#linux) defaults to annotations only.
+- **macOS · Apple silicon**　[DMG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-mac-arm64.dmg) · [PKG](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-mac-arm64.pkg) — Both are signed and notarized. Allow [Screen Recording and Accessibility](docs/packaging.md#macos-first-launch) for desktop control.
+- **Windows · x64**　[EXE](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/Open-Skydive-0.6.5-windows-x64.exe) — **Unsigned.** Windows may warn or block it. Check the [SHA-256 digest](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/SHA256SUMS.txt) before opening. Use non-elevated target windows.
+- **Linux · x64**　[DEB](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/open-skydive_0.6.5_amd64.deb) · [Portable archive](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/open-skydive-linux-x64.tar.gz) — Use X11 with `libX11` and `libXtst` for full control. [Wayland](docs/getting-started.md#linux) defaults to annotations only.
 
-[Checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.4/SHA256SUMS.txt) · [Signing and troubleshooting](docs/packaging.md) · [Release notes and other versions](https://github.com/Valen-Team/open-skydive/releases)
+[Checksums](https://github.com/Valen-Team/open-skydive/releases/download/v0.6.5/SHA256SUMS.txt) · [Signing and troubleshooting](docs/packaging.md) · [Release notes and other versions](https://github.com/Valen-Team/open-skydive/releases)
 
 <details>
 <summary>Install from a terminal or with Homebrew</summary>
 
-The shell and PowerShell installers fetch the latest release and verify its SHA-256 checksum. Homebrew uses the version pinned in the repository and may lag behind. Use the links above for v0.6.4.
+The shell and PowerShell installers fetch the latest release and verify its SHA-256 checksum. Homebrew uses the version pinned in the repository and may lag behind. Use the links above for v0.6.5.
 
 ```sh
 # macOS (Apple silicon) or Linux (x64)

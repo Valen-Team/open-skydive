@@ -128,8 +128,8 @@ jobs:
       actions: read
     env: &windows-env
       BUNDLE_VOICE: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.with_voice) }}
-      # Only v0.6.4 ships unsigned while the Windows release certificate is pending.
-      SIGN_POLICY: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v0.6.4' && 'release-signing' || (github.event_name == 'workflow_dispatch' && inputs.sign_windows && 'test-signing') || '' }}
+      # v0.6.4 and v0.6.5 ship unsigned while the Windows release certificate is pending.
+      SIGN_POLICY: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/tags/v0.6.4' && github.ref != 'refs/tags/v0.6.5' && 'release-signing' || (github.event_name == 'workflow_dispatch' && inputs.sign_windows && 'test-signing') || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
