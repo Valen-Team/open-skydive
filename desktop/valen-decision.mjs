@@ -6,8 +6,12 @@ export const DEFAULT_VALEN_MODEL = 'valen-2b'
 
 const MARK_INTENT =
   /^(?:(?:圈出|标出|指出|高亮|标注)|(?:circle|mark|highlight|point(?:\s+out)?|show\s+me)\b)/i
+// A target label such as “Send” is not permission to turn a mark into a click.
 const ACTION_OVERRIDE =
-  /\b(?:click|double[- ]?click|right[- ]?click|type|enter|write|press|open|submit|send)\b|点击|单击|双击|右键|输入|填入|打字|按下|打开|发送/i
+  /^(?:(?:please|actually|instead|now|just)[,\s]+)*(?:click|double[- ]?click|right[- ]?click|type|enter|write|press)\b|^(?:请|改为|改成|现在|只)*(?:点击|单击|双击|右键|输入(?!框)|填入|打字|按下)/i
+const NO_CLICK = /\b(?:do not|don['’]?t|never|without)\s+(?:click|press|tap)|(?:不要|别|禁止|不再)(?:再)?(?:点|单击|双击|按下)/i
+const NO_TYPE = /\b(?:do not|don['’]?t|never|without|stop|no)\s+(?:typ(?:e|ing)|writ(?:e|ing)|enter(?:ing)?|input)|(?:不要|别|禁止|不再|停止|无需)(?:再)?(?:输入|填入|打字)/i
+const CLICK_ONLY = /\b(?:just|only)\s+click\b|只(?:需|要)?点击/i
 const TYPE_QUOTED =
   /(?:(?:\b(?:then\s+|and\s+)?(?:type|enter|write)\b|(?:输入|填入|打字))\s*(?:"([^"\u0000-\u001f\u007f]{1,500})"|'([^'\u0000-\u001f\u007f]{1,500})'|“([^”\u0000-\u001f\u007f]{1,500})”|「([^」\u0000-\u001f\u007f]{1,500})」|『([^』\u0000-\u001f\u007f]{1,500})』))/i
 const VALID_GESTURES = new Set(['click', 'doubleClick', 'rightClick'])
@@ -22,7 +26,7 @@ function cancelBody(res) {
 
 async function readJson(res, signal) {
   if (signal.aborted) {
-    await cancelBody(res)
+    void cancelBody(res)
     throw signal.reason
   }
   let onAbort
@@ -109,19 +113,28 @@ function normalizeGoal(raw) {
   return { text, latest, requests }
 }
 
+function commandText(request) {
+  return request.replace(/"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』|(?<!\w)'[^']*'/g, '')
+}
+
 function hasMarkIntent(requests) {
   for (let i = requests.length - 1; i >= 0; i--) {
-    if (MARK_INTENT.test(requests[i])) return true
-    if (ACTION_OVERRIDE.test(requests[i])) return false
+    const command = commandText(requests[i])
+    if (MARK_INTENT.test(command) || NO_CLICK.test(command)) return true
+    if (ACTION_OVERRIDE.test(command)) return false
   }
   return false
 }
 
 function extractTypedText(requests) {
   for (let i = requests.length - 1; i >= 0; i--) {
+    // A later veto or unquoted replacement supersedes older quoted text.
+    const command = commandText(requests[i])
+    if (NO_TYPE.test(command)) return ''
     const m = TYPE_QUOTED.exec(requests[i])
     const text = m ? m[1] || m[2] || m[3] || m[4] || m[5] || '' : ''
     if (text) return text
+    if (CLICK_ONLY.test(command) || /\b(?:type|enter|write)\b|输入(?!框)|填入|打字/i.test(command)) return ''
   }
   return ''
 }

@@ -706,6 +706,26 @@ test('planValen formats revised object goals, enforces mark/type revision rules,
   )
   assert.deepEqual(keptType.map((a) => a.name), ['click', 'type'])
   assert.equal(keptType[1].text, 'hello')
+  const targetChange = { originalRequest: '点击搜索框，输入“你好”', revisions: ['改用上面的输入框'] }
+  const updated = await planValen(provider, { goal: targetChange }, IMAGE, signal, clickPayload)
+  assert.equal(updated[1].text, '你好')
+  const veto = { originalRequest: '点击保存', revisions: ['不要再点击'] }
+  const stopped = await planValen(provider, { goal: veto }, IMAGE, signal, clickPayload)
+  assert.equal(stopped[0].name, 'mark')
+  const literal = { originalRequest: 'Click search', revisions: ['Type "Do not click or type"'] }
+  const literalPlan = await planValen(provider, { goal: literal }, IMAGE, signal, clickPayload)
+  assert.equal(literalPlan[1].text, 'Do not click or type')
+
+  for (const revision of ['Use the Send button instead', '改成输入框', '改成发送按钮，不要点击', 'Don’t click, just highlight']) {
+    const goal = { originalRequest: 'Circle Save', revisions: [revision] }
+    const plan = await planValen(provider, { goal }, IMAGE, signal, clickPayload)
+    assert.equal(plan[0].name, 'mark', revision)
+  }
+  for (const revision of ['Just click the search box. Do not type anything.', '只点击搜索框，不要输入', 'Type something else', 'Don’t type "old"']) {
+    const goal = { originalRequest: 'Click search then type "old"', revisions: [revision, 'Use the top box'] }
+    const plan = await planValen(provider, { goal }, IMAGE, signal, clickPayload)
+    assert.deepEqual(plan.map((a) => a.name), ['click'], revision)
+  }
 
   // Empty or non-goal objects must be rejected rather than coerced.
   let calls = 0
