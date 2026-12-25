@@ -665,6 +665,45 @@ for (const provider of ['Gemini', 'OpenAI']) {
     assert.equal(events.includes('click'), false)
   })
 
+  test(provider + ' retries a failed panel capture with only the new correction', async (t) => {
+    const { live, session, socket, say, propose, events } = await connect(t, provider)
+    await say('Choose Completed')
+    await propose('original', 'Click Completed')
+    live.interrupt()
+
+    const before = socket.sent.length
+    function userTexts() {
+      return socket.sent.slice(before).flatMap(({ realtimeInput, item }) => {
+        if (realtimeInput?.text != null) return [realtimeInput.text]
+        return item?.content?.filter((part) => part.type === 'input_text').map((part) => part.text) ?? []
+      })
+    }
+
+    const capture = live.handlers.onFreshFrame
+    const failure = new Error('Capture failed')
+    live.handlers.onFreshFrame = async () => { throw failure }
+    try {
+      await assert.rejects(live.continuePaused({ revision: 'Choose Archived' }), (error) => error === failure)
+    } finally {
+      live.handlers.onFreshFrame = capture
+    }
+    assert.equal(live.status().paused.goal, 'Choose Completed')
+    assert.deepEqual(userTexts(), [])
+
+    session.config.askPolicy = 'turbo'
+    await live.continuePaused({ revision: 'Choose Active' })
+    assert.equal(live.status().paused, null)
+    assert.deepEqual(userTexts(), ['Choose Active'])
+    await propose('stale', 'Click Archived')
+    await propose('retry', 'Click Active')
+    assert.deepEqual(
+      events.filter((event) => event.startsWith('proposal ')),
+      ['proposal original', 'proposal retry'],
+    )
+    assert.equal(session.state.phase, 'review')
+    assert.equal(events.includes('click'), false)
+  })
+
   test(provider + ' retires a panel correction when speech finishes during capture', async (t) => {
     const { live, say, propose, socket, frame, events, session } = await connect(t, provider)
     await say('Choose Completed')
