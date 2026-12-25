@@ -243,6 +243,10 @@ const vk = {
   right: 0x27,
   down: 0x28,
   delete: 0x2e,
+  // Win/Alt modifiers and F5 (unknown names fall back to the first letter's charCode).
+  win: 0x5b,
+  alt: 0x12,
+  f5: 0x74,
 }
 const modifiers = [vk.shift, vk.primary, 0x12, 0x5b, 0x5c]
 const KEY_UP = 2,

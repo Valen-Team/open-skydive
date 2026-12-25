@@ -35,6 +35,18 @@ export const keys = new Set([
   'primary+n',
   'primary+tab',
   'primary+shift+tab',
+  // Keyboard routes for opening apps and navigating without mouse clicks (the
+  // keyboard is often more reliable than clicking tiny or obscured targets).
+  // Deliberately excludes the destructive keys in safety-floor DANGEROUS_KEYS.
+  'primary+escape',
+  'win', 'win+e', 'win+d', 'win+s', 'win+tab',
+  'alt+tab', 'alt+left', 'alt+right',
+  'f5',
+  'primary+y',
+  'primary+home', 'primary+end',
+  'shift+home', 'shift+end', 'shift+left', 'shift+right', 'shift+up', 'shift+down',
+  'primary+shift+left', 'primary+shift+right',
+  'primary+1', 'primary+2', 'primary+3', 'primary+4', 'primary+5', 'primary+6', 'primary+7', 'primary+8', 'primary+9',
 ])
 
 // Only local code can bind an OCR, advisory observed label, or AX observation to an action.

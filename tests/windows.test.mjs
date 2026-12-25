@@ -270,7 +270,7 @@ test('Windows shortcuts send one approved chord and release keys in reverse orde
     [37, 0, 3],
   ])
   assert.throws(() => driver.key('primary+v'))
-  assert.throws(() => driver.key('alt+tab'))
+  assert.throws(() => driver.key('alt+f4'))
   env.held.add(0x11)
   assert.throws(() => driver.key('enter'))
   assert.equal(env.batches.length, 2)
