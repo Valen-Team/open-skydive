@@ -332,11 +332,18 @@ export function selectDisplaySource(sources, display, getDisplays, { x11 = false
   )
   if (matches.length) return matches.length === 1 ? matches[0] : null
 
-  // Truncated IDs can collide. Only accept this mapping for one live X11
-  // display and one screen source, with the original selection still intact.
-  if (x11 && sources.length === 1 && matchesX11CaptureId(display.id, sources[0]?.display_id)) {
+  // Truncated IDs can collide. Only accept this mapping when every live X11
+  // display pairs with exactly one screen source and no source is shared,
+  // with the original selection still intact.
+  if (x11 && sources.some((s) => matchesX11CaptureId(display.id, s?.display_id))) {
     const displays = getDisplays()
-    return displays?.length === 1 && sameDisplayMetrics(displays[0], display) ? sources[0] : null
+    if (!Array.isArray(displays) || displays.length !== sources.length) return null
+    const pairs = displays.map((d) =>
+      sources.filter((s) => String(s?.display_id) === String(d?.id) || matchesX11CaptureId(d?.id, s?.display_id)),
+    )
+    if (pairs.some((p) => p.length !== 1) || new Set(pairs.map((p) => p[0])).size !== sources.length) return null
+    const at = displays.findIndex((d) => d.id === display.id)
+    return at >= 0 && sameDisplayMetrics(displays[at], display) ? pairs[at][0] : null
   }
 
   // Screen and capture sources can arrive in different orders. Only infer an
