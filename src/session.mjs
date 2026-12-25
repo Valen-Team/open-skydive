@@ -1929,7 +1929,10 @@ export class Session {
               task.validationFeedback = error.feedback.data
               continue
             }
-          } else if (++stale <= 2) continue
+          // A loading page / animated transition can keep the body changing for several
+          // observation rounds. Allow more re-observations for body/target staleness before
+          // declaring failure; no action runs on a changed screen, so extra rounds only wait.
+          } else if (++stale <= (error.reason === 'body' || error.reason === 'target' ? 8 : 2)) continue
           else error = Error(staleMessages[error.reason] ?? staleMessages.body, { cause: error })
         }
         settleLiveTask(task, liveErrorOutcome(task, error, cfg.dryRun))
