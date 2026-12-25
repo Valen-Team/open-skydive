@@ -398,10 +398,13 @@ test('safety floor is unwaivable across always/smart/turbo and handles terminals
   }
 
   // High-risk keyword boundary matching (must catch risky verbs, must NOT misclassify Bookmarks/Display/Replay).
-  for (const risky of ['Send', 'Send message', 'Submit', 'Pay Now', 'Purchase', 'Delete', 'Clear all', 'Uninstall', 'Format', 'Publish', 'Authorize', 'Grant access', '发送', '提交', '支付', '购买', '删除', '清空', '卸载', '格式化', '发布', '授权']) {
+  for (const risky of ['Send', 'Send message', 'Submit', 'Pay Now', 'Purchase', 'Delete', 'Delete the file', 'Delete folder', 'Delete all files', 'Clear all', 'Uninstall', 'Format', 'Publish', 'Authorize', 'Grant access', '发送', '提交', '支付', '购买', '删除', '删除文件', '删除文件夹', '清空', '清空回收站', '卸载', '格式化', '发布', '授权']) {
     assert.equal(isHighRiskText(risky), true, risky)
   }
-  for (const benign of ['Bookmarks', 'Book', 'Display Settings', 'Replay', 'Search', 'Save draft', 'Profile', '书签', '搜索', '草稿']) {
+  // "delete" and "删除" alone are text-editing verbs as often as they are file
+  // operations: a confirmation on every "delete the typo" / "清空搜索框" makes
+  // document and search tasks stall on prompts that protect nothing.
+  for (const benign of ['Bookmarks', 'Book', 'Display Settings', 'Replay', 'Search', 'Save draft', 'Profile', 'Delete the duplicate line', 'erase the extra space', 'remove the typo', '删除文档里的错字', '清空搜索框', '清除输入', '书签', '搜索', '草稿']) {
     assert.equal(isHighRiskText(benign), false, benign)
   }
 
