@@ -18,8 +18,8 @@ test('quiet microphone startup yields at most one real stride before the first s
 })
 
 test('only explicit fast mode shortens trailing silence', () => {
-  assert.equal(endpointSilence('fast'), 0.4)
-  for (const mode of [undefined, 'normal', 'slow', 'unknown']) assert.equal(endpointSilence(mode), 0.55)
+  assert.equal(endpointSilence('fast'), 1.2)
+  for (const mode of [undefined, 'normal', 'slow', 'unknown']) assert.equal(endpointSilence(mode), 1.5)
 })
 
 test('offline replay decodes each file once and compares PCM consumed at matching endpoints', () => {
@@ -49,7 +49,7 @@ test('offline replay decodes each file once and compares PCM consumed at matchin
   assert.deepEqual(created, ['normal', 'fast'])
   assert.deepEqual(
     report.initialization.map((r) => r.silenceMs),
-    [550, 400],
+    [1500, 1200],
   )
   assert.ok(report.initialization.every((r) => r.initMs >= 0))
   assert.equal(report.frameMs, 20)
@@ -93,7 +93,7 @@ test('missing, unfinished or split commands do not count as a speedup', () => {
 test('only a dangling repair during speech can defer a continuous endpoint, for a bounded interval', () => {
   for (const text of ['Click Reports actually', '点击日落，然后点击森林，改为', '点击日落，不对']) {
     assert(pendingRepair(text, 0, 0))
-    assert(!pendingRepair(text, 6400, 0))
+    assert(!pendingRepair(text, Math.floor(16000 * endpointSilence('fast')) + 1, 0))
     assert(!pendingRepair(text, 0, 5))
   }
   for (const text of ['Click Reports', 'Stop', '取消', 'actually click Inbox'])

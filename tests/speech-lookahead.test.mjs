@@ -52,7 +52,7 @@ test('a disposable decoder stream may suggest a target but only the primary can 
   feed(10)
   assert.equal(streams[1].padded, true)
   assert.deepEqual(events.at(-1), ['Click Sunset', false])
-  feed(210)
+  feed(1010)
   assert.equal(streams[0].padded, false)
   assert.ok(events.every((e) => !e[1]))
   feed(10)
@@ -64,7 +64,7 @@ test('a disposable decoder stream may suggest a target but only the primary can 
 test('a mismatched native ASR final always wins over the early hypothesis', () => {
   const { feed, events } = fixture({ final: 'Click Forest' })
   feed(300, true)
-  feed(420)
+  feed(1220)
   assert.deepEqual(events.slice(-2), [
     ['Click Forest', false],
     ['Click Forest', true],

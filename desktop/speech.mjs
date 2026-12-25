@@ -80,8 +80,14 @@ export {
 
 export const modelFiles = zipformerModelFiles
 
+// Dictation-grade trailing silence. 0.4/0.55 s cuts Chinese/English sentences at
+// breath pauses: one spoken task arrives as 2-3 fragments, each then judged (and
+// possibly sent) on its own. Field data (voice-loop test series, 2026-12-26):
+// at 0.4/0.55 a 3-clause instruction split into 3 segments; at 1.2/1.5 the same
+// speech landed as 1 complete segment. Costs ~1 s of tail latency, buys back the
+// whole segmentation bug class.
 export function endpointSilence(speed) {
-  return speed === 'fast' ? 0.4 : 0.55
+  return speed === 'fast' ? 1.2 : 1.5
 }
 
 const rate = 16000
