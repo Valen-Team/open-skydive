@@ -241,6 +241,8 @@ node desktop/mcp.mjs --print-config claude
 - **定位不准：** 缩小共享工作区选区，同时保留目标周围的文字标签。
 - **语音包下载失败：** 默认从 GitHub 直连下载。如速度较慢，可设置 `SKYDIVE_GITHUB_MIRRORS=auto` 或[离线安装](packaging.md#optional-speech-pack)。
 
+想反馈真机测试结果，请复制[设备测试报告模板](device-report.zh-CN.md)。只测一个步骤也有帮助。
+
 ### 把报错截图交给 Codex
 
 在 macOS 或 Windows 上登录 Codex，在练习画布的单次模式主指令栏输入 `/handoff`。选择窗口并预览，先拖框裁出报错，再拖动涂黑隐私。刷新会重置裁剪。编辑复现步骤，选择可信的 Codex 项目。核对最终截图和接收方，发送前可关闭取消。
