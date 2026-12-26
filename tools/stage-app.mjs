@@ -130,6 +130,7 @@ const sources = {
     'background-browser.mjs',
     'canvas-state.mjs',
     'fast.mjs',
+    'follow-up.mjs',
     'key-detect.mjs',
     'live-paused.mjs',
     'local.mjs',

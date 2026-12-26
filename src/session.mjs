@@ -42,6 +42,7 @@ import { changeIntent, explain, localReply, progressOf, questionKind, requestCla
 import { Activity, TaskBudget } from './activity.mjs'
 import { browserAddress, quickPlan, withdrawnAddress } from './fast.mjs'
 import { normalizeBackgroundSearchRequest, parseBackgroundSearchRequest } from './background-browser.mjs'
+import { formatFollowUpRevision, validateFollowUpDecision } from './follow-up.mjs'
 import { planLocal, withdrawnCommand as withdrawn } from './local.mjs'
 
 export const COUNTDOWN_MS = 2500
@@ -856,6 +857,7 @@ export class Session {
       countdownMs = COUNTDOWN_MS,
       revisionWaitMs = REVISION_WAIT_MS,
       answerTimeoutMs = 5000,
+      classifyFollowUpTimeoutMs = 3000,
       roundsPerCheckpoint = ROUNDS_PER_CHECKPOINT,
       maxRounds = MAX_ROUNDS,
       stepsPerCheckpoint = STEPS_PER_CHECKPOINT,
@@ -867,6 +869,7 @@ export class Session {
     this.countdownMs = countdownMs
     this.revisionWaitMs = revisionWaitMs
     this.answerTimeoutMs = answerTimeoutMs
+    this.classifyFollowUpTimeoutMs = classifyFollowUpTimeoutMs
     this.roundsPerCheckpoint = roundsPerCheckpoint
     this.maxRounds = maxRounds
     this.stepsPerCheckpoint = stepsPerCheckpoint
@@ -923,6 +926,7 @@ export class Session {
   }
 
   update(phase, text, extra = {}) {
+    if (phase === 'paused' && this.task?.goal) extra.runningTaskTitle = this.task.goal
     if (phase === 'paused' && this.config.reviseGoal && canReviseTask(this.task) && !this.task.walkthrough)
       extra.canRevise = true
     this.task?.activity.change(phase, extra.kind)
@@ -959,6 +963,7 @@ export class Session {
 
   interrupt(reason = 'cancelled') {
     this.cancelAnswer()
+    this.cancelClassify()
     this.numberRequest?.abort()
     this.numberRequest = null
     if (this.task) {
@@ -1455,10 +1460,55 @@ export class Session {
   }
 
   #answer = null
+  #classify = null
 
   cancelAnswer() {
     this.#answer?.abort()
     this.#answer = null
+  }
+
+  cancelClassify() {
+    this.#classify?.abort()
+    this.#classify = null
+  }
+
+  async #classifyPausedFollowUp(prev, text, options) {
+    this.cancelClassify()
+    const controller = (this.#classify = new AbortController())
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(Math.max(50, this.classifyFollowUpTimeoutMs)),
+    ])
+    let decision = null
+    try {
+      const raw = await untilAbort(
+        this.host.classifyFollowUp(
+          {
+            runningTaskTitle: prev.goal,
+            revisions: prev.revisions ? prev.revisions.slice() : [],
+            utterance: text,
+          },
+          signal,
+        ),
+        signal,
+      )
+      if (this.#classify !== controller || controller.signal.aborted || this.task !== prev || this.state.phase !== 'paused') {
+        return
+      }
+      this.#classify = null
+      decision = validateFollowUpDecision(raw)
+    } catch {
+      if (this.#classify === controller) this.#classify = null
+      if (controller.signal.aborted || this.task !== prev || this.state.phase !== 'paused') return
+      decision = null
+    }
+    if (!decision || decision.choice === 'wait') {
+      return this.#answerPaused('clarify', text)
+    }
+    if (decision.choice === 'interrupt') {
+      return this.stop()
+    }
+    return this.submit(text, { ...options, classified: decision })
   }
 
   async #answerPaused(kind, text) {
@@ -1523,7 +1573,7 @@ export class Session {
     return this.resume()
   }
 
-  submit(text, { voice = false, voiceActivity, flow, route, live, budget } = {}) {
+  submit(text, { voice = false, voiceActivity, flow, route, live, budget, classified } = {}) {
     text = text.trim()
     const paused = !live && this.task && this.state.phase === 'paused'
     if (!text || text.length > 2500)
@@ -1567,7 +1617,7 @@ export class Session {
         !/(?:\b(?:choose|select|pick)\b|选择|选中)/i.test(prev.goal) && goalCorrection(text) === undefined)
       return this.#answerPaused('clarify', text)
     const draft = paused && /^(?:(?:leave|keep) (?:it|this) as a draft|(?:只|先)?(?:存为|保留为|保存为|留作)草稿)[。.!！]?$/i.test(text)
-    const correction = guideRevision ?? (
+    let correction = guideRevision ?? (
       !live && this.config.reviseGoal
         ? (goalCorrection(text) ?? (draft || (!paused && route === 'revise') || awaitingRevision ? text : undefined))
         : undefined
@@ -1581,9 +1631,29 @@ export class Session {
     if (paused && correction === undefined) {
       // Only an explicit replacement — or the Single-Brain voice turn that
       // itself just paused the running task to listen — may abandon a paused goal.
-      // Quoted controls and conversational fragments remain inert.
-      if (replacement) text = replacement[1]
-      else if (!voiceReplace) return this.#answerPaused('clarify', text)
+      // Quoted controls and conversational fragments remain inert unless an opt-in
+      // host classifier resolves the follow-up decision safely.
+      if (replacement) {
+        text = replacement[1]
+      } else if (classified) {
+        if (classified.choice === 'switch') {
+          text = classified.mergedText || text
+        } else if (classified.choice === 'revise' || classified.choice === 'append') {
+          if (!this.config.reviseGoal || !canReviseTask(prev)) {
+            return this.#answerPaused('clarify', text)
+          }
+          const merged = formatFollowUpRevision(prev.goal, classified.choice, text, classified.mergedText)
+          if (!merged) return this.#answerPaused('clarify', text)
+          correction = merged
+        } else {
+          return this.#answerPaused('clarify', text)
+        }
+      } else if (!voiceReplace) {
+        if (!live && typeof this.host.classifyFollowUp === 'function' && prev?.goal) {
+          return this.#classifyPausedFollowUp(prev, text, { flow, voice, live, route, voiceActivity, budget })
+        }
+        return this.#answerPaused('clarify', text)
+      }
     }
     if (paused || (!live && prev && this.state.phase === 'review')) {
       // Preserve constraints such as "日期范围别动" on an explicit

@@ -650,6 +650,14 @@ function render(state) {
   if (!liveRevision && !$('revise').hidden && !canRevise && field.value === revisionPrefix) field.value = ''
   $('revise').hidden = !canRevise
   $('pausedLabel').hidden = $('stopLabel').hidden = !canRevise && !state.followUp
+  const runningGoal = phase === 'paused' && typeof state.runningTaskTitle === 'string' ? state.runningTaskTitle : ''
+  if (runningGoal) {
+    $('feedback').dataset.runningGoal = runningGoal
+    $('pausedLabel').title = runningGoal
+  } else {
+    delete $('feedback').dataset.runningGoal
+    $('pausedLabel').removeAttribute('title')
+  }
   if (state.followUp) $('status').scrollTop = 0
   const resumeLabel = $('resumeLabel')
   if (resumeLabel) resumeLabel.textContent = t(walkthroughState?.active ? '继续引导' : '继续执行')
