@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { devNull, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import test from 'node:test'
 import { planChatVision } from '../desktop/chat-vision.mjs'
 import { loadConfig } from '../desktop/config.mjs'
@@ -379,7 +379,7 @@ test('known-apps execution enforces approval, privacy policy (allow/observe-only
   assert.equal(ok.ok, true)
   assert.equal(ok.executed, true)
   assert.ok(ok.approvalWaitMs >= 5)
-  assert.deepEqual(opened, [join(root, 'Calculator.app')])
+  assert.deepEqual(opened, [posix.join(root, 'Calculator.app')])
 
   // Switch operation routes to switchApp, not openPath.
   const [switchCmd] = quickPlan('切换到 Calculator', { ...desktop, knownApps: index.snapshot() })

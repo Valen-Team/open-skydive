@@ -270,15 +270,29 @@ test('Scenario 1 (01/02/10/13): filters -> paused Q&A -> revise Active continue 
 test('Scenario 2 (01/05/06/16): background isolation + passive yield reobserve + Esc stop + stall safety', async () => {
   // 05: macOS background contract returns dual evidence (outcome + isolation)
   const bgEvidence = await performMacBackgroundAction(
-    { operation: 'press', target: { bundleId: 'com.apple.Notes', pid: 9999, windowId: 1, elementId: 'ax-1' } },
+    {
+      operation: 'toggle',
+      target: {
+        bundleId: 'com.apple.Notes',
+        pid: process.pid + 1,
+        windowId: 1,
+        control: { nativeId: 'ax-1', role: 'AXCheckBox' },
+      },
+    },
     {
       platform: 'darwin',
-      scope: { allowed: true, mode: 'desktop' },
-      policy: { rules: [{ platform: 'darwin', bundleId: 'com.apple.Notes', mode: 'exclude' }], matchPolicy: matchAppPolicy },
+      scope: () => ({ front: process.pid }),
+      policy: { rules: [{ platform: 'darwin', bundleId: 'com.apple.Notes', mode: 'exclude' }], matchAppPolicy },
+    },
+    {
+      isTrusted: () => true,
+      sampleIsolation: () => ({ frontPid: process.pid, cursor: { x: 10, y: 20 }, buttons: 0, keyCounter: 0 }),
+      onScreenWindows: () => assert.fail('An excluded app must be refused before window enumeration'),
     },
   )
-  assert.ok(['stopped', 'failed'].includes(bgEvidence.outcome), `Expected stopped/failed, got ${bgEvidence.outcome}`)
-  assert.ok(['preserved', 'unknown'].includes(bgEvidence.isolation))
+  assert.equal(bgEvidence.outcome, 'failed')
+  assert.equal(bgEvidence.reason, 'policy-excluded')
+  assert.equal(bgEvidence.isolation, 'preserved')
   assert.equal(bgEvidence.dispatched, false)
 
   // 06: Isolated workflow enforces manual approval (no countdown), rejects stale ID, and splits outcome/isolation
@@ -403,7 +417,7 @@ test('Scenario 2 (01/05/06/16): background isolation + passive yield reobserve +
 test('Scenario 3 (03/04/15/25/26): mid-approval exclude, pixel/OCR/AX/IPC/MCP/observer zero leakage', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-e2e-s3-'))
   try {
-    const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+    const store = createAppPolicyStore({ directory: dir })
     const vaultId = {
       platform: 'darwin',
       bundleId: 'com.example.vault',

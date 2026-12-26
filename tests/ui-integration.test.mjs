@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { build } from 'esbuild'
 
-const root = resolve(new URL('..', import.meta.url).pathname)
+const root = resolve(import.meta.dirname, '..')
 
 function findChromium() {
   const candidates = [
@@ -41,7 +42,7 @@ function startStaticUiServer() {
       return res.writeHead(404).end('not found')
     }
     const target = resolve(root, '.' + pathname)
-    if (!target.startsWith(root + '/') || !existsSync(target)) {
+    if (!target.startsWith(root + sep) || !existsSync(target)) {
       return res.writeHead(404).end('not found')
     }
     res.writeHead(200, { 'content-type': MIME[extname(target)] || 'application/octet-stream' })
@@ -142,7 +143,7 @@ test(
   async () => {
     const { chromium } = await import('playwright-core')
     const standalonePath = join(root, 'out', 'open-skydive.html')
-    assert.ok(existsSync(standalonePath), 'Run npm run build:demo before UI integration tests')
+    execFileSync(process.execPath, ['tools/build-demo.mjs'], { cwd: root })
     const standaloneUrl = pathToFileURL(standalonePath).href
 
     const browser = await chromium.launch({ executablePath: chromiumPath })

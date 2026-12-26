@@ -1967,4 +1967,7 @@ def _cli(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # The CLI exchanges UTF-8 JSON even when Windows pipes default to a legacy code page.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     raise SystemExit(_cli())

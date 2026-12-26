@@ -140,7 +140,7 @@ function createFakeDocument() {
 test('store persists rules atomically with 0600 mode, reloads cleanly, and supports undo with revision bumps', (t) => {
   const dir = makeTempDir(t)
   const changes = []
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin', onChange: (c) => changes.push(c) })
+  const store = createAppPolicyStore({ directory: dir, onChange: (c) => changes.push(c) })
 
   assert.equal(store.isCorrupted(), false)
   assert.equal(store.getRevision(), 0)
@@ -164,7 +164,7 @@ test('store persists rules atomically with 0600 mode, reloads cleanly, and suppo
   }
 
   // Reload in a fresh store instance: rules & reasons survive persistence.
-  const reloaded = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const reloaded = createAppPolicyStore({ directory: dir })
   assert.equal(reloaded.isCorrupted(), false)
   assert.equal(reloaded.list().length, 1)
   assert.equal(reloaded.list()[0].bundleId, 'com.1password.1password')
@@ -197,7 +197,7 @@ test('store persists rules atomically with 0600 mode, reloads cleanly, and suppo
   assert.equal(store.match(macId({ bundleId: 'com.1password.1password' })), 'exclude')
 
   // Verify persisted undo state survives reload.
-  const afterUndoReload = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const afterUndoReload = createAppPolicyStore({ directory: dir })
   assert.equal(afterUndoReload.match(macId({ bundleId: 'com.1password.1password' })), 'exclude')
   assert.equal(changes.length, 5)
 })
@@ -250,7 +250,7 @@ test('corrupted existing configs fail closed across JSON corruption, title-only 
     const dir = makeTempDir(t)
     copyFileSync(join(FIXTURES, fixtureName), join(dir, 'app-policy.json'))
 
-    const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+    const store = createAppPolicyStore({ directory: dir })
     assert.equal(store.isCorrupted(), true, `expected corrupted for ${fixtureName}`)
     assert.equal(store.match(macId()), 'unknown')
     assert.equal(matchAppPolicy(store, macId()), 'unknown')
@@ -286,7 +286,7 @@ test('corrupted existing configs fail closed across JSON corruption, title-only 
     const target = join(dir, 'real.json')
     copyFileSync(join(FIXTURES, 'valid-policy.json'), target)
     symlinkSync(target, join(dir, 'app-policy.json'))
-    const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+    const store = createAppPolicyStore({ directory: dir })
     assert.equal(store.isCorrupted(), true)
     assert.equal(store.match(macId()), 'unknown')
     assert.throws(() => store.recover(), /符号链接/)
@@ -296,7 +296,7 @@ test('corrupted existing configs fail closed across JSON corruption, title-only 
 test('same-name apps, cross-platform isolation, strictest-wins, and window matching contract', (t) => {
   const dir = makeTempDir(t)
   copyFileSync(join(FIXTURES, 'valid-policy.json'), join(dir, 'app-policy.json'))
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
 
   // Same-name macOS apps: both displayName === "Notes", different bundleId & executablePath.
   const appleNotes = macId({
@@ -381,7 +381,7 @@ test('same-name apps, cross-platform isolation, strictest-wins, and window match
 
 test('disabling an app that already holds an active handle immediately revokes approval and blocks the very next action', async (t) => {
   const dir = makeTempDir(t)
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
 
   const handleState = {
     handleId: 'ax-handle-42',
@@ -443,7 +443,7 @@ test('disabling an app that already holds an active handle immediately revokes a
 
 test('PID reuse, window switch, and unverifiable target never mis-authorize at pre-input time', (t) => {
   const dir = makeTempDir(t)
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
 
   let liveFocus = macId({ pid: 5000, processStartTime: '1001', windowId: 10, bundleId: 'com.example.Editor' })
   const guard = createActionPolicyGuard({
@@ -493,7 +493,7 @@ test('PID reuse, window switch, and unverifiable target never mis-authorize at p
 
 test('full action surface coverage: shortcut, click, paste, activate, drag both endpoints, background, workflow, MCP', (t) => {
   const dir = makeTempDir(t)
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
 
   const allowedApp = macId({ bundleId: 'com.example.Allowed', pid: 1001, processStartTime: '10', windowId: 101, displayName: 'Allowed' })
   const observeApp = macId({ bundleId: 'com.example.Observe', pid: 1002, processStartTime: '20', windowId: 102, displayName: 'Observe' })
@@ -663,7 +663,7 @@ test('platform identity resolver, Linux /proc/stat parser, local app discovery, 
 
 test('ui/app-policy.mjs mounts, renders same-name apps with stable IDs, saves/updates/removes/undoes/recovers, and disposes cleanly', async (t) => {
   const dir = makeTempDir(t)
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
 
   assert.equal(policyModeLabel('observe-only', 'zh'), '仅观察')
   assert.equal(policyModeLabel('exclude', 'en'), 'Exclude')
@@ -747,7 +747,7 @@ test('ui/app-policy.mjs mounts, renders same-name apps with stable IDs, saves/up
 
 test('live disk corruption during an active ticket immediately revokes and fails closed on reload()', (t) => {
   const dir = makeTempDir(t)
-  const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+  const store = createAppPolicyStore({ directory: dir })
   store.setRule({ platform: 'darwin', bundleId: 'com.other.App', displayName: 'Other', mode: 'observe-only' })
 
   const guard = createActionPolicyGuard({

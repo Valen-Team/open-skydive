@@ -205,7 +205,7 @@ test('corrupt fixture never blocks planning and explicit recover preserves bytes
   assert.match(bound.notes[0], /recover/)
 
   const backup = store.recover()
-  assert.equal(readFileSync(backup, 'utf8'), '{not valid json\n')
+  assert.deepEqual(readFileSync(backup), readFileSync(join(FIXTURES, 'corrupt.json')))
   assert.deepEqual(store.listGlobal(), [])
   assert.deepEqual(store.list('Mail'), [])
 })

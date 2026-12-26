@@ -113,7 +113,7 @@ test('01+28: stale yield timer cannot resume after stop, revision, or unknown in
 test('03+28: policy revision change revokes pending approval and prevents late OS input dispatch', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-host-policy-'))
   try {
-    const store = createAppPolicyStore({ directory: dir, platform: 'darwin' })
+    const store = createAppPolicyStore({ directory: dir })
     const identity = {
       platform: 'darwin',
       bundleId: 'com.example.vault',

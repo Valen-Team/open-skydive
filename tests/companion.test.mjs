@@ -151,7 +151,7 @@ test('built-in Skywing disk skin matches default-skin.mjs and passes strict vali
 
   for (const state of COMPANION_STATES) {
     const file = `${state}.svg`
-    const diskSvg = readFileSync(join(artDir, file), 'utf8')
+    const diskSvg = readFileSync(join(artDir, file), 'utf8').replaceAll('\r\n', '\n')
     assert.equal(diskSvg, DEFAULT_SKIN_FILES[file], `${file} drifted from default-skin.mjs`)
   }
 
