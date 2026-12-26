@@ -103,7 +103,10 @@ try {
   assert.ok(ids.length && stopped && valid.matched && !stale.ok && clicks===0)
   await call('configure',{...profile,localAx:true,quick:true,guide:false,askPolicy:'always'})
   await wait(900)
+  fixture.stdin.write('restore\n')
+  await wait(600)
   const second=await probe()
+  console.log('Before pending test',second.ok,second.numbered.map(f=>f.role),second.reason)
   assert.equal(second.numbered.filter(c=>c.name==='Save').length,2)
   const action=async(text,expected)=>{
     if(text) {
@@ -119,7 +122,7 @@ try {
   }
   await action('show numbers','done')
   await action('click 1','review')
-  fixture.stdin.write('restore\n')
+  fixture.stdin.write('move\n')
   await wait(500)
   await page.locator('#allow').click({timeout:3000})
   const rejected=await action(null,'error')
