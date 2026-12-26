@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import {createAxCollector, createLocalAxAccess} from '../desktop/ax.mjs'
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted')
 assert.equal(process.env.WAYLAND_DISPLAY,'wayland-test')
+const {writeFileSync}=await import('node:fs')
+const {setTimeout:wait}=await import('node:timers/promises')
 const collector=createAxCollector()
 let enabled=true
 const area={x:0,y:0,width:1280,height:800}
@@ -18,6 +20,11 @@ try {
     assert.ok(r.ok && r.readOnly && !r.occlusionVerified)
     assert.equal(r.numbered.filter(c=>c.name==='Save').length,2)
     assert.ok(r.observation.protectedRects.length>0 && !JSON.stringify(r).includes('fixture-only-107'))
+    if(i===0) {
+      writeFileSync(process.env.XDG_RUNTIME_DIR+'/control','reorder\n')
+      await wait(500)
+      console.log('Swapped the two GTK panels before rechecking')
+    }
     const hit=await access.hitTest({number:1})
     const direct=await collector.hitTest({sessionType:'wayland',budgetMs:4000})
     assert.equal(hit.reason,'wayland_occlusion_unverified')

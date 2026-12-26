@@ -28,6 +28,8 @@ def command(*args):
         w.move(640, 300)
     if action == 'restore':
         w.move(45, 150)
+    if action == 'reorder':
+        box.reorder_child(buttons[0].get_parent(), 1)
     if action == 'disable':
         buttons[0].set_sensitive(False)
     w.present()

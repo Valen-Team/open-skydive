@@ -22,16 +22,19 @@ def choose():
         if ready.is_set():
             return
         buttons = [w for w in words if w[-1].lower() in ['share','allow']]
-        if not buttons:
+        if 'Screen' not in text or 'Sharing' not in text:
             continue
         def click(x,y):
             subprocess.run(['xdotool','mousemove',str(x),str(y),'click','1'],env=xenv,check=True)
-        share = buttons[-1]
-        if i == 0:
-            click(720,480)
+        # First output in the KDE 5 chooser. The second entry is a new virtual output.
+        if i in [0,2]:
+            click(505,333)
             time.sleep(.6)
-        if not ready.is_set():
+        if not ready.is_set() and buttons:
+            share=buttons[-1]
             click(int(share[6])+int(share[8])//2,int(share[7])+int(share[9])//2)
+        elif i in [1,3] and not ready.is_set():
+            click(825,724)
         if not ready.wait(2):
             subprocess.run(['xdotool','key','Return'],env=xenv,check=True)
 
