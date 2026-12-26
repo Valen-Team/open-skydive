@@ -14,6 +14,7 @@ let clicks=0
 fixture.stdout.on('data',b=>{if(b.toString().includes('unexpected click')) clicks++})
 let images=0, shared=false
 const service=createServer(async(req,res)=>{
+  if(req.method!=='POST'||!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
   let raw=''
   for await(const chunk of req) raw+=chunk
   if(raw.includes('data:image/')) images++
@@ -34,7 +35,7 @@ try {
   const page=await app.firstWindow()
   await openPractice(page)
   const call=(op,data)=>page.evaluate(([o,d])=>window.sky.call(o,d),[op,data])
-  const profile={mode:'vision',brain:'single',modelSlot:'primary',desktop:true,axTree:false,guide:true,quick:false,askPolicy:'always'}
+  const profile={speed:'normal',mode:'vision',brain:'single',modelSlot:'primary',desktop:true,axTree:false,guide:true,quick:false,askPolicy:'always'}
   const configure=async localAx=>{
     await call('configure',{...profile,localAx})
     const settings=(await call('boot','en')).settings
