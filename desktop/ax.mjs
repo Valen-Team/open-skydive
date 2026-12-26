@@ -746,10 +746,14 @@ export function createAxCollector({
       stalled = false
       warmed = true
       if (msg.result?.reason === 'atspi_unavailable') {
-        // libatspi cannot recover in place. Retry the bus from a new process.
+        // libatspi cannot recover in place. Start a new process now, so the next
+        // read does not spend its budget on that.
         worker = null
         warmed = false
         void w.terminate?.()
+        try {
+          ensureWorker()
+        } catch {}
       }
       if (active.settled) {
         // Late response after timeout/abort: discard without overwriting current state.
