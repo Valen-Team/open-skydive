@@ -11,7 +11,9 @@ assert.ok(process.env.DISPLAY)
 const run=(cmd,...args)=>execFileSync(cmd,args,{timeout:30000})
 const cases=[
   ['en-us','Change the color to Sunset','dusk',145],
+  ['cmn','把配色改成日落','dusk',145],
   ['cmn','把配色改成日落，算了取消','sea',145],
+  ['cmn','把配色改成日落算了取消','sea',145],
   ['cmn','把配色改成日落，算了取消','sea',175],
   ['cmn','把配色改成日落，别改了','sea',145],
   ['cmn','把配色改成日落，不对，改成森林','forest',145],
@@ -35,6 +37,7 @@ for (const [voice,phrase,expected,rate] of cases) {
       window.sample={initial:poster.dataset.theme,themes:[],finals:[],hints:[]}
       new MutationObserver(()=>window.sample.themes.push(poster.dataset.theme)).observe(poster,{attributes:true,attributeFilter:['data-theme']})
       window.sky.listen((op,d)=>{
+        if(op==='transcript'&&!d.final&&d.text)window.sample.lastPartial=d.text
         if(op==='transcript'&&d.final&&d.text)window.sample[d.hint?'hints':'finals'].push(d.text)
       })
     })
@@ -44,7 +47,7 @@ for (const [voice,phrase,expected,rate] of cases) {
     const active=await mic.getAttribute('aria-pressed')==='true'
     if(active)await mic.click()
     await page.waitForTimeout(850)
-    const record=await page.evaluate(()=>({...window.sample,final:document.querySelector('.poster').dataset.theme,phase:document.querySelector('#feedback').dataset.phase}))
+    const record=await page.evaluate(()=>({...window.sample,message:document.querySelector('#status').textContent.slice(0,160),final:document.querySelector('.poster').dataset.theme,phase:document.querySelector('#feedback').dataset.phase}))
     console.log('Generated sample',JSON.stringify({voice,rate,phrase,expected,active,...record}))
   }finally {await child.close()}
 }

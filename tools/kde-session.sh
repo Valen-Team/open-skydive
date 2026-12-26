@@ -28,10 +28,15 @@ sleep 3
 mkfifo "$log/../control"
 exec 4<>"$XDG_RUNTIME_DIR/control"
 /usr/bin/python3 tools/gtk-target.py <&4 >"$log/gtk" 2>&1 &
+gtkpid=$!
 sleep 3
 cat "$log/gtk"
 grep -q 'fixture ready wayland-test' "$log/gtk"
 result=0
 node tools/check-wayland-target.mjs || result=1
 timeout 70s /usr/bin/python3 -u tools/check-portal-screen.py || result=1
+kill "$gtkpid" 2>/dev/null || true
+if test "$result" = 0; then
+  timeout 95s node tools/check-kde-package.mjs || result=1
+fi
 exit "$result"

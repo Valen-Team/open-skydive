@@ -40,22 +40,25 @@ for i in range(root.get_child_count()):
         print('Disposable chooser',[(w[-1],w[6],w[7]) for w in words][:38])
         if ready.is_set():
             return
-        buttons = [w for w in words if w[-1].lower() in ['share','allow']]
         if 'Sharing' not in text and 'Portal' not in text and 'creen' not in text:
             continue
         def click(x,y):
             subprocess.run(['xdotool','mousemove',str(x),str(y),'click','1'],env=xenv,check=True)
-        # First output in the KDE 5 chooser. The second entry is a new virtual output.
-        if i in [0,2,4]:
-            click([600,620,720][i//2],470)
-            time.sleep(.6)
-        if not ready.is_set() and buttons:
-            share=buttons[-1]
-            click((int(share[6])+int(share[8])//2)//2,(int(share[7])+int(share[9])//2)//2)
-        elif i in [1,3] and not ready.is_set():
-            click(865,726)
+        # Only the existing test monitor, next to the New Virtual Output tile.
+        if 'Virtual' not in text or 'Output' not in text or 'Sharing' not in text:
+            continue
+        new_output=next((w for w in words if w[-1]=='Virtual'),None)
+        if not new_output or int(new_output[6])>=1440:
+            continue
+        click(850,470)
+        if not ready.wait(.8):
+            click(860,733)
         if not ready.wait(2):
             subprocess.run(['xdotool','key','Return'],env=xenv,check=True)
+
+if sys.argv[1:]==['choose']:
+    choose()
+    sys.exit(0)
 
 threading.Thread(target=choose,daemon=True).start()
 try:
