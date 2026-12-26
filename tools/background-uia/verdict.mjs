@@ -103,6 +103,62 @@ export function evaluateProbeRun(report) {
   }
 }
 
+export function toContractEvidence(report, result = evaluateProbeRun(report)) {
+  const scenario = String(report?.scenario || result.scenario || '')
+  const uiaCalls = asNonNegativeInt(report?.uiaCalls)
+  const counterDelta = asNonNegativeInt(report?.counterDelta)
+  const rawOutcome = String(report?.outcome || '')
+  const outcome =
+    rawOutcome === 'verified'
+      ? 'verified'
+      : rawOutcome === 'uncertain' || rawOutcome === 'unknown'
+        ? 'unknown'
+        : rawOutcome === 'stopped'
+          ? 'stopped'
+          : 'failed'
+  const focusStolen =
+    result.reasons.includes('win-event-foreground-switch') ||
+    result.reasons.includes('sampled-focus-loss') ||
+    result.reasons.includes('foreground-window-events') ||
+    result.reasons.includes('target-window-events') ||
+    result.reasons.includes('final-focus-lost')
+  const isolation = result.reasons.includes('invalid-report')
+    ? 'unknown'
+    : result.isolation === 'PASS'
+      ? 'preserved'
+      : 'lost'
+  const category = focusStolen ? 'window-activated' : 'none'
+  const reason = focusStolen
+    ? 'window-activated'
+    : outcome === 'unknown'
+      ? 'verification-lost'
+      : outcome === 'stopped'
+        ? 'user-stopped'
+        : result.pass
+          ? 'effect-observed'
+          : result.reasons[0] || result.errors[0] || 'failed'
+  return {
+    outcome,
+    isolation,
+    reason,
+    dispatched: uiaCalls > 0,
+    category,
+    negativeControl: scenario === 'activate',
+    pass: result.pass,
+    effect: {
+      uiaCalls: uiaCalls >= 0 ? uiaCalls : null,
+      counterDelta: counterDelta >= 0 ? counterDelta : null,
+      verified: outcome === 'verified' && result.pass,
+    },
+    focus: {
+      windowActivated: focusStolen,
+      foregroundFocusLost: focusStolen,
+      pointerMoved: report?.pointerMoved === true,
+      userInputDetected: false,
+    },
+  }
+}
+
 export function formatSummaryLine(report, result = evaluateProbeRun(report)) {
   const status = result.pass ? 'PASS' : 'FAIL'
   const delta = report.counterDelta > 0 ? `+${report.counterDelta}` : String(report.counterDelta)

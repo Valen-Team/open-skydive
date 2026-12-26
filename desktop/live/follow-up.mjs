@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { parseCorrectionWithContinue } from '../../src/follow-up.mjs'
 import { expectsLabel, planLocal, shortcut } from '../../src/local.mjs'
 import { changeIntent, hasQuestionEnding, questionKind, requestClauses } from '../../src/paused-questions.mjs'
 import { vetoSpeech } from '../voice-flow.mjs'
@@ -100,7 +101,16 @@ function maskControlLabel(clause) {
   return expectsLabel(masked.split(' ', 1)[0]) ? masked.replaceAll('""', 'label') : masked
 }
 
-function classifySpeech(text, paused) {
+function classifySpeech(text, paused, { final = false } = {}) {
+  // Only a completed final utterance may release a paused Live turn via one-breath
+  // correction + continue; unmarked fragments can still end in a question.
+  if (paused && final) {
+    const combined = parseCorrectionWithContinue(text)
+    if (combined) {
+      const inner = classifySpeech(combined.rawCorrection, true)
+      if (inner === 'correction' || inner === 'request') return 'correction'
+    }
+  }
   // A polite wrapper can be a question even when the request inside it
   // is an imperative. Only strip its ending when there is such a wrapper.
   const phrase = text.trim().replace(/\s+/g, ' ')
@@ -188,8 +198,8 @@ export class LiveFollowUpGuard {
     if (this.#state === 'idle') this.#state = 'pending'
   }
 
-  transcript(text) {
-    const intent = classifySpeech(text, this.#state === 'waiting' || this.#state === 'question')
+  transcript(text, { final = false } = {}) {
+    const intent = classifySpeech(text, this.#state === 'waiting' || this.#state === 'question', { final })
     this.#observeIntent(intent, text)
     return intent
   }

@@ -12,7 +12,18 @@ const standalone = process.env.SKYDIVE_TEST_URL || pathToFileURL(resolve('out/op
 const server = start(0)
 await once(server, 'listening')
 const origin = 'http://127.0.0.1:' + server.address().port
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+function findChromium() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+  ].filter(Boolean)
+  return candidates.find((p) => existsSync(p))
+}
+const browser = await chromium.launch({ executablePath: findChromium() })
 const failures = []
 try {
   for (const path of ['/.env', '/desktop/config.mjs', '/.git/config', '/package.json', '/%2e%2e/.env']) {
@@ -168,7 +179,7 @@ try {
     await page.mouse.move(width * 0.42, 250)
     await wait('paused')
     await $('#runSummary').click()
-    assert.equal(await $('.stepHistory [data-outcome="uncertain"]').count(), 1)
+    assert.equal(await $('#workflow .stepHistory strong[data-outcome="uncertain"]').count(), 1)
     assert.equal(await $('#feedback').getAttribute('data-phase'), 'paused')
     assert.notEqual(await $('.poster').getAttribute('data-theme'), 'forest')
     await $('#runSummary').click()
@@ -186,7 +197,7 @@ try {
     const focusedId = () => page.evaluate(() => document.activeElement.id)
     assert.equal(await focusedId(), 'closeSettings')
     await page.keyboard.press('Tab')
-    assert.equal(await focusedId(), 'mode')
+    assert.equal(await focusedId(), 'tabGeneral')
     await page.keyboard.press('Escape')
     assert(await $('#settings').isHidden())
     assert.equal(await focusedId(), 'config')
