@@ -1,4 +1,5 @@
 import { describe, keys, parseResult } from '../src/actions.mjs'
+import { PREFERENCE_PRECEDENCE_RULE } from '../src/preference-intent.mjs'
 import { StreamError, planDeadline, requestPlan } from './action-stream.mjs'
 
 export const messagingInstructions = [
@@ -136,6 +137,7 @@ export function requestText(task) {
       step: task.rounds,
     })
   const uiControls = uiControlsFor(task)
+  const applicationPreferences = task.applicationPreferences?.()
   return JSON.stringify({
     format: task.controls
       ? 'For a click or mark on the practice canvas, give only its current control ID as target, e.g. {"actions":[{"name":"click","target":"dusk"}]}. Skip changes already reflected in the controls. To replace the title, click target "title", then primary+a and type in the same response. For a mark include width and height.'
@@ -149,10 +151,14 @@ export function requestText(task) {
       ? 'If the masked panel hides the target, return movePanel alone. Optional corner: top-left, top-right, bottom-left or bottom-right. Omit for the opposite corner. Inspect the next frame before acting.'
       : undefined,
     userPreferences: task.config.instructions,
-    applicationPreferences: task.applicationPreferences?.(),
+    applicationPreferences,
+    ...(Array.isArray(applicationPreferences) && applicationPreferences.length
+      ? { preferencePrecedence: PREFERENCE_PRECEDENCE_RULE }
+      : {}),
     recentTasks: task.memory,
     practiceCanvasControls: task.controls,
     ...(uiControls ? { uiControls } : {}),
+    ...(task.observerContext ? { recentScreenEvents: task.observerContext } : {}),
     currentRequest: task.goal,
     ...(task.config.fastDecision && { stepVerification: true }),
     ...(task.stepFeedback && { stepFeedback: task.stepFeedback }),
@@ -178,9 +184,17 @@ export function responseEstimate(config, body) {
 
 export async function infer(config, task, image, signal, send = fetch) {
   if (!config.token) throw Error('未配置视觉模型密钥')
+  const effortResolution = task.effortResolution ?? null
+  const reasoning = effortResolution
+    ? effortResolution.supported && effortResolution.applied && effortResolution.params?.reasoning
+      ? effortResolution.params.reasoning
+      : null
+    : config.effort
+      ? { effort: config.effort }
+      : null
   const body = {
     model: config.model,
-    ...(config.effort ? { reasoning: { effort: config.effort } } : {}),
+    ...(reasoning ? { reasoning } : {}),
     store: false,
     instructions: withScreenshotCoordinates(plannerInstructions(task), task.screenshotSize),
     text: { format: { type: 'json_object' } },
@@ -199,9 +213,12 @@ export async function infer(config, task, image, signal, send = fetch) {
     body.max_output_tokens = 4096
     estimate = responseEstimate(config, body)
   }
-  const { signal: combined, expiresAt } = planDeadline(signal)
+  const { signal: combined, expiresAt } = planDeadline(
+    signal,
+    Number.isFinite(effortResolution?.timeoutMs) ? effortResolution.timeoutMs : 45000,
+  )
   let res, data, axContext
-  try {
+  const sendRequest = async () => {
     const request = (options) =>
       send(config.responses, {
         method: 'POST',
@@ -210,7 +227,14 @@ export async function infer(config, task, image, signal, send = fetch) {
         signal: combined,
         redirect: 'error',
       })
-    ;({ res, data, axContext } = await requestPlan(task, combined, request, { protocol: 'responses', expiresAt, estimate }))
+    return requestPlan(task, combined, request, { protocol: 'responses', expiresAt, estimate })
+  }
+  try {
+    ;({ res, data, axContext } = await sendRequest())
+    if (!res.ok && (res.status === 400 || res.status === 422) && effortResolution?.applied && Object.hasOwn(body, 'reasoning')) {
+      delete body.reasoning
+      ;({ res, data, axContext } = await sendRequest())
+    }
   } catch (e) {
     signal.throwIfAborted()
     if (e?.message === '无障碍观测已失效') throw e

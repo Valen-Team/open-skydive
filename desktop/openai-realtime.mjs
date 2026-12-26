@@ -949,7 +949,7 @@ export class OpenAiRealtimeSession {
       const text = type.endsWith('.completed') && typeof event.transcript === 'string' ? event.transcript.trim() : ''
       if (event.item_id && event.item_id === this.#pendingInput?.id) {
         this.#pendingInput = null
-        if (text) this.#followUp.transcript(text)
+        if (text) this.#followUp.transcript(text, { final: true })
         if (text && this.screenSharing && this.micActive) {
           if (this.liveGoal.hear(text, this.handlers, { final: true })) {
             this.#followUp = new LiveFollowUpGuard()

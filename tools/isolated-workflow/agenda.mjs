@@ -127,7 +127,22 @@ const result = await withDisplay(async (lost, disconnect) => {
       await disconnect()
       await exit
       assert.ok(lost.aborted)
-      return { name, approved, submits: null, outcome: approved === 4 ? 'unknown' : 'stopped before save' }
+      const afterSave = approved === 4
+      return {
+        name,
+        workflow: 'agenda',
+        approved,
+        submits: null,
+        outcome: afterSave ? 'unknown' : 'stopped before save',
+        evidence: {
+          outcome: afterSave ? 'unknown' : 'stopped',
+          isolation: afterSave ? 'unknown' : 'preserved',
+          reason: afterSave ? 'verification-lost' : 'display-lost',
+          dispatched: afterSave,
+          category: 'session-terminated',
+          effect: { saveEvents: afterSave ? null : 0, draft: null, verified: false },
+        },
+      }
     }
     await $('#prompt').fill(steps.join(' then '))
     await $('#prompt').press('Enter')
@@ -170,7 +185,22 @@ const result = await withDisplay(async (lost, disconnect) => {
         }
         assert.ok(['stop', 'limit'].includes(name))
         assert.equal(approved, 3)
-        return { name, approved, submits: 0, outcome: 'stopped', lateApprovalIgnored: true }
+        return {
+          name,
+          workflow: 'agenda',
+          approved,
+          submits: 0,
+          outcome: 'stopped',
+          lateApprovalIgnored: true,
+          evidence: {
+            outcome: 'stopped',
+            isolation: 'preserved',
+            reason: name === 'limit' ? 'step-limit' : 'user-stopped',
+            dispatched: false,
+            category: 'none',
+            effect: { saveEvents: 0, draft: null, verified: false },
+          },
+        }
       }
       lost.throwIfAborted()
       await $('#allow').click()
@@ -183,8 +213,24 @@ const result = await withDisplay(async (lost, disconnect) => {
     lost.throwIfAborted()
     const submits = name === 'duplicate' ? 2 : 1
     if (submits === 2) await assert.rejects(checkForm(1), /Unexpected form submission count/)
-    assert.deepEqual(await checkForm(submits), expected)
-    return { name, approved, submits, outcome: submits === 2 ? 'duplicate detected' : 'verified' }
+    const saved = await checkForm(submits)
+    assert.deepEqual(saved, expected)
+    return {
+      name,
+      workflow: 'agenda',
+      approved,
+      submits,
+      draft: saved,
+      outcome: submits === 2 ? 'duplicate detected' : 'verified',
+      evidence: {
+        outcome: submits === 2 ? 'failed' : 'verified',
+        isolation: 'preserved',
+        reason: submits === 2 ? 'duplicate-save' : 'effect-observed',
+        dispatched: true,
+        category: 'none',
+        effect: { saveEvents: submits, draft: saved, verified: submits === 1 },
+      },
+    }
   } finally {
     driver?.close()
     if (!lost.aborted) await app.close()

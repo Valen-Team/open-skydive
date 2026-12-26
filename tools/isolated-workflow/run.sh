@@ -1,5 +1,8 @@
 #!/bin/sh
 # One execution per namespace. Never reuse an inherited display or fall back to it.
+# Usage:
+#   sh tools/isolated-workflow/run.sh [scenario]                 (defaults to agenda)
+#   sh tools/isolated-workflow/run.sh <agenda|quotes> [scenario]
 set -eu
 cd "$(dirname "$0")/../.."
 if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ] || [ "$(id -u)" = 0 ]; then
@@ -9,6 +12,12 @@ fi
 for dep in node bwrap timeout Xvfb xauth; do
   command -v "$dep" >/dev/null || { echo "Missing $dep" >&2; exit 1; }
 done
+workflow=${WORKFLOW:-agenda}
+if [ "${1:-}" = "agenda" ] || [ "${1:-}" = "quotes" ]; then
+  workflow=$1
+  shift
+fi
+scenario=${1:-normal}
 node=$(command -v node)
 xvfb=$(command -v Xvfb)
 electron=${ELECTRON_OVERRIDE_DIST_PATH:-node_modules/electron/dist}
@@ -30,11 +39,15 @@ exec timeout -k 3s 45s bwrap --unshare-all --unshare-net --unshare-pid --new-ses
   --ro-bind tools/fixtures/schedule.html /app/tools/fixtures/schedule.html \
   --ro-bind tools/fixtures/studio.html /app/tools/fixtures/studio.html \
   --ro-bind tools/fixtures/studio.js /app/tools/fixtures/studio.js \
+  --ro-bind tools/fixtures/quotes.html /app/tools/fixtures/quotes.html \
+  --ro-bind tools/fixtures/decision.html /app/tools/fixtures/decision.html \
+  --ro-bind tools/fixtures/decision.js /app/tools/fixtures/decision.js \
   --ro-bind tools/isolated-workflow/display.mjs /app/tools/isolated-workflow/display.mjs \
   --ro-bind tools/isolated-workflow/agenda.mjs /app/tools/isolated-workflow/agenda.mjs \
+  --ro-bind tools/isolated-workflow/quotes.mjs /app/tools/isolated-workflow/quotes.mjs \
   --setenv PATH /runtime:/usr/bin --setenv HOME /tmp/home --setenv LANG C.UTF-8 \
   --remount-ro / --chdir /app -- /bin/sh -ec '
     mkdir -m 700 "$HOME"
     mkdir -m 1777 /tmp/.X11-unix
-    exec node tools/isolated-workflow/agenda.mjs "$@"
-  ' isolated "$@"
+    exec node "tools/isolated-workflow/$1.mjs" "$2"
+  ' isolated "$workflow" "$scenario"

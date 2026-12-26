@@ -11,6 +11,7 @@ import { clearPanelPosition, panelCornerPosition, panelPointsFor, rectsOverlap, 
 import {
   JitterFilter,
   findDisplayById,
+  isDragDeviation,
   isSyntheticMove,
   pointDistance,
   resolveDisplay,
@@ -261,6 +262,7 @@ export class Control {
     this.area = viewport(this.display.bounds, callbacks.region)
     this.jitter = new JitterFilter()
     this.userInputSeq = 0
+    this.wheelSeq = 0
     this.nonJitterMoveSeq = 0
     this.pointerPressSeq = 0
     this.activePointerInput = false
@@ -380,7 +382,10 @@ export class Control {
       this.events.focus?.(id, noForeground)
     }
     const wheel = current?.wheel || (Number.isFinite(current?.wheelSeq) && current.wheelSeq !== prior?.wheelSeq)
-    if (wheel) this.events.scroll?.()
+    if (wheel) {
+      this.wheelSeq++
+      this.events.scroll?.()
+    }
     const now = performance.now()
     const moved = hasPointer ? pointDistance(current, prior) : 0
     const matchedSynthetic = hasPointer && isSyntheticMove(this.synthetic, current, now)
@@ -407,11 +412,17 @@ export class Control {
       this.events.user({
         onPanel,
         changedFocus: (down && !onPanel) || typing,
+        click: Boolean(down && !onPanel),
+        keyboard: Boolean(typing),
         keyboardOnly: Boolean(typing && !down && !unexpected),
         moved,
         drift: jitterInfo.drift,
         jitter: jitterInfo.jitter,
         duringInput: this.activePointerInput,
+        dragging: Boolean(this.held && this.activePointerInput),
+        pos: hasPointer ? { x: current.x, y: current.y } : null,
+        inputApp: id ?? null,
+        targetApp: this.target ?? null,
       })
     }
   }
@@ -615,6 +626,7 @@ export class Control {
     if (!this.focusState().panel) return
     const target = this.target
     if (!target) throw Error('请先切换到需要操作的窗口')
+    this.events.assertPolicyBeforeActivate?.(target)
     if (this.os === 'win32') {
       // Win32 activation is asynchronous. Let it finish without a second
       // deactivation that can send the panel behind the target.
@@ -672,6 +684,13 @@ export class Control {
   async dodgePanelFor(a, signal, padding = 10) {
     if (this.dryRun || isAxClick(a) || this.panel.isDestroyed()) return
     if (a.name === 'scroll' && a.x == null) this.observe()
+    if (typeof this.events.dodgePanel === 'function') {
+      const handled = await this.events.dodgePanel(a, padding, signal)
+      if (handled) {
+        await delay(70, signal)
+        return
+      }
+    }
     const points = panelPointsFor(a, this.area, this.sample)
     if (!points.length && a.name !== 'movePanel') return
     const bounds = this.panel.getBounds()
@@ -770,6 +789,7 @@ export class Control {
         if (a.name === 'move') return
         assertFocus?.()
         if (a.name === 'scroll') {
+          this.wheelSeq++
           this.events.scroll?.()
           return this.driver.wheel(a.dy ?? 0, a.dx)
         }
@@ -1072,6 +1092,19 @@ export class Control {
       this.observe()
       signal.throwIfAborted()
       if (dragging && verifyAx?.verifyDrag) assertFocus?.()
+      if (dragging && isDragDeviation({ expected: end, actual: this.sample, synthetic: this.synthetic })) {
+        this.events.user({
+          onPanel: false,
+          changedFocus: false,
+          dragDeviation: true,
+          duringInput: true,
+          dragging: true,
+          pos: { x: this.sample.x, y: this.sample.y },
+          inputApp: this.focusToken(),
+          targetApp: this.target ?? null,
+        })
+        throw Error('指针偏离目标，已停止')
+      }
       if (pointDistance(end, this.sample) > 3) throw Error('指针偏离目标，已停止')
     }
 
@@ -1088,6 +1121,7 @@ export class Control {
         this.assertDisplay()
         guard(this.sample)
         assertFocus?.(this.sample)
+        this.wheelSeq++
         this.events.scroll?.()
         return a.dx ? this.driver.wheel(a.dy ?? 0, a.dx) : this.driver.wheel(a.dy)
       }
@@ -1110,6 +1144,9 @@ export class Control {
       }
       if (this.sample.buttons) throw Error('请先松开鼠标按键')
       assertFocus?.()
+      if (a.name === 'drag') {
+        this.events.assertPolicyBeforeDrag?.(this.sample, toPoint({ x: a.x2, y: a.y2 }, this.area))
+      }
       this.held = { button: 'left', count: 1 }
       try {
         this.driver.button('left', true, this.sample, 1)

@@ -142,6 +142,7 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 - **Local vision.** Run a vision model locally in Ollama or LM Studio, choose **Single**, and keep cloud features off. Check that the endpoint runs on your machine before sharing a screen.
 - **Hosted vision.** Sign in with ChatGPT through Codex or use a provider API key. Your provider can receive selected screenshots, instructions, recent actions and transcript excerpts. Account limits or API charges may apply. **Dual** also sends unmarked screenshots and transcripts to hosted Valen 4B by default.
 - **Live voice.** Gemini Live, OpenAI Realtime and [Qwen Live](#qwen-live) can send mic audio to Google, OpenAI and Alibaba Cloud respectively. Sharing the screen needs separate consent.
+- **Source-build privacy & local tools (from source).** Current source adds per-app privacy rules (`allow` / `observe-only` / `exclude`) with window masking across screenshots, Accessibility, OCR and MCP; local-only document processing via an optional external Python venv (original files stay read-only and write operations save a new copy after preview); scoped global/per-app preferences bound only to the displayed recipient; local Calendar/Reminders extraction (macOS EventKit opt-in or `.ics` export); and a private local IPC MCP bridge (Unix socket / named pipe) by default. See [source-build data flow, platform matrix and off switches](docs/getting-started.md#source-capabilities).
 
 **Check focus before approving text.** A crop limits screenshots and pointer targets. A click can move keyboard focus to another window. In **Smart**, verified low-risk steps can run automatically. [Turbo can also send some messages](docs/getting-started.md#approval).
 
@@ -190,6 +191,8 @@ Check speech, TTS and display support without capturing the screen or printing s
 ```sh
 node tools/doctor.mjs --json
 ```
+
+Features added after **v0.6.5** are available when running from source (`git clone` + `npm ci` + `npx install-electron` + `npm start`): per-app privacy rules and window masking, minimal floating capsule and progress drawer, optional Skywing desktop companion, named quick actions, voice memory proposals, one-shot "teach me next step" guidance, continuous voice readiness, model reasoning effort selector, macOS background diagnostics and developer APIs, Windows/Linux isolated practice workflows, Calendar/Reminders drafts, private local IPC MCP bridge, resumable downloads/updates, redacted diagnostics export, and optional local Excel/Word/PowerPoint/PDF tools (`npm run document-runtime:check` / `npm run document-runtime:install`). See the [source-build usage guide, platform capability matrix and disable options](docs/getting-started.md#source-capabilities).
 
 <a id="mcp"></a>
 
