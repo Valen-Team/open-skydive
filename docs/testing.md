@@ -70,6 +70,20 @@ Write one report per test mode. A real device, simulated input and a mock transp
 </details>
 ```
 
+### Device checks for the [v0.7.0 roadmap](https://github.com/Valen-Team/open-skydive/issues/78)
+
+Use fictional data and a disposable profile. Include the version or commit of the build you actually ran. Source fixes can land after an installer ships. Report skipped checks and failed attempts alongside successes.
+
+| Issue | Try on a device | Evidence to record |
+| --- | --- | --- |
+| [Windows UIA](https://github.com/Valen-Team/open-skydive/issues/144) | In Single vision with local control reading and Ask every time, leave a Save approval open. Move the window from a 150% display to a 200% display before approving. | Windows version, scale on both displays, whether the old click was discarded and whether a second Save button received a click. |
+| [X11](https://github.com/Valen-Team/open-skydive/issues/195) | Use a package containing [#347](https://github.com/Valen-Team/open-skydive/pull/347). Try vision guidance while AT-SPI is unavailable and local reading when it returns in the same app session. | Package, desktop, fallback message, restart required and whether the reader exits when control ends. |
+| [Native Wayland](https://github.com/Valen-Team/open-skydive/issues/196) | With an active AT-SPI bus, share a native GTK or Qt window through ScreenCast on GNOME or KDE. Use Guide only, keep pointer access off and end the share. | Portal backend, control visibility with and without the panel, read-only status and whether all activity stopped. Note whether the build includes [#352](https://github.com/Valen-Team/open-skydive/pull/352). |
+| [Speech](https://github.com/Valen-Team/open-skydive/issues/226) | Use a real microphone. Repeat the Mandarin cancellations “把配色改成日落，算了取消” and “把配色改成日落，别改了”. Try the English and Mandarin interruption and typing tasks in the issue. | Pack, language, matched commands / trials, original and final theme, stale clicks, duplicate text and recovery time if measured. Record [#356](https://github.com/Valen-Team/open-skydive/pull/356) coverage separately from v0.6.5. |
+| [Upgrade](https://github.com/Valen-Team/open-skydive/issues/224) | Test a native Debian package upgrade from v0.6.3. For a signed Windows release, compare the EXE digest with the signing job and manifest, and verify Authenticode. | Both versions, installer type, retained shortcut and workflow, speech pack and offline practice result. The [Apple silicon report](https://github.com/Valen-Team/open-skydive/issues/224#issuecomment-8089897878) covers DMG and PKG launch and a DMG upgrade. Gatekeeper first launch remains unverified on that device. |
+
+### Example
+
 This example is fictional:
 
 ```markdown

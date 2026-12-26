@@ -10,6 +10,7 @@ import { createAxContext, modelAction } from '../src/actions.mjs'
 import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
 import { runAxWorker } from '../desktop/ax-worker.mjs'
 import { computeX11Occluders, createX11WindowStackReader } from '../desktop/x11.mjs'
+import { createPrivacyAxCollector, createPrivacyGate } from '../desktop/privacy-frame.mjs'
 import { captureDesktopSample } from '../desktop/ax.mjs'
 import {
   LINUX_ROLE,
@@ -1443,7 +1444,7 @@ test('X11 uses root stacking even with a managed list and rejects truncated stac
   reader.close()
 })
 
-test('Wayland reading ignores the panel position', () => {
+test('Wayland ignores screen panel positions but keeps host exclusions and read-only access', async () => {
   const nodes = makeTree({
     desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
     app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
@@ -1458,6 +1459,19 @@ test('Wayland reading ignores the panel position', () => {
   const wayland = reader.snapshot({ ...request, sessionType: 'wayland' })
   assert.equal(wayland.observation.candidates.length, 1)
   assert.equal(wayland.observation.readOnly, true)
+
+  // The local collector receives the panel separately from the privacy masks.
+  const gate = createPrivacyGate({ policy: { revision: 1, rules: [] }, platform: 'linux' })
+  const collector = createPrivacyAxCollector({ collector: reader, gate })
+  const local = { ...request, sessionType: 'wayland', maskRects: [] }
+  const visible = await collector.snapshot(local)
+  assert.equal(visible.observation.readOnly, true)
+  assert.equal(visible.observation.candidates.length, 1)
+  const masked = await collector.snapshot({ ...local, maskRects: [{ x: 55, y: 70, width: 100, height: 55 }] })
+  assert.equal(masked.observation.candidates.length, 0)
+  assert.equal(Object.keys(masked.observation.bindings).length, 0)
+  gate.setPolicy({ revision: 2, rules: [{ platform: 'linux', wmClass: 'Vault', mode: 'exclude' }] })
+  assert.equal((await collector.snapshot(local)).ok, false, 'an unknown app cannot bypass exclusions')
 
   // On X11 both are in screen coordinates, so the panel still hides the button.
   const x11 = reader.snapshot({ ...request, sessionType: 'x11' })
