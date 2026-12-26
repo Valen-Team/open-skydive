@@ -12,6 +12,16 @@ const config = loadConfig('/no-such-env', {
   OPENAI_API_KEY: 'other-key',
 })
 
+test('time-sensitive answers require on-screen evidence even after navigation', async () => {
+  const { plannerInstructions } = await import('../desktop/vision.mjs')
+  const prompt = plannerInstructions(task)
+  assert.match(prompt, /facts read on screen during this task/)
+  assert.match(prompt, /date, time range and location against the request/)
+  assert.match(prompt, /already visible source can suffice/)
+  assert.match(prompt, /missing or stale.*say what you could not verify.*Never fill gaps from memory/)
+  assert.doesNotMatch(prompt, /uiControls/)
+})
+
 test('provider URLs, store policy and separate credentials', async () => {
   const result = await infer(
     config,
