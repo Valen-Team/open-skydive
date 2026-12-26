@@ -1241,7 +1241,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.waitForSelector('#mic[aria-pressed="true"]')
   // The mic opens before the recognizer finishes loading. Stay busy until it reports ready.
   assert.equal(await $('mic').getAttribute('aria-busy'), 'true')
-  const staticPlaceholder = lang === 'en' ? 'Say or type what you want…' : '说出或输入你想做的事…'
+  const staticPlaceholder = lang === 'en' ? 'Talk or type a request…' : '说出或输入你想做的事…'
   assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   assert.equal(await $('prompt').getAttribute('data-status'), 'preparing')
   assert.equal(await $('voiceTranscript').innerText(), lang === 'en' ? 'Preparing speech…' : '正在准备语音…')
@@ -1294,7 +1294,13 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await emit('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
   await emit('state', { phase: 'paused', text: 'Paused' })
   assert.equal(await $('voiceTranscript').innerText(), retryHint)
-  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Ask about progress or why…' : '询问进度或原因…')
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Type to steer…' : '输入新的指令以调整…')
+  await emit('state', { phase: 'paused', text: 'Paused', canRevise: true })
+  assert.equal(await $('voiceTranscript').innerText(), retryHint)
+  assert.equal(
+    await $('prompt').getAttribute('placeholder'),
+    lang === 'en' ? 'Ask about progress or decisions…' : '询问进度或原因…',
+  )
   await emit('state', { phase: 'idle' })
   await emit('transcript', { text: 'click Sunset', final: false })
   assert.equal(await $('voiceTranscript').innerText(), 'click Sunset')
@@ -2611,10 +2617,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
       : '语音指令不完整，未执行，请按住重新说完整指令',
   )
   assert.equal(await $('voiceTranscript').getAttribute('data-kind'), 'hint')
-  assert.equal(
-    await $('prompt').getAttribute('placeholder'),
-    lang === 'en' ? 'Say or type what you want…' : '说出或输入你想做的事…',
-  )
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   await page.evaluate(() => {
     window.mockPttDiscardHint = false
   })
