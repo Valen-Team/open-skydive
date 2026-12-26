@@ -232,6 +232,40 @@ test('one native sample distinguishes the panel, an unknown window, and the exte
   assert.equal(reads, 3)
 })
 
+test('Windows ignores minimized bounds and restores only the reviewed window before activation', () => {
+  const { env, driver, api } = fixture()
+  const target = driver.foreground()
+  env.active = 2n
+  let minimized = true
+  const calls = []
+  api.isIconic = () => minimized
+  api.windowRect = () => calls.push('bounds')
+  api.showWindow = (hwnd, mode) => {
+    calls.push(['restore', hwnd, mode])
+    minimized = false
+  }
+  api.activate = hwnd => {
+    calls.push(['activate', hwnd])
+    return true
+  }
+  assert.equal(driver.windowBounds(target), null)
+  driver.activate(target)
+  assert.deepEqual(calls, [['restore', 5n, 9], ['activate', 5n]])
+
+  minimized = true
+  api.showWindow = () => {}
+  assert.throws(() => driver.activate(target), /取消输入/)
+  api.showWindow = () => {
+    minimized = false
+    env.pid++
+  }
+  assert.throws(() => driver.activate(target), /取消输入/)
+  api.showWindow = () => calls.push('stale restore')
+  minimized = true
+  assert.throws(() => driver.activate(target), /取消输入/)
+  assert.equal(calls.length, 2)
+})
+
 test('Windows checks ownership before restoring focus and rejects its own windows', async () => {
   const { env, driver, api } = fixture()
   const target = driver.foreground()

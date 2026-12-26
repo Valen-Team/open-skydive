@@ -174,9 +174,6 @@ function user32() {
   const guiThread = lib.func('int GetGUIThreadInfo(uint32_t, void *)')
   const frameBounds = koffi.load('dwmapi.dll').func('int32_t DwmGetWindowAttribute(uintptr_t, uint32_t, void *, uint32_t)')
   const getRect = lib.func('int GetWindowRect(uintptr_t, void *)')
-  const isIconic = lib.func('int IsIconic(uintptr_t)')
-  const showWindow = lib.func('int ShowWindow(uintptr_t, int)')
-  const setForeground = lib.func('int SetForegroundWindow(uintptr_t)')
   const point = koffi.struct({ x: 'int32_t', y: 'int32_t' })
   const windowFromPoint = lib.func('WindowFromPoint', 'uintptr_t', [point])
   const ancestor = lib.func('uintptr_t GetAncestor(uintptr_t, uint32_t)')
@@ -185,10 +182,9 @@ function user32() {
   const info = Buffer.alloc(8)
   info.writeUInt32LE(info.length)
   return {
+    isIconic: lib.func('int IsIconic(uintptr_t)'),
+    showWindow: lib.func('int ShowWindow(uintptr_t, int)'),
     windowRect(hwnd) {
-      // A minimized window reports off-screen bounds around (-32000, -32000); treat it as
-      // having no on-screen rect so the shared-area guard does not false-positive on it.
-      if (isIconic(hwnd)) return null
       // GetWindowRect can leave an invisible resize border on the previous display.
       const DWMWA_EXTENDED_FRAME_BOUNDS = 9
       if (frameBounds(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, rectBuf, rectBuf.length) !== 0 && !getRect(hwnd, rectBuf))
@@ -201,12 +197,7 @@ function user32() {
     },
     ...foregroundApi(lib),
     rootAt: (pos) => ancestor(windowFromPoint(pos), 2), // GA_ROOT
-    activate(hwnd) {
-      // A minimized window must be restored first — SetForegroundWindow alone can leave it
-      // minimized (the browser stays on the taskbar and receives no keyboard input).
-      if (isIconic(hwnd)) showWindow(hwnd, 9) // SW_RESTORE
-      return setForeground(hwnd)
-    },
+    activate: lib.func('int SetForegroundWindow(uintptr_t)'),
     state: lib.func('int16_t GetAsyncKeyState(int)'),
     cursor: lib.func('int SetCursorPos(int, int)'),
     physicalPosition() {
@@ -398,7 +389,12 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
     activate(target) {
       const hwnd = BigInt(target.split(':')[0])
       // A stale window handle can be reused by a different process.
-      if (closed || windowId(hwnd) !== target || (foreground() !== target && !api.activate(hwnd)))
+      if (closed || windowId(hwnd) !== target) throw Error('无法确认目标窗口，已取消输入')
+      if (api.isIconic?.(hwnd)) {
+        api.showWindow(hwnd, 9) // SW_RESTORE can also change the foreground.
+        if (windowId(hwnd) !== target || api.isIconic(hwnd)) throw Error('无法确认目标窗口，已取消输入')
+      }
+      if (foreground() !== target && !api.activate(hwnd))
         throw Error('无法确认目标窗口，已取消输入')
       // Control.restore also waits for an exact foreground match before typing.
     },
@@ -406,7 +402,8 @@ export function openWindows({ screen }, display, api = user32(), now = () => per
       if (closed || !target) return null
       try {
         const hwnd = BigInt(String(target).split(':')[0])
-        if (windowId(hwnd) !== target) return null
+        // A minimized window's placeholder rectangle is outside every display.
+        if (windowId(hwnd) !== target || api.isIconic?.(hwnd)) return null
         const bounds = api.windowRect?.(hwnd)
         if (!bounds) return null
         const { left, top, right, bottom } = bounds
