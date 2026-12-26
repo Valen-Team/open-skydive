@@ -260,6 +260,16 @@ test('X11 matches truncated display IDs across multiple displays only when every
   const small = { ...left, id: 66 }
   assert.equal(pick([a, b], right, [small, right]), b)
   assert.equal(pick([a, b], small, [small, right]), a)
+  assert.equal(pick([a, b], small, [small, left]), null)
+  assert.equal(pick([a, b], left, [small, left]), null)
+  assert.equal(pick([a, b], small, [{ ...small, scaleFactor: 2 }, right]), null)
+  assert.equal(pick([a, b], small, [small, null]), null)
+  assert.equal(pick([a, b], small, [small, left], false), a)
+  const unnamed = { ...b, display_id: '' }
+  assert.equal(pick([a, unnamed], small, [small, right]), a)
+  assert.equal(pick([a, unnamed], right, [small, right]), unnamed)
+  assert.equal(pick([a, unnamed], small, [small, left]), null)
+  assert.equal(pick([a, unnamed], left, [small, left]), null)
 
   const collision = { ...left, id: right.id + 2 ** 32 }
   assert.equal(pick([a, b], right, [collision, right]), null)
