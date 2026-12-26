@@ -143,6 +143,7 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 - **本地视觉模型**　在本机用 Ollama 或 LM Studio 运行视觉模型，选择**单脑**，关闭云端功能。共享前确认服务确实运行在自己的电脑上。
 - **云端视觉模型**　通过 Codex 登录 ChatGPT，或使用服务商的 API 密钥。所选服务商可能收到选区截图、指令、近期操作和转写片段，受账号额度或 API 计费规则限制。**双脑**默认还会把无标记截图和转写内容发给托管的 Valen 4B 复核。
 - **实时语音**　使用麦克风时，Gemini Live、OpenAI Realtime 和[千问实时会话](#qwen-live)会分别向 Google、OpenAI、阿里云发送音频。共享画面需要单独授权。
+- **源码版隐私与本机工具（从源码运行）**　当前源码新增按应用隐私名单（`allow` / `observe-only` / `exclude`）与敏感窗口遮挡（同步拦截截图、辅助功能、OCR、选区和 MCP 桥接）、可选独立 Python 虚拟环境本机文档工具（原件只读留在本机，写入先预览再另存副本）、按接收方绑定的全局/应用偏好、本机日历与提醒事项抽取（macOS EventKit 按需授权或全平台导出 `.ics`），以及默认走本机私有 IPC（Unix socket / 命名管道）的 MCP 桥接。详见[源码版数据去向、平台能力表与关闭方案](docs/getting-started.zh-CN.md#source-capabilities)。
 
 **确认输入前，先看光标在哪。** 框选能限制截图范围和指针目标，点击仍可能改变键盘焦点。**智能审批**可自动执行通过核验的低风险操作，[Turbo 还可以自动发送部分消息](docs/getting-started.zh-CN.md#approval)。
 
@@ -191,6 +192,8 @@ npm start
 ```sh
 node tools/doctor.mjs --json
 ```
+
+**v0.6.5 之后新增的能力**目前通过源码运行提供（`git clone` + `npm ci` + `npx install-electron` + `npm start`）：按应用隐私名单与敏感窗口遮挡、极简悬浮胶囊与步骤抽屉回执、可选原创桌面伙伴（Skywing）、命名快捷动作与填空卡、全局/应用偏好与语音记忆提议、一次性只教一步与只读读屏建议、连续语音设备切换与误唤醒抑制、模型推理档位选择与本机双脑调度、macOS 后台诊断与开发接口、Windows/Linux 隔离练习工作流、日历/提醒事项草稿、本机私有 IPC MCP 桥接、断点续传/可取消更新与脱敏诊断导出，以及可选本机 Excel/Word/PowerPoint/PDF 文档工具（`npm run document-runtime:check` / `npm run document-runtime:install`）。详见[源码版使用说明、平台能力表与关闭方案](docs/getting-started.zh-CN.md#source-capabilities)。
 
 <a id="mcp"></a>
 
