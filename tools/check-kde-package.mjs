@@ -30,11 +30,11 @@ let app
 try {
   app=await _electron.launch({executablePath:'/usr/bin/open-skydive',chromiumSandbox:true,
     args:['--ozone-platform=wayland','--enable-logging=stderr','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
-    env:{...process.env,SKYDIVE_SPEECH_WARMUP:'0',
+    env:{...process.env,WAYLAND_DEBUG:'client',ELECTRON_ENABLE_LOGGING:'1',SKYDIVE_SPEECH_WARMUP:'0',
       BASE_URL:'http://127.0.0.1:'+service.address().port,AUTH_TOKEN:'offline-fixture',SKYDIVE_MODEL:'gpt-4.1'}})
   app.process().on('exit',(code,signal)=>console.log('App process exit',code,signal))
   app.process().stderr.on('data',d=>{
-    for(const l of String(d).split('\n')) if(/TRACE_UI|FATAL|Check failed|ERROR:.*wayland|Gdk-ERROR/.test(l)) console.log(l.slice(0,220))
+    for(const l of String(d).split('\n')) if(/TRACE_UI|FATAL|Check failed|:ERROR:|[Ee]rror[( ]|[Pp]rotocol|Gdk-|G[lt]ib-|[Tt]rap|[Ss]ignal [0-9]|[Ee]xception|[Aa]ssertion|[Cc]rash|[Ff]ail(ed|ure)|[Ww]arning/i.test(l)) console.log(l.slice(0,220))
   })
   await app.evaluate(({BrowserWindow,app})=>{
     function inspect(w){
@@ -79,6 +79,8 @@ try {
     console.log('Loopback visual guidance',phase,'image count',images-start,'shared controls or text',shared)
     if(phase==='error')console.log((await page.locator('#status').textContent()).slice(0,160))
     if(phase==='review')await call('stop')
+    await wait(1100)
+    console.log('After idle before querying mark',page.isClosed())
     const overlay=app.windows().find(w=>w.url().includes('overlay.html'))
     const mark=await overlay?.locator('ellipse, rect').first().boundingBox({timeout:2000}).catch(()=>null)
     console.log('Guide overlay drawn',Boolean(mark))
