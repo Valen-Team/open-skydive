@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createRequire } from 'node:module'
-import { createWindowsAxReader } from '../desktop/ax-windows.mjs'
+import { release } from "node:os"
+import { winAxApi, createWindowsAxReader } from '../desktop/ax-windows.mjs'
 import koffi from 'koffi'
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted')
 const dir=mkdtempSync(join(tmpdir(),'uia-'))
@@ -23,7 +24,8 @@ const app=await _electron.launch({executablePath:createRequire(import.meta.url)(
 const user=koffi.load('user32.dll')
 user.func('int SetProcessDpiAwarenessContext(intptr_t)')(-4)
 const metric=user.func('int GetSystemMetrics(int)')
-const reader=createWindowsAxReader()
+const api=winAxApi()
+const reader=createWindowsAxReader(api)
 try{
  const page=await app.firstWindow()
  await page.locator('#first').waitFor()
@@ -31,8 +33,19 @@ try{
  await page.evaluate(()=>{window.clicked=[]; document.onclick=e=>window.clicked.push(e.target.id)})
  await wait(1700)
  const displays=await app.evaluate(({screen})=>screen.getAllDisplays().map(d=>({bounds:d.bounds,scale:d.scaleFactor})))
- console.log('Displays',displays,'Windows build',process.getSystemVersion?.(),process.arch)
- const options={pid:app.process().pid,area:{x:0,y:0,width:metric(0),height:metric(1)},budgetMs:5000}
+ console.log('Displays',displays,'Windows build',release(),process.arch)
+ const {pid,hwnd}=await app.evaluate(({BrowserWindow})=>{
+   const own=BrowserWindow.getAllWindows()[0]
+   own.setAlwaysOnTop(true)
+   own.show()
+   own.focus()
+   return {pid:process.pid,hwnd:own.getNativeWindowHandle().readBigUInt64LE().toString()}
+ })
+ const setForeground=user.func('int SetForegroundWindow(intptr_t)')
+ setForeground(BigInt(hwnd))
+ await wait(550)
+ console.log('own window',pid,hwnd,'foreground',api.getForegroundWindow(),'listed',api.onScreenWindows().filter(w=>w.pid===pid))
+ const options={pid,hwnd,area:{x:0,y:0,width:metric(0),height:metric(1)},budgetMs:5000}
  const snap=reader.snapshot(options)
  console.log('UIA',snap.ok,snap.reason,snap.stats?.elapsedMs,snap.observation?.candidates.map(c=>[c.role,c.name==='Save']))
  assert.equal(snap.ok,true)
