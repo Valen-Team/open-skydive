@@ -45,14 +45,12 @@ for i in range(root.get_child_count()):
         def click(x,y):
             subprocess.run(['xdotool','mousemove',str(x),str(y),'click','1'],env=xenv,check=True)
         # The isolated nested session has exactly one screen and no user windows.
-        buttons=[w for w in words if w[-1].lower() in ('share','allow','select') and int(w[7])>100]
-        if 'creen' not in text and 'hare' not in text:
+        if 'Cancel' not in text or 'creen' not in text or 'display' not in text:
             continue
         if i%2==0:
-            click(720,470)
-        if not ready.wait(.6) and buttons:
-            share=buttons[-1]
-            click((int(share[6])+int(share[8])//2)//2,(int(share[7])+int(share[9])//2)//2)
+            click(720,548)
+        if not ready.wait(.6):
+            click(1000,277)
         if not ready.wait(1.4):
             subprocess.run(['xdotool','key','Return'],env=xenv,check=True)
 

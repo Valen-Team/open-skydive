@@ -15,7 +15,6 @@ wireplumber >"$log/wireplumber" 2>&1 &
 sleep 1
 gnome-shell --version
 export MUTTER_DEBUG_DUMMY_MODE_SPECS=1280x800
-gsettings set org.gnome.desktop.interface toolkit-accessibility true
 gsettings set org.gnome.desktop.interface enable-animations false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '99.0' || true
 gnome-shell --nested --wayland --wayland-display=wayland-test --no-x11 --sm-disable >"$log/shell" 2>&1 &
@@ -40,9 +39,10 @@ cat "$log/gtk"
 grep -q 'fixture ready wayland-test' "$log/gtk"
 result=0
 node tools/check-wayland-target.mjs || result=1
-timeout 70s /usr/bin/python3 -u tools/check-portal-screen.py || result=1
+portal_ok=1
+timeout 70s /usr/bin/python3 -u tools/check-portal-screen.py || { result=1; portal_ok=0; }
 kill "$gtkpid" 2>/dev/null || true
-if test "$result" = 0; then
+if test "$portal_ok" = 1; then
   timeout 95s node tools/check-kde-package.mjs || result=1
 fi
 exit "$result"
