@@ -8,7 +8,7 @@ export function showReport(report) {
   $('workflow').replaceChildren()
   if (!report) return
   const { actions, elapsedMs, reported, requests, tokens } = report
-  const number = (val) => val.toLocaleString(lang === 'zh' ? 'zh-CN' : lang === 'es' ? 'es-419' : 'en')
+  const number = (val) => val.toLocaleString({ zh: 'zh-CN', es: 'es-419', pt: 'pt-BR' }[lang] ?? 'en')
   const parts = [actions + pick(actions === 1 ? ' action' : ' actions', ' 步', actions === 1 ? ' acción' : ' acciones'), time(elapsedMs)]
   if (report.route === 'local') parts.unshift(pick('Local', '本地执行', 'Local'))
   if (requests.length)
@@ -81,12 +81,11 @@ export function showReport(report) {
     }
     $('workflow').append(history)
   }
-  const phases =
-    lang === 'zh'
-      ? { thinking: '观察与规划', paused: '暂停', review: '等待确认' }
-      : lang === 'es'
-        ? { thinking: 'Observar', paused: 'En pausa', review: 'Revisar' }
-        : { thinking: 'Observe', paused: 'Paused', review: 'Review' }
+  const phases = {
+    thinking: pick('Observe', '观察与规划', 'Observar'),
+    paused: pick('Paused', '暂停', 'En pausa'),
+    review: pick('Review', '等待确认', 'Revisar'),
+  }
   for (const step of report.steps) {
     row(phases[step.phase] ?? t(name(step.kind)) ?? pick('Act', '执行', 'Ejecutar'), time(step.ms), step.ms)
   }
