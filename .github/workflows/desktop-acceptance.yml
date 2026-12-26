@@ -95,7 +95,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 openbox xdotool imagemagick tesseract-ocr \
-            weston plasma-workspace plasma-framework qml-module-org-kde-kirigami2 kwin-wayland kwin-x11 xwayland xdg-desktop-portal xdg-desktop-portal-kde qtwayland5 qml-module-qtquick-controls2 \
+            gnome-shell gnome-session-bin xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk gsettings-desktop-schemas \
             pipewire wireplumber gstreamer1.0-plugins-base gstreamer1.0-pipewire gir1.2-gstreamer-1.0 \
             at-spi2-core gir1.2-gtk-3.0 gir1.2-atspi-2.0 python3-gi libgl1-mesa-dri fonts-dejavu-core
           version="$(node -p "require('./package.json').devDependencies.electron")"
@@ -103,5 +103,5 @@ jobs:
           curl -fsSL --retry 3 "https://github.com/electron/electron/releases/download/v${version}/$zip" -o "$RUNNER_TEMP/$zip"
           node tools/build-installers.mjs linux-x64 "$RUNNER_TEMP/$zip"
           sudo apt-get install -y ./out/open-skydive_*_amd64.deb
-      - name: Run native GTK and the screen-only portal under nested KWin
+      - name: Run native GTK and the screen-only portal under nested GNOME Shell
         run: xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash tools/kde-session.sh

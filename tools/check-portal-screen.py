@@ -8,7 +8,7 @@ assert env['screenCast'] and env['pipewireCapture']
 helper = portal['WaylandPortalHelper'](lambda p: None)
 ready = threading.Event()
 
-# The private parent Xvfb contains only nested KWin. Select its test monitor
+# The private parent Xvfb contains only nested GNOME Shell. Select its test monitor
 # using the visible chooser. No RemoteDesktop or pointer device requested.
 def choose():
     xenv = dict(os.environ, GDK_BACKEND='x11', QT_QPA_PLATFORM='xcb')
@@ -44,16 +44,16 @@ for i in range(root.get_child_count()):
             continue
         def click(x,y):
             subprocess.run(['xdotool','mousemove',str(x),str(y),'click','1'],env=xenv,check=True)
-        # Only the existing test monitor, next to the New Virtual Output tile.
-        if 'Virtual' not in text or 'Output' not in text or 'Sharing' not in text:
+        # The isolated nested session has exactly one screen and no user windows.
+        buttons=[w for w in words if w[-1].lower() in ('share','allow','select') and int(w[7])>100]
+        if 'creen' not in text and 'hare' not in text:
             continue
-        new_output=next((w for w in words if w[-1]=='Virtual'),None)
-        if not new_output or int(new_output[6])>=1440:
-            continue
-        click(850,470)
-        if not ready.wait(.8):
-            click(860,733)
-        if not ready.wait(2):
+        if i%2==0:
+            click(720,470)
+        if not ready.wait(.6) and buttons:
+            share=buttons[-1]
+            click((int(share[6])+int(share[8])//2)//2,(int(share[7])+int(share[9])//2)//2)
+        if not ready.wait(1.4):
             subprocess.run(['xdotool','key','Return'],env=xenv,check=True)
 
 if sys.argv[1:]==['choose']:
