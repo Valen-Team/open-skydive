@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import koffi from 'koffi'
 import { createAxContext, modelAction } from '../src/actions.mjs'
 import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
@@ -204,11 +207,62 @@ test(
   },
 )
 
+test(
+  'the Linux reader recovers in its own process when the bus appears after a failed read',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    try {
+      koffi.load('libatspi.so.0')
+    } catch {
+      return t.skip('libatspi is not installed')
+    }
+    if (spawnSync('dbus-daemon', ['--version']).error)
+      return t.skip('dbus-daemon is not installed')
+    const dir = mkdtempSync(join(tmpdir(), 'skydive-atspi-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const probe = `
+    import assert from 'node:assert/strict'
+    import { spawn } from 'node:child_process'
+    import { once } from 'node:events'
+    import koffi from 'koffi'
+    import { createAxCollector } from './desktop/ax.mjs'
+    // GTK keeps libatspi loaded in the app, so its state outlives a worker thread.
+    koffi.load('libatspi.so.0')
+    const request = { pid: process.pid, excludePid: 1, area: { x: 0, y: 0, width: 100, height: 100 }, budgetMs: 5000 }
+    const collector = createAxCollector({ platform: 'linux' })
+    assert.equal((await collector.snapshot(request)).reason, 'atspi_unavailable')
+    const address = process.env.AT_SPI_BUS_ADDRESS
+    const bus = spawn('dbus-daemon', ['--session', '--nofork', '--print-address', '--address=' + address], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    process.on('exit', () => bus.kill())
+    await once(bus.stdout, 'data')
+    assert.equal((await collector.snapshot(request)).reason, 'app_unavailable')
+    await collector.close()
+    const next = createAxCollector({ platform: 'linux' })
+    assert.equal((await next.snapshot(request)).reason, 'app_unavailable')
+    await next.close()
+    process.exit()
+  `
+    const result = spawnSync(process.execPath, ['-e', probe], {
+      cwd: new URL('../', import.meta.url),
+      env: { PATH: process.env.PATH, AT_SPI_BUS_ADDRESS: `unix:path=${dir}/bus` },
+      timeout: 20000,
+      encoding: 'utf8',
+    })
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+  },
+)
+
 test('native bridge decodes AtspiRect and releases only owned resources', () => {
   const rect = Int32Array.of(-20, 10, 200, 50)
   const calls = []
   let result = 0
+  let bus = 7n
   const symbols = {
+    atspi_get_a11y_bus: () => bus,
+    g_main_context_iteration: () => 0,
     atspi_init: () => {
       calls.push('init')
       return result
@@ -272,6 +326,15 @@ test('native bridge decodes AtspiRect and releases only owned resources', () => 
     other.close()
     assert.deepEqual(calls, ['init'])
   }
+
+  // libatspi replaced a dropped connection but still reads through the old one.
+  result = 0
+  const dropped = bridge()
+  assert.equal(dropped.isAvailable(), true)
+  bus = 8n
+  assert.equal(dropped.isAvailable(), false)
+  assert.equal(dropped.isAvailable(), false)
+  dropped.close()
 })
 
 test('helper functions sanitize names, map roles and flag password roles', () => {
@@ -1378,6 +1441,27 @@ test('X11 uses root stacking even with a managed list and rejects truncated stac
   rootChildren = Array.from({ length: 513 }, (_, i) => i + 10)
   assert.equal(reader.onScreenWindows(), null)
   reader.close()
+})
+
+test('Wayland reading ignores the panel position', () => {
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: { role: LINUX_ROLE.FRAME, parent: 'app', rect: AREA, states: { active: true }, children: ['save'] },
+    save: { role: LINUX_ROLE.PUSH_BUTTON, parent: 'win1', name: 'Save', rect: { x: 60, y: 85, width: 80, height: 30 } },
+  })
+  const reader = createLinuxAxReader(makeFakeLinuxApi({ nodes }))
+  const panel = { x: 0, y: 0, width: 510, height: 290 }
+  const request = { pid: 5000, area: AREA, panels: [panel], maskRects: [panel] }
+
+  // The panel is in screen coordinates and the button is relative to its own window.
+  const wayland = reader.snapshot({ ...request, sessionType: 'wayland' })
+  assert.equal(wayland.observation.candidates.length, 1)
+  assert.equal(wayland.observation.readOnly, true)
+
+  // On X11 both are in screen coordinates, so the panel still hides the button.
+  const x11 = reader.snapshot({ ...request, sessionType: 'x11' })
+  assert.equal(x11.observation.candidates.length, 0)
 })
 
 test('Wayland guide does not pair an earlier screenshot with controls discovered in a new window', async () => {

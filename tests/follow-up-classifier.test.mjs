@@ -75,8 +75,9 @@ test('paused state exposes runningTaskTitle and ui/app.mjs reflects it in data-r
   assert.equal(session.state.runningTaskTitle, '整理项目周报')
 
   const appSrc = readFileSync(join(root, 'ui', 'app.mjs'), 'utf8')
-  assert.match(appSrc, /dataset\.runningGoal\s*=\s*runningGoal/)
-  assert.match(appSrc, /state\.runningTaskTitle/)
+  assert.match(appSrc, /feedback\.dataset\.runningGoal\s*=\s*state\.runningTaskTitle/)
+  assert.match(appSrc, /delete feedback\.dataset\.runningGoal/)
+  assert.match(appSrc, /\$\('pausedLabel'\)\.title\s*=\s*state\.runningTaskTitle/)
 })
 
 test('opt-in classifyFollowUp routes append, revise, switch, interrupt, and wait safely without bypassing approval', async () => {
@@ -136,7 +137,8 @@ test('opt-in classifyFollowUp routes append, revise, switch, interrupt, and wait
   // 3. switch: replaces paused task with new goal and requires fresh approval.
   {
     const { session, planned } = makeSession({
-      classifyFollowUp: async () => ({ choice: 'switch', mergedText: '打开日历查看明天会议', confidence: 0.95 }),
+      openAddress: () => assert.fail('a classifier cannot authorize a browser launch'),
+      classifyFollowUp: async () => ({ choice: 'switch', mergedText: 'open https://example.com', confidence: 0.95 }),
     })
     const work = session.submit('整理项目周报')
     await tick()
@@ -146,7 +148,7 @@ test('opt-in classifyFollowUp routes append, revise, switch, interrupt, and wait
     const next = session.submit('先看看明天日历', { voice: true })
     await tick()
     assert.equal(session.state.phase, 'review')
-    assert.equal(planned.at(-1), '打开日历查看明天会议')
+    assert.equal(planned.at(-1), '先看看明天日历')
     session.stop()
     await next
   }
@@ -258,4 +260,40 @@ test('classifyFollowUp fails closed to manual pause on timeout, error, or low co
     assert.equal(session.state.phase, 'idle')
     assert.equal(planned.length, roundsBefore)
   }
+})
+
+test('a newer utterance supersedes a late classifier even on the same paused task', async () => {
+  const pending = []
+  const { session, planned } = makeSession({
+    classifyFollowUp: (_, signal) => new Promise(resolve => pending.push({ resolve, signal })),
+  })
+  const work = session.submit('整理项目周报')
+  await tick()
+  session.takeOver()
+  await work
+  const first = session.submit('附上风险清单')
+  const second = session.submit('附上时间表')
+  assert.equal(pending[0].signal.aborted, true)
+  pending[0].resolve({ choice: 'interrupt' })
+  pending[1].resolve({ choice: 'wait' })
+  await Promise.all([first, second])
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(session.state.followUp, true)
+  assert.equal(planned.length, 1)
+  session.stop()
+})
+
+test('a classifier cannot replace a revision with a background lookup', async () => {
+  const { session, planned } = makeSession({
+    classifyFollowUp: () => ({ choice: 'append', mergedText: 'background search https://example.com for sample' }),
+  }, { backgroundBrowser: true })
+  const work = session.submit('整理项目周报')
+  await tick()
+  session.takeOver()
+  await work
+  await session.submit('附上风险清单')
+  assert.equal(session.state.phase, 'paused')
+  assert.equal(session.state.followUp, true)
+  assert.equal(planned.length, 1)
+  session.stop()
 })

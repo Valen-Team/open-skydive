@@ -694,7 +694,8 @@ export class LiveSession {
     if (start !== null && this.#speechStart !== null && this.#speechEnd !== null && !this.#followUp.interrupted) {
       this.#followUp.beginInput()
     }
-    const intent = this.#followUp.transcript(text)
+    const isFinal = input.finished === true && !this.liveGoal?.pendingSpeech?.crossedSilence
+    const intent = this.#followUp.transcript(text, { final: isFinal })
     this.#hearInput(input)
     if (end !== null) this.#speechEnd = end
     // A stray untimed fragment may belong to the preceding utterance. A
