@@ -1443,6 +1443,27 @@ test('X11 uses root stacking even with a managed list and rejects truncated stac
   reader.close()
 })
 
+test('Wayland reading ignores the panel position', () => {
+  const nodes = makeTree({
+    desktop: { role: LINUX_ROLE.APPLICATION, children: ['app'] },
+    app: { role: LINUX_ROLE.APPLICATION, pid: 5000, children: ['win1'] },
+    win1: { role: LINUX_ROLE.FRAME, parent: 'app', rect: AREA, states: { active: true }, children: ['save'] },
+    save: { role: LINUX_ROLE.PUSH_BUTTON, parent: 'win1', name: 'Save', rect: { x: 60, y: 85, width: 80, height: 30 } },
+  })
+  const reader = createLinuxAxReader(makeFakeLinuxApi({ nodes }))
+  const panel = { x: 0, y: 0, width: 510, height: 290 }
+  const request = { pid: 5000, area: AREA, panels: [panel], maskRects: [panel] }
+
+  // The panel is in screen coordinates and the button is relative to its own window.
+  const wayland = reader.snapshot({ ...request, sessionType: 'wayland' })
+  assert.equal(wayland.observation.candidates.length, 1)
+  assert.equal(wayland.observation.readOnly, true)
+
+  // On X11 both are in screen coordinates, so the panel still hides the button.
+  const x11 = reader.snapshot({ ...request, sessionType: 'x11' })
+  assert.equal(x11.observation.candidates.length, 0)
+})
+
 test('Wayland guide does not pair an earlier screenshot with controls discovered in a new window', async () => {
   const config = { desktop: true, axTree: true, guide: true, mode: 'vision', modelSlot: 'primary', brain: 'single' }
   const area = { x: 0, y: 0, width: 800, height: 600 }
