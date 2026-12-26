@@ -66,7 +66,22 @@ try:
     ready.set()
     print('Granted devices',result['devices'],'streams',len(result['streams']),'capture',result['pipewireCaptureAvailable'])
     assert result['devices']==0 and len(result['streams'])==1
-    frame=helper.capture({'timeoutMs':10000})
+    # Keep the dummy screen changing during PipeWire negotiation.
+    def damage():
+        for _ in range(16):
+            time.sleep(.35)
+            with open(os.environ['XDG_RUNTIME_DIR']+'/control','w') as f:
+                f.write('refresh\n')
+    threading.Thread(target=damage,daemon=True).start()
+    try:
+        frame=helper.capture({'timeoutMs':12000})
+    except Exception:
+        Gst=helper._Gst
+        pipeline=helper._grabber._pipeline
+        if pipeline:
+            msg=pipeline.get_bus().pop_filtered(Gst.MessageType.ERROR)
+            if msg: print('Pipeline failure',msg.parse_error())
+        raise
     w,h=frame['width'],frame['height']
     data=base64.b64decode(frame['dataBase64'])
     assert len(data)==4*w*h and len(set(data[::4]))>10

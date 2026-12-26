@@ -30,6 +30,9 @@ def command(*args):
         w.move(45, 150)
     if action == 'reorder':
         box.reorder_child(buttons[0].get_parent(), 1)
+    if action == 'refresh':
+        box.reorder_child(buttons[0].get_parent(), 0 if box.get_children()[1] == buttons[0].get_parent() else 1)
+        w.queue_draw()
     if action == 'disable':
         buttons[0].set_sensitive(False)
     w.present()
