@@ -204,11 +204,57 @@ test(
   },
 )
 
+test(
+  'the Linux reader recovers in its own process when the bus appears after a failed read',
+  { skip: process.platform !== 'linux' },
+  (t) => {
+    try {
+      koffi.load('libatspi.so.0')
+    } catch {
+      return t.skip('libatspi is not installed')
+    }
+    const probe = `
+    import assert from 'node:assert/strict'
+    import koffi from 'koffi'
+    import { createAxCollector } from './desktop/ax.mjs'
+    // GTK keeps libatspi loaded in the app, so its state outlives a worker thread.
+    koffi.load('libatspi.so.0')
+    const request = { pid: process.pid, excludePid: 1, area: { x: 0, y: 0, width: 100, height: 100 }, budgetMs: 5000 }
+    const collector = createAxCollector({ platform: 'linux' })
+    process.env.AT_SPI_BUS_ADDRESS = 'unix:path=/nonexistent/at-spi'
+    assert.equal((await collector.snapshot(request)).reason, 'atspi_unavailable')
+    process.env.AT_SPI_BUS_ADDRESS = process.env.DBUS_SESSION_BUS_ADDRESS
+    assert.equal((await collector.snapshot(request)).reason, 'app_unavailable')
+    await collector.close()
+    const next = createAxCollector({ platform: 'linux' })
+    assert.equal((await next.snapshot(request)).reason, 'app_unavailable')
+    await next.close()
+  `
+    const result = spawnSync(
+      'dbus-run-session',
+      ['--', process.execPath, '-e', probe],
+      {
+        cwd: new URL('../', import.meta.url),
+        env: { PATH: process.env.PATH },
+        timeout: 20000,
+        encoding: 'utf8',
+      },
+    )
+    if (result.error?.code === 'ENOENT')
+      return t.skip('dbus-run-session is not installed')
+    assert.ifError(result.error)
+    assert.equal(result.status, 0, result.stderr)
+  },
+)
+
 test('native bridge decodes AtspiRect and releases only owned resources', () => {
   const rect = Int32Array.of(-20, 10, 200, 50)
   const calls = []
   let result = 0
+  let bus = 7n
   const symbols = {
+    atspi_get_a11y_bus: () => bus,
+    g_main_context_iteration: () => 0,
     atspi_init: () => {
       calls.push('init')
       return result
@@ -272,6 +318,15 @@ test('native bridge decodes AtspiRect and releases only owned resources', () => 
     other.close()
     assert.deepEqual(calls, ['init'])
   }
+
+  // libatspi replaced a dropped connection but still reads through the old one.
+  result = 0
+  const dropped = bridge()
+  assert.equal(dropped.isAvailable(), true)
+  bus = 8n
+  assert.equal(dropped.isAvailable(), false)
+  assert.equal(dropped.isAvailable(), false)
+  dropped.close()
 })
 
 test('helper functions sanitize names, map roles and flag password roles', () => {
