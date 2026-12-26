@@ -186,7 +186,7 @@ function ensureScopedStyles(doc) {
 }
 
 function localize(language, zh, en) {
-  return language === 'en' || language === true ? en : zh
+  return !language || String(language).startsWith('zh') ? zh : en
 }
 
 // Browser-mode localStorage persistence aligned with ui/app.mjs local workflows.

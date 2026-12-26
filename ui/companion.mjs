@@ -181,8 +181,7 @@ const LABELS = {
 function normalizeLang(lang) {
   const raw = String(lang || globalThis.document?.documentElement?.lang || 'zh').toLowerCase()
   if (raw.startsWith('es')) return 'es'
-  if (raw.startsWith('en')) return 'en'
-  return 'zh'
+  return raw.startsWith('zh') ? 'zh' : 'en'
 }
 
 export function stateLabels(lang = 'zh') {

@@ -132,8 +132,7 @@ export function normalizeCapsuleLanguage(language) {
   if (language === false || language == null) return 'zh'
   const raw = String(language).toLowerCase()
   if (raw.startsWith('es')) return 'es'
-  if (raw.startsWith('en')) return 'en'
-  return 'zh'
+  return !raw || raw.startsWith('zh') ? 'zh' : 'en'
 }
 
 export function capsuleStrings(language = 'zh') {
