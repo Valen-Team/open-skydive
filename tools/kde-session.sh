@@ -14,9 +14,13 @@ pipewire >"$log/pipewire" 2>&1 &
 wireplumber >"$log/wireplumber" 2>&1 &
 sleep 1
 kwin_wayland --version
-kwin_wayland --socket wayland-test --x11-display "$DISPLAY" --width 1280 --height 800 --no-lockscreen --no-global-shortcuts >"$log/kwin" 2>&1 &
+weston --backend=x11-backend.so --width=1280 --height=800 --shell=kiosk-shell.so --socket=outer-test --idle-time=0 --no-config >"$log/weston" 2>&1 &
+for n in {1..15}; do test -S "$XDG_RUNTIME_DIR/outer-test" && break; sleep 1; done
+test -S "$XDG_RUNTIME_DIR/outer-test"
+WAYLAND_DISPLAY=outer-test kwin_wayland --socket wayland-test --wayland-display outer-test --width 1280 --height 800 --no-lockscreen --no-global-shortcuts >"$log/kwin" 2>&1 &
 for n in {1..25}; do test -S "$XDG_RUNTIME_DIR/wayland-test" && break; sleep 1; done
 test -S "$XDG_RUNTIME_DIR/wayland-test"
+export GST_DEBUG=2\,pipewiresrc:4
 export WAYLAND_DISPLAY=wayland-test QT_QPA_PLATFORM=wayland GDK_BACKEND=wayland
 dbus-update-activation-environment DISPLAY XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_SESSION_TYPE XDG_CURRENT_DESKTOP WAYLAND_DISPLAY GDK_BACKEND QT_QPA_PLATFORM KDE_SESSION_VERSION QT_LINUX_ACCESSIBILITY_ALWAYS_ON
 kde="$(dpkg-query -L xdg-desktop-portal-kde | grep '/xdg-desktop-portal-kde$' | grep -E '/(libexec|bin)/' | head -1)"
