@@ -172,22 +172,20 @@ export function looksLikeSecretText(text) {
 // never mistaken for "Book", and "Display"/"Replay" are never mistaken for "Pay".
 // Keywords can ONLY add confirmation; absence of keywords never proves safety.
 const HIGH_RISK_EN_RE =
-  /\b(?:send|submit|post|reply\s+all|forward\s+(?:email|message)|place\s+order|confirm\s+(?:order|purchase|payment|delete|send|transfer|submit|booking)|pay|payment|pay\s+now|purchase|buy|buy\s+now|checkout|check\s+out|transfer\s+(?:money|funds)|wire\s+transfer|charge|subscribe|upgrade\s+plan|donate|withdraw|refund|delete\s+(?:[\w]+\s+)?(?:file|files|folder|folders|directory|directories|drive|disk|data|database|records?|messages?|emails?|chats?|history)\b|permanently\s+delete|remove\s+(?:[\w]+\s+)?(?:file|files|folder|folders|directory|directories)\b|clear\s+all|empty\s+trash|uninstall|format|wipe|purge|destroy|drop\s+table|revoke|terminate|deactivate|close\s+account|delete\s+account|factory\s+reset|publish|release|broadcast|make\s+public|share\s+publicly|go\s+live|authorize|authorise|grant\s+(?:access|permission)|allow\s+access|approve|sign\s+in|sign\s+out|log\s+out|sudo|run\s+as\s+administrator|install\s+certificate|trust\s+certificate|commit|push|merge|deploy)\b/i
+  /\b(?:send|submit|post|reply\s+all|forward\s+(?:email|message)|place\s+order|confirm\s+(?:order|purchase|payment|delete|send|transfer|submit|booking)|pay|payment|pay\s+now|purchase|buy|buy\s+now|checkout|check\s+out|transfer\s+(?:money|funds)|wire\s+transfer|charge|subscribe|upgrade\s+plan|donate|withdraw|refund|delete|permanently\s+delete|remove|erase|clear\s+all|empty\s+trash|uninstall|format|wipe|purge|destroy|drop\s+table|revoke|terminate|deactivate|close\s+account|delete\s+account|factory\s+reset|publish|release|broadcast|make\s+public|share\s+publicly|go\s+live|authorize|authorise|grant\s+(?:access|permission)|allow\s+access|approve|sign\s+in|sign\s+out|log\s+out|sudo|run\s+as\s+administrator|install\s+certificate|trust\s+certificate|commit|push|merge|deploy)\b/i
 
 const HIGH_RISK_ZH_RE =
-  /发送|提交|递交|群发|确认下单|提交订单|立即提交|支付|付款|立即付款|去付款|购买|立即购买|下单|结算|转账|汇款|充值|提现|退款|扣款|开通会员|续费|捐款|删除文件|删除文件夹|删除目录|删除全部文件|删除聊天记录|删除邮件|删除消息|删除数据|删除记录|永久删除|彻底删除|清除全部|清空回收站|清空废纸篓|卸载|格式化|抹掉|销毁|注销账号|注销账户|停用账号|恢复出厂|移到废纸篓|移至废纸篓|发布|公开发布|正式发布|公开分享|对外发布|授权|授予权限|允许访问|同意授权|批准|审批通过|信任证书|安装证书|管理员权限|关闭防火墙|推送|合并分支|部署/
+  /发送|提交|递交|群发|确认下单|提交订单|立即提交|支付|付款|立即付款|去付款|购买|立即购买|下单|结算|转账|汇款|充值|提现|退款|扣款|开通会员|续费|捐款|删除|永久删除|彻底删除|清空|清除全部|清空回收站|清空废纸篓|卸载|格式化|抹掉|销毁|注销账号|注销账户|停用账号|恢复出厂|移到废纸篓|移至废纸篓|发布|公开发布|正式发布|公开分享|对外发布|授权|授予权限|允许访问|同意授权|批准|审批通过|信任证书|安装证书|管理员权限|关闭防火墙|推送|合并分支|部署/
 
-// A control whose entire label is a deletion verb really deletes something
-// (a Delete button); the same word inside a longer sentence is usually a
-// text-editing instruction ("delete the typo", "清空搜索框"). Labels stay gated;
-// prose needs a data-object compound (see the two regexes above).
-const BARE_DELETE_LABEL_RE = /^(?:delete|remove|erase|clear|empty|删除|清除|清空|抹掉)$/i
+// This exception is for a whole editing note on a focused text field only.
+// Keep destructive verbs gated in labels, recipients and compound instructions.
+const TEXT_EDIT_NOTE_RE =
+  /^(?:(?:delete|remove|erase) (?:the )?(?:typo|extra space|duplicate line)|清空(?:搜索框|输入框)|删除(?:文档里的)?错字)[.!。！]?$/i
 
 export function isHighRiskText(text) {
   if (typeof text !== 'string') return false
   const s = text.trim()
   if (!s) return false
-  if (BARE_DELETE_LABEL_RE.test(s)) return true
   return HIGH_RISK_EN_RE.test(s) || HIGH_RISK_ZH_RE.test(s)
 }
 
@@ -456,10 +454,18 @@ export function assessSafetyFloor(a, ctx = {}) {
       }
       return isHighRiskText(text) || (turboSend && /\btransfer\b/i.test(text))
     })
+  const editingText =
+    a.name === 'key' &&
+    (a.key === 'backspace' || a.key === 'primary+a') &&
+    !isFlow && !ctx.live &&
+    ctx.focus != null &&
+    ctx.hasAxContext &&
+    ['textbox', 'searchbox'].includes(ctx.axFocusedControl?.role)
   const riskyProse =
     realNonScrollInput &&
     proseTexts.some((text) => {
       if (turboSend && isPlainSend(text)) return false
+      if (editingText && TEXT_EDIT_NOTE_RE.test(text)) return false
       if (turboSession) return isRiskySendProse(text)
       return isHighRiskText(text)
     })
