@@ -2634,9 +2634,11 @@ export function localize() {
     }
   }
   const language = document.getElementById('language')
-  const next = { en: 'es', es: 'pt', pt: 'zh', zh: 'en' }[lang]
-  language.textContent = next === 'zh' ? '中文' : next.toUpperCase()
-  language.onclick = () => {
+  language.ariaLabel = { zh: '语言', en: 'Language', es: 'Idioma', pt: 'Idioma' }[lang]
+  language.value = lang
+  language.onchange = () => {
+    const next = language.value
+    if (next === lang || !['en', 'es', 'pt', 'zh'].includes(next)) return
     localStorage.setItem('language', next)
     if (window.sky) {
       window.sky.call('reloadLanguage')

@@ -11,8 +11,8 @@ const GLOBALS = ['location', 'localStorage', 'navigator', 'document', 'NodeFilte
 async function withLanguage({ search = '', saved = null, navigator = 'en-US' }, run) {
   const previous = GLOBALS.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)])
   const store = new Map(saved ? [['language', saved]] : [])
-  const button = {}
-  const page = { reloads: 0, saved: () => store.get('language'), button }
+  const picker = {}
+  const page = { reloads: 0, saved: () => store.get('language'), picker }
   const define = (name, value) => Object.defineProperty(globalThis, name, { configurable: true, value })
   define('location', { search, href: 'http://localhost/' + search, reload: () => page.reloads++ })
   define('localStorage', { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) })
@@ -23,7 +23,7 @@ async function withLanguage({ search = '', saved = null, navigator = 'en-US' }, 
     documentElement: {},
     createTreeWalker: () => ({ nextNode: () => false }),
     querySelectorAll: () => [],
-    getElementById: () => button,
+    getElementById: () => picker,
   })
   try {
     page.html = globalThis.document.documentElement
@@ -82,23 +82,36 @@ test('pt-BR shows English for a missing translation and never Chinese', async ()
   })
 })
 
-test('the language button cycles through every language and saves the choice', async () => {
-  const expected = [
-    ['en', 'es', 'ES', 'en'],
-    ['es', 'pt', 'PT', 'es-419'],
-    ['pt', 'zh', '中文', 'pt-BR'],
-    ['zh', 'en', 'EN', 'zh-CN'],
-  ]
-  for (const [current, next, label, locale] of expected) {
-    await withLanguage({ saved: current }, ({ localize }, page) => {
-      localize()
-      assert.equal(page.html.lang, locale)
-      assert.equal(page.button.textContent, label)
-      page.button.onclick()
-      assert.equal(page.saved(), next)
-      assert.equal(page.reloads, 1)
-    })
+test('the language picker selects any locale directly and only reloads for a change', async () => {
+  const locales = { en: 'en', es: 'es-419', pt: 'pt-BR', zh: 'zh-CN' }
+  for (const [current, locale] of Object.entries(locales)) {
+    for (const next of [...Object.keys(locales), 'unknown']) {
+      await withLanguage({ saved: current }, ({ localize }, page) => {
+        localize()
+        assert.equal(page.html.lang, locale)
+        assert.equal(page.picker.value, current)
+        assert.ok(page.picker.ariaLabel)
+        page.picker.value = next
+        page.picker.onchange()
+        const changed = next !== current && next in locales
+        assert.equal(page.saved(), changed ? next : current)
+        assert.equal(page.reloads, changed ? 1 : 0)
+      })
+    }
   }
+})
+
+test('desktop language change uses only the host reload', async () => {
+  await withLanguage({ saved: 'en' }, ({ localize }, page) => {
+    const calls = []
+    window.sky = { call: name => calls.push(name) }
+    localize()
+    page.picker.value = 'zh'
+    page.picker.onchange()
+    assert.deepEqual(calls, ['reloadLanguage'])
+    assert.equal(page.saved(), 'zh')
+    assert.equal(page.reloads, 0)
+  })
 })
 
 test('pt-BR covers the interface copy except practice canvas commands', () => {

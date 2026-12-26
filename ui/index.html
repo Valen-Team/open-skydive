@@ -17,7 +17,12 @@
     <button id="home" hidden>返回首页</button>
     <div class="right">
       <button id="updateBadge" class="outline" hidden></button>
-      <button id="language">EN</button>
+      <select id="language" aria-label="语言">
+        <option value="en" lang="en">English</option>
+        <option value="es" lang="es-419">Español</option>
+        <option value="pt" lang="pt-BR">Português</option>
+        <option value="zh" lang="zh-CN">中文</option>
+      </select>
       <button id="launchSettings" hidden><i data-icon="tune"></i>更多设置</button>
       <button id="connection"><span class="dot"></span><span id="model">本地模式</span><span id="connectLabel" hidden>连接模型</span></button>
       <button class="outline" id="computer"><i data-icon="display"></i>控制电脑</button>
