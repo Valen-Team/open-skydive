@@ -1171,12 +1171,8 @@ function notice() {
   const screenName = displayShortName(caps.displays, selectedDisplayId)
   const area = desktop
     ? region
-      ? en
-        ? `the selection on ${screenName}`
-        : `${screenName}所选区域`
-      : en
-        ? `Full ${screenName}`
-        : `整个${screenName}`
+      ? pick(`the selection on ${screenName}`, `${screenName}所选区域`)
+      : pick(`Full ${screenName}`, `整个${screenName}`)
     : t('练习画布')
   const liveOnly = mode === 'qwen-live'
   if (liveOnly && !desktop) $('apply').disabled = true

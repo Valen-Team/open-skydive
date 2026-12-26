@@ -34,6 +34,7 @@ try {
     [standalone, 'en', 1120, 820],
     [standalone, 'zh', 390, 844],
     [standalone, 'en', 390, 844],
+    [standalone, 'pt-BR', 390, 844],
   ]
   async function checkWorkflowForms() {
     for (const [fixture, key] of [
@@ -176,7 +177,8 @@ try {
     await $('#prompt').fill('wait 1200; use forest')
     await $('#prompt').press('Enter')
     await wait('running')
-    await page.mouse.move(width * 0.42, 250)
+    const scene = await $('#scene').boundingBox()
+    await page.mouse.move(width * 0.42, scene.y + 20)
     await wait('paused')
     await $('#runSummary').click()
     assert.equal(await $('#workflow .stepHistory strong[data-outcome="uncertain"]').count(), 1)
@@ -209,11 +211,9 @@ try {
     await $('#prompt').press('Enter')
     await wait('error')
     assert.equal(await $('.poster').getAttribute('data-theme'), 'forest')
-    const cycle = lang.startsWith('zh')
-      ? ['en', 'es-419', 'zh-CN']
-      : lang.startsWith('es')
-        ? ['zh-CN', 'en', 'es-419']
-        : ['es-419', 'zh-CN', 'en']
+    const locales = ['en', 'es-419', 'pt-BR', 'zh-CN']
+    const start = locales.findIndex((locale) => locale.startsWith(lang.slice(0, 2)))
+    const cycle = [...locales.slice(start + 1), ...locales.slice(0, start + 1)]
     for (const nextLang of cycle) {
       await $('#language').click()
       await page.waitForFunction(
