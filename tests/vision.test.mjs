@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig, modelMenu, selectModel } from '../desktop/config.mjs'
-import { infer, requestText } from '../desktop/vision.mjs'
+import { infer, instructions, requestText } from '../desktop/vision.mjs'
 import { createAxContext, isAxClick, resolveAxBinding } from '../src/actions.mjs'
 import { defaults } from '../src/session.mjs'
 
@@ -254,8 +254,12 @@ test('requestText keeps short history verbatim and compacts long histories clean
   assert.equal(goalReq.earlierActionsSummary, undefined)
 })
 
-test('planner instructions restrict review reasons to sensitive changes and steer retry notes to note', async () => {
-  const { instructions } = await import('../desktop/vision.mjs')
+test('planner preserves the background and reports only observed facts', () => {
+  assert.match(instructions, /Never flood-fill or replace the background unless explicitly requested/)
+  assert.match(instructions, /requested facts in done\.text.*evidence read from the screen during this task/)
+})
+
+test('planner instructions restrict review reasons to sensitive changes and steer retry notes to note', () => {
   assert.match(instructions, /Only include a short "review" reason/)
   assert.match(instructions, /coordinate-adjustment notes in "review" \(use "note" instead\)/)
 })
