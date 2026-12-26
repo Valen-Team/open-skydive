@@ -29,10 +29,29 @@ await once(service,'listening')
 let app
 try {
   app=await _electron.launch({executablePath:'/usr/bin/open-skydive',chromiumSandbox:true,
-    args:['--ozone-platform=wayland','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
+    args:['--ozone-platform=wayland','--enable-logging=stderr','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
     env:{...process.env,SKYDIVE_SPEECH_WARMUP:'0',
       BASE_URL:'http://127.0.0.1:'+service.address().port,AUTH_TOKEN:'offline-fixture',SKYDIVE_MODEL:'gpt-4.1'}})
   app.process().on('exit',(code,signal)=>console.log('App process exit',code,signal))
+  app.process().stderr.on('data',d=>{
+    for(const l of String(d).split('\n')) if(/TRACE_UI|FATAL|Check failed|ERROR:.*wayland|Gdk-ERROR/.test(l)) console.log(l.slice(0,220))
+  })
+  await app.evaluate(({BrowserWindow,app})=>{
+    function inspect(w){
+      for(const key of ['setBounds','hide','showInactive','setOpacity','setVisibleOnAllWorkspaces','setAlwaysOnTop','destroy','setResizable','setSize','setMinimumSize','setMaximumSize']){
+        const fn=w[key]
+        if(typeof fn!=='function') continue
+        w[key]=function(...args){
+          process.stderr.write('TRACE_UI '+w.id+' '+key+' start\n')
+          const result=fn.apply(this,args)
+          process.stderr.write('TRACE_UI '+key+' end\n')
+          return result
+        }
+      }
+    }
+    BrowserWindow.getAllWindows().forEach(inspect)
+    app.on('browser-window-created',(_e,w)=>inspect(w))
+  })
   const page=await app.firstWindow()
   page.on('crash',()=>console.log('Panel renderer crashed'))
   await openPractice(page)
@@ -63,6 +82,9 @@ try {
     const overlay=app.windows().find(w=>w.url().includes('overlay.html'))
     const mark=await overlay?.locator('ellipse, rect').first().boundingBox({timeout:2000}).catch(()=>null)
     console.log('Guide overlay drawn',Boolean(mark))
+    console.log('Overlay content',await overlay?.evaluate(()=>[document.querySelectorAll('svg *').length,document.body.textContent.trim().slice(0,52),document.visibilityState]).catch(()=>null))
+    await wait(800)
+    console.log('Before configure desktop off')
     return images>start && !shared && phase==='done' && Boolean(mark)
   }
   await configure(false)
