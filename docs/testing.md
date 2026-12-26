@@ -33,6 +33,44 @@ xvfb-run -a -s "-screen 0 1440x900x24" sh -c 'xcompmgr -n & SKYDIVE_PRIVATE_XVFB
 
 Enabling `SKYDIVE_TEST_MODEL=1` for that test additionally sends the **entire virtual screen** or OCR labels from it to your configured provider. Use a private display containing only the test. It asks the model to mark Save note and verifies the annotation against the actual button. For optional screenshot output set `SKYDIVE_SCREENSHOTS` to an existing local directory outside the repository.
 
+## Offline click and screen-event replays
+
+Run these checks from the repository root. They use synthetic fixtures, make no model calls and send no desktop input.
+
+```sh
+node --test tests/grounding.test.mjs tests/observer.test.mjs
+node tools/benchmark-observer.mjs --runs 5 --json
+```
+
+### When a click misses its target
+
+The [alignment replay](../tests/fixtures/grounding/alignment-replay.json) for [#333](https://github.com/Valen-Team/open-skydive/issues/333) compares the same 18 cases, including Calculator keys, Paint swatches and neighboring controls. Four planned points originally hit their targets. Some correct points still require rejection when the evidence is unsafe.
+
+| Policy | Misses rescued | Correct points redirected incorrectly | Rejected | Final hits |
+| --- | ---: | ---: | ---: | ---: |
+| Default veto | 0 | 0 | 16 | 2 |
+| Point, confidence ≥ 0.75 | 5 | 1 | 10 | 7 |
+| Box center, confidence ≥ 0.60 | 6 | 1 | 9 | 8 |
+
+Both experiments reject duplicate Save buttons and ambiguous adjacent controls. Both also move a correct, unlabeled point to the wrong control in one case. The box experiment rescues the Calculator equals key at confidence 0.67. These results support keeping the default veto. A proposed change of coordinates invalidates the original approval and needs a new preview, review and target check.
+
+### When a screen event arrives late
+
+The [observer replay](../tests/fixtures/observer/scenarios.json) for [#334](https://github.com/Valen-Team/open-skydive/issues/334) repeats seven scenarios five times. These are per-pass results. A pass checks evidence selection, privacy and fallback behavior. No live tasks were executed.
+
+| Measure | Full frames | Observer enabled |
+| --- | ---: | ---: |
+| Expected fixture outcomes | 18/18 | 18/18 |
+| Planner calls | 17 | 17 |
+| Full frames requested | 17 | 9 |
+| Simulated total, excluding approval wait | 14,416 ms | 9,944 ms |
+| Simulated p95 time to first action | 848 ms | 890 ms |
+| Approval wait, counted separately | 95 ms | 95 ms |
+
+The vanished menu still requires a fresh frame. That scenario takes 890 ms with the observer versus 848 ms without it in the simulation. The late-report scenario drops one obsolete event. Events cannot authorize clicks. The observer defaults to off.
+
+The [benchmark](../tools/benchmark-observer.mjs) models capture and planning times. Its wall-clock measurements cover the local replay code only. Real task completion, device latency and memory use need separate measurement before changing defaults.
+
 ## Sharing a device report
 
 A report from a real device helps most in the issue that already tracks that platform or language, such as [Windows 10 and 11](https://github.com/Valen-Team/open-skydive/issues/144), [Bengali and Hindi](https://github.com/Valen-Team/open-skydive/issues/145), [packaged Linux on X11](https://github.com/Valen-Team/open-skydive/issues/195), [native Wayland](https://github.com/Valen-Team/open-skydive/issues/196) or [live interruptions](https://github.com/Valen-Team/open-skydive/issues/226). Copy the template below into a comment there and fill in what applies. A [Chinese template](device-report.zh-CN.md) is also available.
