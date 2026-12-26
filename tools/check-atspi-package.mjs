@@ -20,7 +20,7 @@ const service=createServer(async(req,res)=>{
   if(raw.includes('data:image/')) images++
   const content=JSON.parse(raw).input.flatMap(item=>item.content)
   if(raw.includes('fixture-only-107')||content.some(c=>c.type==='input_text' && /"uiControls"\s*:\s*\[/.test(c.text))) shared=true
-  const text=JSON.stringify({actions:[{name:'mark',x:230,y:215,width:86,height:30,label:'First action',color:'blue'}]})
+  const text=JSON.stringify({actions:[{name:'mark',x:230,y:215,width:86,height:30,label:'First action',color:'blue'},{name:'done',text:'Marked'}]})
   res.setHeader('Content-Type','application/json')
   res.end(JSON.stringify({status:'completed',output:[{type:'message',content:[{type:'output_text',text}]}]}))
 })
@@ -57,7 +57,10 @@ try {
     console.log('Loopback visual guidance',phase,'image count',images-start,'shared controls or text',shared)
     if(phase==='error')console.log((await page.locator('#status').textContent()).slice(0,160))
     if(phase==='review')await call('stop')
-    return images>start && !shared && ['done','review'].includes(phase)
+    const overlay=app.windows().find(w=>w.url().includes('overlay.html'))
+    const mark=await overlay?.locator('ellipse, rect').first().boundingBox({timeout:2000}).catch(()=>null)
+    console.log('Guide overlay drawn',Boolean(mark))
+    return images>start && !shared && phase==='done' && Boolean(mark)
   }
   await configure(false)
   assert.equal((await probe()).reason,'local_ax_disabled')

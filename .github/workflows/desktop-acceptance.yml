@@ -90,7 +90,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 openbox xdotool imagemagick tesseract-ocr \
-            kwin-wayland kwin-x11 xwayland xdg-desktop-portal xdg-desktop-portal-kde qtwayland5 qml-module-qtquick-controls2 \
+            plasma-workspace plasma-framework qml-module-org-kde-kirigami2 kwin-wayland kwin-x11 xwayland xdg-desktop-portal xdg-desktop-portal-kde qtwayland5 qml-module-qtquick-controls2 \
             pipewire wireplumber gstreamer1.0-plugins-base gstreamer1.0-pipewire gir1.2-gstreamer-1.0 \
             at-spi2-core gir1.2-gtk-3.0 python3-gi libgl1-mesa-dri fonts-dejavu-core
       - name: Run native GTK and the screen-only portal under nested KWin

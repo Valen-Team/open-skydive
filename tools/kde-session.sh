@@ -8,7 +8,7 @@ mkdir -p "$XDG_CONFIG_HOME/xdg-desktop-portal"
 printf '[preferred]\ndefault=kde\n' > "$XDG_CONFIG_HOME/xdg-desktop-portal/portals.conf"
 log="$XDG_RUNTIME_DIR/log"
 mkdir "$log"
-trap 'for f in "$log"/*; do echo "${f##*/}"; tail -n 6 "$f"; done' EXIT
+trap 'for f in "$log"/*; do echo "${f##*/}"; tail -n 14 "$f"; done' EXIT
 openbox >"$log/openbox" 2>&1 &
 pipewire >"$log/pipewire" 2>&1 &
 wireplumber >"$log/wireplumber" 2>&1 &
