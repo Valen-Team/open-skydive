@@ -33,7 +33,7 @@ try {
   const errors = []
   win.on('pageerror', (e) => errors.push(e.message))
   await openPractice(win)
-  const nextLang = { 'zh-CN': 'en', en: 'es-419', 'es-419': 'zh-CN' }
+  const nextLang = { 'zh-CN': 'en', en: 'es-419', 'es-419': 'pt-BR', 'pt-BR': 'zh-CN' }
   const other = async (lang) => {
     for (let i = 0; i < 3; i++) {
       const current = await win.locator('html').getAttribute('lang')
