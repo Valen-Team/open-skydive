@@ -1,4 +1,5 @@
 import { installStudio } from './studio.mjs'
+import { computeComposerState } from './composer-status.mjs'
 import { codexEffortFor, DEFAULT_OPENAI_MODEL, OPENAI_MODELS } from '../src/openai-models.mjs'
 import { inspectApiKey, isLoopbackUrl, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { downloadPoster } from './poster-file.mjs'
@@ -130,6 +131,7 @@ let acting,
   micListRun = 0,
   voiceReady = false,
   retryHint = '',
+  partialTranscript = '',
   compactVoice = false,
   axReservedHeight = 0,
   axReservedWidth = 0,
@@ -424,31 +426,33 @@ function refresh() {
     $('voiceStage').textContent = t('正在规划…')
     $('voiceStage').hidden = !!field.value
   } else if (field.value) $('voiceStage').hidden = true
-  field.placeholder = retryHint || t(
-    globalPttState === 'holding'
-      ? '全局按住说话中…'
-      : globalPttState === 'committing'
-        ? '处理语音…'
-        : pttState === 'holding'
-          ? '按住说话中…'
-          : pttState === 'committing'
-            ? '处理语音…'
-            : micOn
-              ? voiceReady
-                ? '正在聆听…'
-                : '正在准备语音…'
-              : active
-                ? $('pausedLabel').hidden
-                  ? '输入新的指令以调整…'
-                  : '询问进度或原因…'
-                : cfg.desktop && cfg.mode === 'local' && cfg.guide
-                  ? '试试“圈出 500,500 中心”'
-                  : native
-                    ? '说出或输入你想做的事…'
-                    : en
-                      ? 'Type a command…'
-                      : '输入你想做的事…',
-  )
+  const composer = computeComposerState({
+    globalPttState,
+    pttState,
+    micOn,
+    voiceReady,
+    ttsSpeaking: ttsState.speaking,
+    active,
+    paused: !$('pausedLabel').hidden,
+    desktop: cfg.desktop,
+    mode: cfg.mode,
+    guide: cfg.guide,
+    native,
+    en,
+    retryHint,
+    partialTranscript,
+    draftValue: field.value,
+  })
+  field.placeholder = t(composer.placeholderKey)
+  field.dataset.status = composer.status
+  field.dataset.hasDraft = String(composer.hasDraft)
+  const liveTranscriptEl = $('voiceTranscript')
+  if (liveTranscriptEl) {
+    const liveText = composer.liveTextRaw || (composer.liveTextKey ? t(composer.liveTextKey) : '')
+    liveTranscriptEl.textContent = liveText
+    liveTranscriptEl.dataset.kind = composer.liveKind
+    liveTranscriptEl.hidden = !liveText || (composer.liveKind === 'status' && composer.hasDraft)
+  }
 }
 
 function renderBackgroundApproval(approval) {
@@ -1661,6 +1665,7 @@ async function submit(value) {
     return
   }
   retryHint = ''
+  partialTranscript = ''
   field.value = ''
   const shrunk = native && cfg.desktop && (settingsOpen || workflowsOpen)
   closeSettings()
@@ -1676,8 +1681,15 @@ function clearVoiceHints() {
     compactVoice = false
     $('dock').style.minHeight = axReservedHeight ? axReservedHeight + 'px' : ''
   }
+  partialTranscript = ''
   $('voiceStage').hidden = true
   $('voiceStage').textContent = ''
+  const liveTranscriptEl = $('voiceTranscript')
+  if (liveTranscriptEl && liveTranscriptEl.dataset.kind === 'partial') {
+    liveTranscriptEl.hidden = true
+    liveTranscriptEl.textContent = ''
+    liveTranscriptEl.dataset.kind = ''
+  }
   ink($('ink'), { name: 'clearPreview' })
 }
 
@@ -2027,9 +2039,13 @@ function event(op, data) {
     case 'transcript':
       if (data.final) clearVoiceHints()
       if (micOn || data.ptt) {
-        retryHint = data.final && data.hint && data.text ? t(data.text) : ''
-        if (data.final) refresh()
-        else field.placeholder = data.text
+        if (data.final) {
+          partialTranscript = ''
+          retryHint = data.hint && data.text ? t(data.text) : ''
+        } else {
+          partialTranscript = data.text || ''
+        }
+        refresh()
       }
       break
     case 'voiceStage': {

@@ -153,6 +153,7 @@ const sources = {
     'audio-worklet.js',
     'icons.mjs',
     'index.html',
+    'composer-status.mjs',
     'ink.css',
     'ink.mjs',
     'lab.mjs',

@@ -886,9 +886,10 @@
       </div>
       <form id="compose">
         <button type="button" class="logo" id="config" title="控制设置"><i data-icon="logo"></i><i data-icon="tune"></i></button>
-        <input id="prompt" maxlength="2500" autocomplete="off" spellcheck="false" aria-label="发送指令" placeholder="说出或输入你想做的事…">
+        <input id="prompt" maxlength="2500" autocomplete="off" spellcheck="false" aria-label="发送指令" placeholder="说出或输入你想做的事…" data-status="idle" data-has-draft="false">
         <button type="button" id="wfFinish" class="outline" hidden></button>
-        <span id="voiceStage" role="status" hidden></span>
+        <span id="voiceTranscript" role="status" aria-live="polite" hidden></span>
+        <span id="voiceStage" role="status" aria-live="polite" hidden></span>
         <button type="button" id="stopTts" class="icon" title="停止播报" hidden><i data-icon="stop"></i></button>
         <button type="button" id="mic" class="icon" title="开始说话" aria-pressed="false">
           <i data-icon="mic"></i><span class="wave" hidden><b></b><b></b><b></b><b></b><b></b></span>

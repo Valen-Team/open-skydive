@@ -482,6 +482,21 @@ p {
   width: 21px;
   height: 21px;
 }
+#voiceTranscript {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+#voiceTranscript[data-kind='partial'] {
+  color: var(--ink);
+}
+#voiceTranscript[data-kind='hint'] {
+  color: #b45309;
+}
 #voiceStage {
   font-size: 12px;
   color: var(--blue);

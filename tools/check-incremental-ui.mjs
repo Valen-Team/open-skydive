@@ -1241,10 +1241,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await page.waitForSelector('#mic[aria-pressed="true"]')
   // The mic opens before the recognizer finishes loading. Stay busy until it reports ready.
   assert.equal(await $('mic').getAttribute('aria-busy'), 'true')
-  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Preparing speech…' : '正在准备语音…')
+  const staticPlaceholder = lang === 'en' ? 'Say or type what you want…' : '说出或输入你想做的事…'
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
+  assert.equal(await $('prompt').getAttribute('data-status'), 'preparing')
+  assert.equal(await $('voiceTranscript').innerText(), lang === 'en' ? 'Preparing speech…' : '正在准备语音…')
+  assert.equal(await $('voiceTranscript').getAttribute('data-kind'), 'status')
   await emit('voiceReady')
   assert.equal(await $('mic').getAttribute('aria-busy'), 'false')
-  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Listening…' : '正在聆听…')
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
+  assert.equal(await $('prompt').getAttribute('data-status'), 'listening')
+  assert.equal(await $('voiceTranscript').innerText(), lang === 'en' ? 'Listening…' : '正在聆听…')
   await emit('transcript', { text: 'click Save', final: false })
   const stages = {
     following: lang === 'en' ? 'Listening for the next step' : '等待后半句',
@@ -1255,38 +1261,46 @@ export async function checkIncrementalUI(browser, origin, lang) {
     await emit('voiceStage', step)
     assert(await $('voiceStage').isVisible())
     if (stages[step]) assert.equal(await $('voiceStage').innerText(), stages[step])
-    assert.equal(await $('prompt').getAttribute('placeholder'), 'click Save')
+    assert.equal(await $('voiceTranscript').innerText(), 'click Save')
+    assert.equal(await $('voiceTranscript').getAttribute('data-kind'), 'partial')
+    assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   }
   await emit('voiceStage', '')
   assert(await $('voiceStage').isHidden())
   const listening = lang === 'en' ? 'Listening…' : '正在聆听…'
   const retryHint = lang === 'en' ? 'Say that again, or type the full command.' : '请再说一遍，或输入完整指令'
   await emit('transcript', { text: '', final: true })
-  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  assert.equal(await $('voiceTranscript').innerText(), listening)
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   await emit('transcript', { text: 'click Save', final: false })
   await emit('voiceStage', 'planning')
   await emit('voicePreview', hint)
-  assert.equal(await $('prompt').getAttribute('placeholder'), 'click Save')
+  assert.equal(await $('voiceTranscript').innerText(), 'click Save')
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   await emit('transcript', { text: 'click Save', final: true })
   assert(await $('voiceStage').isHidden())
   assert.equal(await previews.count(), 0)
-  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  assert.equal(await $('voiceTranscript').innerText(), listening)
   await emit('voiceStage', 'planning')
   await emit('voicePreview', hint)
   await emit('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
   assert(await $('voiceStage').isHidden())
   assert.equal(await previews.count(), 0)
-  assert.equal(await $('prompt').getAttribute('placeholder'), retryHint)
+  assert.equal(await $('voiceTranscript').innerText(), retryHint)
+  assert.equal(await $('voiceTranscript').getAttribute('data-kind'), 'hint')
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   await emit('transcript', { text: '', final: true, hint: true })
-  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  assert.equal(await $('voiceTranscript').innerText(), listening)
   await emit('transcript', { text: '请再说一遍，或输入完整指令', final: true, hint: true })
   await emit('state', { phase: 'paused', text: 'Paused' })
-  assert.equal(await $('prompt').getAttribute('placeholder'), retryHint)
+  assert.equal(await $('voiceTranscript').innerText(), retryHint)
+  assert.equal(await $('prompt').getAttribute('placeholder'), lang === 'en' ? 'Ask about progress or why…' : '询问进度或原因…')
   await emit('state', { phase: 'idle' })
   await emit('transcript', { text: 'click Sunset', final: false })
-  assert.equal(await $('prompt').getAttribute('placeholder'), 'click Sunset')
+  assert.equal(await $('voiceTranscript').innerText(), 'click Sunset')
+  assert.equal(await $('prompt').getAttribute('placeholder'), staticPlaceholder)
   await emit('transcript', { text: '', final: true })
-  assert.equal(await $('prompt').getAttribute('placeholder'), listening)
+  assert.equal(await $('voiceTranscript').innerText(), listening)
   await emit('voicePreview', { name: 'clear' })
   await emit('voicePreview', mark)
   await emit('voicePreview', hint)
@@ -1296,10 +1310,16 @@ export async function checkIncrementalUI(browser, origin, lang) {
   assert.equal(await previews.count(), 0)
   assert.equal(await annotations.count(), 1)
   await $('prompt').fill('draft')
+  assert.equal(await $('prompt').getAttribute('data-has-draft'), 'true')
+  await emit('transcript', { text: 'click Sunset', final: false })
   await emit('voiceStage', 'planning')
   assert(await $('voiceStage').isHidden())
   assert.equal(await $('prompt').inputValue(), 'draft')
+  assert.equal(await $('voiceTranscript').innerText(), 'click Sunset')
+  await emit('transcript', { text: '', final: true })
+  assert.equal(await $('prompt').inputValue(), 'draft')
   await $('prompt').fill('')
+  assert.equal(await $('prompt').getAttribute('data-has-draft'), 'false')
   await emit('voicePreview', hint)
   await emit('state', { phase: 'review', id: 5, text: 'Check action', review: 'Confirm?' })
   await emit('voiceStage', 'located')
@@ -2575,7 +2595,7 @@ export async function checkIncrementalUI(browser, origin, lang) {
     ['start', 'commit'],
   )
 
-  // Fix #4: PTT incomplete-utterance discard preserves retryHint in #prompt placeholder after commit finishes.
+  // Fix #4: PTT incomplete-utterance discard preserves retryHint in #voiceTranscript after commit finishes without polluting #prompt.
   await page.evaluate(() => {
     window.pttCalls = []
     window.mockPttDiscardHint = true
@@ -2585,10 +2605,15 @@ export async function checkIncrementalUI(browser, origin, lang) {
   await $('mic').dispatchEvent('pointerup', { button: 0, buttons: 0, pointerId: 11 })
   await page.waitForSelector('#mic[data-ptt="idle"]')
   assert.equal(
-    await $('prompt').getAttribute('placeholder'),
+    await $('voiceTranscript').innerText(),
     lang === 'en'
       ? 'Incomplete voice command discarded. Hold and say the full request.'
       : '语音指令不完整，未执行，请按住重新说完整指令',
+  )
+  assert.equal(await $('voiceTranscript').getAttribute('data-kind'), 'hint')
+  assert.equal(
+    await $('prompt').getAttribute('placeholder'),
+    lang === 'en' ? 'Say or type what you want…' : '说出或输入你想做的事…',
   )
   await page.evaluate(() => {
     window.mockPttDiscardHint = false
