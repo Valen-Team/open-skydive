@@ -359,9 +359,9 @@ async function desktopDoubleClick(t, scenario) {
   await flush()
   assert.equal(session.state.phase, 'review', session.state.text)
   if (scenario === 'initial panel lost') state.panelFocused = false
-  if (scenario === 'initial panel before') {
+  if (scenario === 'initial panel before' || scenario === 'initial panel empty before') {
     state.panelFocused = false
-    state.foreground = '33:78'
+    state.foreground = scenario === 'initial panel before' ? '33:78' : null
     control.observe()
     state.panelFocused = true
   }
@@ -388,7 +388,7 @@ test('Windows initial panel can hand off to the exact reviewed desktop with no p
 })
 
 test('Windows initial panel never authorizes unknown origin, lost panel, unknown gap or detour', async (t) => {
-  for (const suffix of ['unknown origin', 'lost', 'before', 'unknown gap', 'detour', 'unresolved']) {
+  for (const suffix of ['unknown origin', 'lost', 'before', 'empty before', 'unknown gap', 'detour', 'unresolved']) {
     const result = await desktopDoubleClick(t, 'initial panel ' + suffix)
     assert.deepEqual(result.buttons, ['unknown gap', 'detour', 'unresolved'].includes(suffix) ? [true, false] : [], suffix)
     assert.equal(result.phase, 'error', suffix)

@@ -269,6 +269,7 @@ export class Control {
     this.reviewTargets = new WeakMap()
     this.desktopTargets = new WeakMap()
     this.unknownFocusSeq = 0
+    this.emptyFocusSeq = 0
     this.abortController = new AbortController()
     const open = adapter ?? (this.dryRun
       ? createDryRunDriver
@@ -374,7 +375,8 @@ export class Control {
     const { panel, external: id, noForeground } = this.focusState()
     if (this.capabilities.focusTracking && !panel) {
       if (id) this.target = id
-      else if (!noForeground) this.unknownFocusSeq++
+      else if (noForeground) this.emptyFocusSeq++
+      else this.unknownFocusSeq++
       this.events.focus?.(id, noForeground)
     }
     const wheel = current?.wheel || (Number.isFinite(current?.wheelSeq) && current.wheelSeq !== prior?.wheelSeq)
@@ -568,7 +570,9 @@ export class Control {
         // 只有原生窗口句柄匹配本面板，才可证明空起点的来源。
         const panelOnly = this.target === null && !!this.driver.focusState &&
           !!this.panel.getNativeWindowHandle && this.focusState().panel === true
-        this.desktopTargets.set(a, { ...hit, panelOnly, unknownFocusSeq: this.unknownFocusSeq })
+        this.desktopTargets.set(a, {
+          ...hit, panelOnly, unknownFocusSeq: this.unknownFocusSeq, emptyFocusSeq: this.emptyFocusSeq,
+        })
       }
     }
   }
@@ -951,7 +955,8 @@ export class Control {
               if (count === 1 && this.focusToken() === null && !desktop.panelOnly)
                 throw Error('无法确认目标窗口，已取消输入')
               if (desktop.panelOnly && (this.unknownFocusSeq !== desktop.unknownFocusSeq ||
-                  (count === 1 && (this.target !== null || !this.focusState().panel)) ||
+                  (count === 1 && (this.target !== null || !this.focusState().panel ||
+                    this.emptyFocusSeq !== desktop.emptyFocusSeq)) ||
                   (count === 2 && !hit.focused)))
                 throw Error('无法确认目标窗口，已取消输入')
               // 首次按下仍走普通检查。第二次只提交已获焦的同一桌面列表。
