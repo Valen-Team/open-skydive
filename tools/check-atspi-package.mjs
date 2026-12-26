@@ -101,6 +101,33 @@ try {
   assert.equal(unavailable.reason,'atspi_unavailable')
   assert.ok(without && fallback && recovered,'guidance did not finish on all three paths')
   assert.ok(ids.length && stopped && valid.matched && !stale.ok && clicks===0)
+  await call('configure',{...profile,localAx:true,quick:true,guide:false,askPolicy:'always'})
+  await wait(900)
+  const second=await probe()
+  assert.equal(second.numbered.filter(c=>c.name==='Save').length,2)
+  const action=async(text,expected)=>{
+    if(text) {
+      await page.locator('#prompt').fill(text)
+      await page.locator('#prompt').press('Enter')
+    }
+    await page.waitForFunction(expected=>[expected,'error','paused'].includes(document.querySelector('#feedback').dataset.phase),expected,{timeout:8000}).catch(()=>{})
+    const phase=await page.locator('#feedback').getAttribute('data-phase')
+    const msg=(await page.locator('#status').textContent()).slice(0,200)
+    console.log('Numbered control',text||'approve',phase,msg)
+    assert.equal(phase,expected)
+    return msg
+  }
+  await action('show numbers','done')
+  await action('click 1','review')
+  fixture.stdin.write('restore\n')
+  await wait(500)
+  await page.locator('#allow').click({timeout:3000})
+  const rejected=await action(null,'error')
+  await wait(600)
+  assert.match(rejected,/移动|变化|编号|moved|changed|number|stale|again/i)
+  console.log('GTK moved while approval pending. Total Save clicks',clicks)
+  assert.equal(clicks,0)
+  await call('configure',{desktop:false,mode:'local'})
 }finally{
   fixture.stdin.end()
   await app?.close()

@@ -26,6 +26,8 @@ def command(*args):
         return False
     if action == 'move':
         w.move(640, 300)
+    if action == 'restore':
+        w.move(45, 150)
     if action == 'disable':
         buttons[0].set_sensitive(False)
     w.present()
