@@ -1449,7 +1449,7 @@ const host = {
           },
         })
       : undefined,
-  classifyFollowUp: (input, signal) => followUpRouter?.classifyFollowUp(input, signal) ?? null,
+  // routeFinalUtterance already classifies desktop turns before Session.submit.
   hasVisibleProgress,
   knownApps: () => knownAppIndex.snapshot(),
   runKnownApp: (cmd, { guide, dryRun, approve, signal }) =>
