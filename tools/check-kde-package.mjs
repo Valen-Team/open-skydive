@@ -29,29 +29,10 @@ await once(service,'listening')
 let app
 try {
   app=await _electron.launch({executablePath:'/usr/bin/open-skydive',chromiumSandbox:true,
-    args:['--ozone-platform=wayland','--enable-logging=stderr','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
-    env:{...process.env,WAYLAND_DEBUG:'client',ELECTRON_ENABLE_LOGGING:'1',SKYDIVE_SPEECH_WARMUP:'0',
+    args:['--ozone-platform=wayland','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
+    env:{...process.env,SKYDIVE_SPEECH_WARMUP:'0',
       BASE_URL:'http://127.0.0.1:'+service.address().port,AUTH_TOKEN:'offline-fixture',SKYDIVE_MODEL:'gpt-4.1'}})
   app.process().on('exit',(code,signal)=>console.log('App process exit',code,signal))
-  app.process().stderr.on('data',d=>{
-    for(const l of String(d).split('\n')) if(/TRACE_UI|FATAL|Check failed|:ERROR:|[Ee]rror[( ]|[Pp]rotocol|Gdk-|G[lt]ib-|[Tt]rap|[Ss]ignal [0-9]|[Ee]xception|[Aa]ssertion|[Cc]rash|[Ff]ail(ed|ure)|[Ww]arning/i.test(l)) console.log(l.slice(0,220))
-  })
-  await app.evaluate(({BrowserWindow,app})=>{
-    function inspect(w){
-      for(const key of ['setBounds','hide','showInactive','setOpacity','setVisibleOnAllWorkspaces','setAlwaysOnTop','destroy','setResizable','setSize','setMinimumSize','setMaximumSize']){
-        const fn=w[key]
-        if(typeof fn!=='function') continue
-        w[key]=function(...args){
-          process.stderr.write('TRACE_UI '+w.id+' '+key+' start\n')
-          const result=fn.apply(this,args)
-          process.stderr.write('TRACE_UI '+key+' end\n')
-          return result
-        }
-      }
-    }
-    BrowserWindow.getAllWindows().forEach(inspect)
-    app.on('browser-window-created',(_e,w)=>inspect(w))
-  })
   const page=await app.firstWindow()
   page.on('crash',()=>console.log('Panel renderer crashed'))
   await openPractice(page)
@@ -79,15 +60,21 @@ try {
     console.log('Loopback visual guidance',phase,'image count',images-start,'shared controls or text',shared)
     if(phase==='error')console.log((await page.locator('#status').textContent()).slice(0,160))
     if(phase==='review')await call('stop')
-    await wait(1100)
-    console.log('After idle before querying mark',page.isClosed())
-    const overlay=app.windows().find(w=>w.url().includes('overlay.html'))
-    const mark=await overlay?.locator('ellipse, rect').first().boundingBox({timeout:2000}).catch(()=>null)
-    console.log('Guide overlay drawn',Boolean(mark))
-    console.log('Overlay content',await overlay?.evaluate(()=>[document.querySelectorAll('svg *').length,document.body.textContent.trim().slice(0,52),document.visibilityState]).catch(()=>null))
-    await wait(800)
-    console.log('Before configure desktop off')
-    return images>start && !shared && phase==='done' && Boolean(mark)
+    await wait(900)
+    const mark=await app.evaluate(async({BrowserWindow})=>{
+      const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().endsWith('/overlay.html'))
+      if(!w || w.isDestroyed())return null
+      const rect=await w.webContents.executeJavaScript(`(() => {
+        const el=document.querySelector('ellipse, rect')
+        if(!el || getComputedStyle(el).visibility!=='visible')return null
+        const r=el.getBoundingClientRect()
+        return {width:r.width,height:r.height}
+      })()`)
+      return {rect,visible:w.isVisible()}
+    })
+    console.log('Overlay DOM and visibility',mark)
+    console.log('Guide overlay drawn',Boolean(mark?.visible && mark.rect?.width>0 && mark.rect?.height>0))
+    return images>start && !shared && phase==='done' && mark?.visible && mark.rect?.width>0 && mark.rect?.height>0
   }
   await configure(false)
   assert.equal((await probe()).reason,'local_ax_disabled')
