@@ -98,16 +98,26 @@ if (process.argv[2] === 'local') {
       assert.equal(process.arch,'arm64')
       const pkg = fetchFile('Open-Skydive-' + version + '-mac-arm64.pkg',version,
         old ? '274e9ed7fed75cf2dedd3ed4e4240868ddd29c961d4c4179de9e6c128fdef556' : '919163f162ef9987dad2498a958eec2df6e5ddf2dd8b9689b6b657c2a47920fd')
-      run('pkgutil','--check-signature',pkg)
-      run('xcrun','stapler','validate',pkg)
+      if (old) {
+        // The pinned 0.6.3 baseline predates Developer ID. Only its checksum and upgrade are under test.
+        console.log('0.6.3 unsigned upgrade baseline (digest matched)')
+      } else {
+        run('pkgutil','--check-signature',pkg)
+        run('xcrun','stapler','validate',pkg)
+        run('spctl','--assess','--type','install','--verbose=2',pkg)
+      }
       run('sudo','installer','-pkg',pkg,'-target','/')
       const app = '/Applications/Open Skydive.app'
-      run('codesign','--verify','--deep','--strict',app)
-      run('spctl','--assess','--type','execute',app)
+      if (!old) {
+        run('codesign','--verify','--deep','--strict',app)
+        run('spctl','--assess','--type','execute','--verbose=2',app)
+      }
       await check(join(app,'Contents/MacOS/Electron'),version,old)
       if (!old) {
         const dmg = fetchFile('Open-Skydive-0.6.5-mac-arm64.dmg',version,'028bc8cf33f6ce4b15a272e755c5dceec27b09a21dc778d339bdad8ae2b58937')
+        run('codesign','--verify','--strict',dmg)
         run('xcrun','stapler','validate',dmg)
+        run('spctl','--assess','--type','open','--context','context:primary-signature','--verbose=2',dmg)
         const mount = join(temp,'image')
         run('hdiutil','attach','-readonly','-nobrowse','-mountpoint',mount,dmg)
         const copy = join(temp,'Open Skydive.app')
