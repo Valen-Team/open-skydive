@@ -47,6 +47,14 @@ test('cooperative passes only when UIA invokes once with zero focus changes, int
   assert.ok(leakedText.reasons.includes('target-text-nonempty'))
 })
 
+test('missing monitor evidence cannot pass as an uneventful run', () => {
+  for (const field of ['pointerMoved', 'verificationTimedOut', 'foregroundEvents', 'targetEvents']) {
+    const report = baseReport()
+    delete report[field]
+    assert.equal(evaluateProbeRun(report).pass, false, field)
+  }
+})
+
 test('activate negative control passes only when transient focus theft fails isolation and focus returns', () => {
   const report = baseReport({
     scenario: 'activate',
@@ -58,6 +66,8 @@ test('activate negative control passes only when transient focus theft fails iso
     finalFocused: true,
   })
   const ok = evaluateProbeRun(report)
+  assert.equal(evaluateProbeRun({ ...report, verificationTimedOut: true }).pass, false)
+  assert.equal(evaluateProbeRun({ ...report, sampledFocusLosses: null }).pass, false)
   assert.equal(ok.pass, true)
   assert.equal(ok.isolation, 'FAIL')
 

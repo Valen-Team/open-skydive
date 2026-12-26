@@ -13,7 +13,9 @@ function asNonNegativeInt(value) {
 }
 
 export function evaluateProbeRun(report) {
-  if (!report || typeof report !== 'object') {
+  if (!report || !Array.isArray(report.foregroundEvents) || !Array.isArray(report.targetEvents) ||
+      typeof report.pointerMoved !== 'boolean' || typeof report.verificationTimedOut !== 'boolean' ||
+      asNonNegativeInt(report.winEventSwitches) < 0 || asNonNegativeInt(report.sampledFocusLosses) < 0) {
     return { scenario: 'unknown', pass: false, isolation: 'FAIL', reasons: ['invalid-report'], errors: ['invalid-report'] }
   }
   const scenario = String(report.scenario || '')
@@ -62,6 +64,7 @@ export function evaluateProbeRun(report) {
     if (verificationTimedOut) errors.push('unexpected verification timeout')
     if (isolation !== 'PASS') errors.push(`isolation failed: ${reasons.join(', ')}`)
   } else if (scenario === 'activate') {
+    if (verificationTimedOut) errors.push('unexpected verification timeout')
     if (uiaCalls !== 1) errors.push(`expected 1 UIA call, got ${uiaCalls}`)
     if (counterDelta !== 1) errors.push(`expected counter delta 1, got ${counterDelta}`)
     if (outcome !== 'verified') errors.push(`expected outcome verified, got ${outcome}`)
@@ -134,7 +137,7 @@ if (isMain()) {
   for (const line of lines) {
     const report = JSON.parse(line)
     const result = evaluateProbeRun(report)
-    console.log(formatSummaryLine(report, result))
+    console.log(formatSummaryLine(report ?? {}, result))
     if (!result.pass) {
       allPassed = false
       console.error(`  errors: ${result.errors.join('; ')}`)

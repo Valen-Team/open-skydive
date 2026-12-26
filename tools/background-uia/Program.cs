@@ -386,6 +386,7 @@ namespace BackgroundUiaProbe
             int winEventSwitches = 0;
             int sampledFocusLosses = 0;
             bool pointerMoved = false;
+            bool pointerReadFailed = false;
             NativeMethods.POINT initialPointer = new NativeMethods.POINT();
             IntPtr winEventHook = IntPtr.Zero;
             Process child = null;
@@ -440,13 +441,8 @@ namespace BackgroundUiaProbe
                 if (!recording) return;
                 if (!isFocusedNow()) sampledFocusLosses++;
                 NativeMethods.POINT current;
-                if (NativeMethods.GetCursorPos(out current))
-                {
-                    if (current.X != initialPointer.X || current.Y != initialPointer.Y)
-                    {
-                        pointerMoved = true;
-                    }
-                }
+                if (!NativeMethods.GetCursorPos(out current)) pointerReadFailed = true;
+                else if (current.X != initialPointer.X || current.Y != initialPointer.Y) pointerMoved = true;
             };
 
             Queue<string> replyQueue = new Queue<string>();
@@ -589,9 +585,12 @@ namespace BackgroundUiaProbe
                         resolveThread.IsBackground = true;
                         resolveThread.SetApartmentState(ApartmentState.MTA);
                         resolveThread.Start();
+                        Stopwatch waitResolve = Stopwatch.StartNew();
                         while (!resolveDone.WaitOne(10))
                         {
                             Application.DoEvents();
+                            if (waitResolve.ElapsedMilliseconds > 5000)
+                                throw new TimeoutException("Timed out resolving UIA InvokePattern.");
                         }
                         if (resolveError != null) throw resolveError;
                     }
@@ -613,7 +612,8 @@ namespace BackgroundUiaProbe
                         throw new InvalidOperationException("Foreground typing field did not acquire focus during setup.");
                     }
 
-                    NativeMethods.GetCursorPos(out initialPointer);
+                    if (!NativeMethods.GetCursorPos(out initialPointer))
+                        throw new InvalidOperationException("Cannot sample the initial pointer position.");
                     winEventHook = NativeMethods.SetWinEventHook(
                         NativeMethods.EVENT_SYSTEM_FOREGROUND,
                         NativeMethods.EVENT_SYSTEM_FOREGROUND,
@@ -630,9 +630,9 @@ namespace BackgroundUiaProbe
                     child.StandardInput.WriteLine("arm");
                     child.StandardInput.Flush();
                     string readyLine = waitForReply(3000);
-                    if (readyLine == null || !readyLine.StartsWith("ready ", StringComparison.Ordinal))
+                    if (readyLine != "ready 0")
                     {
-                        throw new InvalidOperationException("Target process did not acknowledge arm.");
+                        throw new InvalidOperationException("Expected a zero counter at arm time.");
                     }
 
                     recording = true;
@@ -697,7 +697,7 @@ namespace BackgroundUiaProbe
                         child.StandardInput.WriteLine("verify");
                         child.StandardInput.Flush();
                         string verifyLine = waitForReply(400);
-                        if (verifyLine != null && verifyLine.StartsWith("observed ", StringComparison.Ordinal))
+                        if (verifyLine == "observed 1")
                         {
                             outcome = "verified";
                             verificationTimedOut = false;
@@ -705,7 +705,7 @@ namespace BackgroundUiaProbe
                         else
                         {
                             outcome = "uncertain";
-                            verificationTimedOut = true;
+                            verificationTimedOut = verifyLine == null;
                         }
 
                         // Final local key event after verification/timeout.
@@ -724,6 +724,8 @@ namespace BackgroundUiaProbe
                     bool finalFocused = isFocusedNow();
                     recording = false;
                     sampler.Stop();
+                    if (pointerReadFailed)
+                        throw new InvalidOperationException("Pointer sampling failed during the probe.");
 
                     string[] parts = auditLine.Split(new[] { ' ' }, 4);
                     int counterDelta = int.Parse(parts[1], CultureInfo.InvariantCulture);

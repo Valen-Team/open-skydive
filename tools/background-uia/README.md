@@ -2,15 +2,17 @@
 
 Run `powershell -NoProfile -ExecutionPolicy Bypass -File tools/background-uia/run.ps1` from the repository root in an interactive Windows 10/11 session. The script compiles `Program.cs` into a temporary directory using the built-in .NET Framework 4.x `csc.exe` and WPF UI Automation assemblies (no extra SDK or packages required) and removes the build directory on exit.
 
-Leave the keyboard and pointer idle for about ten seconds. Each case opens two disposable Windows processes: a foreground typing window (`UIA probe - typing`) and a background target window (`UIA probe - target`, created with `ShowWithoutActivation`). The foreground process resolves the named button (`Increment probe counter`) only inside its own child window via `AutomationElement.FromHandle(targetHwnd)` before arming. There is no global input injection, clipboard use, foreground fallback or action retry.
+Leave the keyboard and pointer idle for about ten seconds. Each case opens two disposable Windows processes: a foreground typing window (`UIA probe - typing`) and a background target window (`UIA probe - target`, created with `ShowWithoutActivation`). Except in the stop case, the foreground process resolves the named button (`Increment probe counter`) only inside its own child window via `AutomationElement.FromHandle(targetHwnd)` before arming. There is no global input injection, clipboard use, foreground fallback or action retry.
 
 The foreground process sends process-local `WM_CHAR` messages to its own `TextBox` before dispatch (`a`), 50 ms after scheduling `InvokePattern.Invoke()` (`b`) and after verification (`c`). `stop` omits the middle key. If focus is lost, typing is skipped and recorded. Both processes log window activation/deactivation events, and the foreground process monitors `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` plus a 10 ms `GetForegroundWindow` / `GetCursorPos` / `TextBox.Focused` sampler through receipt of the audit.
 
 `tools/background-uia/verdict.mjs` evaluates `outcome` and `isolation` independently. The `activate` negative control passes only if isolation fails, both windows report the focus switch, continuous monitoring catches the transient switch and the foreground field regains focus before the final check. An unexpected focus switch fails `cooperative` and `unknown` even if focus later returns.
 
-## Local device report
+A nonzero exit means a scenario failed its expected outcome or isolation check, or the probe could not collect evidence. For example, the two unexpected focus switches below make the full run exit with an error.
 
-Windows 11 Home (10.0.26300, AMD64, 125% display scaling), .NET Framework 4.x `csc.exe`. Base `3f4dbd3`, `Program.cs` SHA-256 `01b2716620d4dfc27f3256335e1eaa306d3375f62c93c8efd279b4131bccb31e`.
+## Original device report
+
+The following observations are from the original probe on Windows 11 Home (10.0.26300, AMD64, 125% display scaling), .NET Framework 4.x `csc.exe`. The probe has since gained a discovery timeout and stricter counter and pointer checks. Base `3f4dbd3`, `Program.cs` SHA-256 `01b2716620d4dfc27f3256335e1eaa306d3375f62c93c8efd279b4131bccb31e`.
 
 | Case | UIA calls | Counter delta | Outcome | Isolation | Focus changes | Foreground text | Target text | Pointer movement observed |
 | --- | ---: | ---: | --- | --- | --- | --- | --- | --- |
@@ -23,7 +25,7 @@ Windows 11 Home (10.0.26300, AMD64, 125% display scaling), .NET Framework 4.x `c
 
 Unlike macOS `AXPress` on a cooperative AppKit button (#298), **Windows 11 UIA `InvokePattern.Invoke()` activated the target window even on a cooperative provider that never calls `SetFocus`, `SetForegroundWindow`, or `BM_CLICK`**:
 
-- **Read-only UIA is focus-safe**: `AutomationElement.FromHandle` + `FindFirst` + `GetCurrentPattern` without calling `Invoke()` produced `0` `EVENT_SYSTEM_FOREGROUND` switches and left the foreground window active (`stop` also passed with `isolation=PASS`, `fg=ac`, zero pointer movement).
+- The `stop` case skips both UIA discovery and invocation. It checks the idle baseline. The other cases start monitoring after discovery, so the probe cannot establish whether discovery itself affects focus.
 - **`InvokePattern.Invoke()` steals foreground across all tested provider/caller variants on Windows 11 (10.0.26300)**:
   1. Standard WinForms `Button` (Win32/MSAA bridge `BM_CLICK`);
   2. Custom WinForms `IRawElementProviderSimple` + `IInvokeProvider` (`CooperativeUiaButton`, zero `BM_CLICK`/`SetFocus`), called via both managed `UIAutomationClient.dll` and native COM `CUIAutomation` (`IUIAutomationInvokePattern::Invoke`);
