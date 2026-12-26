@@ -75,8 +75,13 @@ try {
     const status = await page.locator('#status').textContent()
     assert.equal(await page.locator('#feedback').getAttribute('data-phase'), phase, status)
   }
-  await page.locator('#computer').click()
-  await page.locator('#mode').selectOption('local')
+  const selectMode = async (mode) => {
+    await page.locator('#computer').click()
+    await page.locator('#tabModels').click()
+    await page.locator('#mode').selectOption(mode)
+    await page.locator('#tabGeneral').click()
+  }
+  await selectMode('local')
   await page.locator('#apply').click()
   await page.waitForSelector('body.desktop', { timeout: 5000 })
   await page.waitForTimeout(350)
@@ -135,8 +140,7 @@ try {
       twin.style.cssText = 'position:absolute;left:35px;bottom:68px'
       document.body.append(twin)
     })
-    await page.locator('#computer').click()
-    await page.locator('#mode').selectOption('local')
+    await selectMode('local')
     await page.locator('#localOcr').check()
     const open = app.waitForEvent('window', { predicate: (w) => w !== page && w !== notes })
     await page.locator('#crop').click()
@@ -215,8 +219,7 @@ try {
   }
   if (process.env.SKYDIVE_TEST_MODEL === '1') {
     // This test is opt-in. The private display must contain only this fixture.
-    await page.locator('#computer').click()
-    await page.locator('#mode').selectOption('vision')
+    await selectMode('vision')
     await page.locator('#guide').check()
     await page.locator('#apply').click()
     await page.waitForSelector('body.desktop', { timeout: 5000 })
