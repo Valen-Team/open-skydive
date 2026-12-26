@@ -4886,7 +4886,8 @@ function register() {
             activeLive()?.interrupt('superseded')
             return await session.runIsolatedWorkflow({
               workflow: data.workflow,
-              backend: data.backend,
+              backend: 'isolated-browser',
+              actionLimit: data.actionLimit === undefined ? 3 : data.actionLimit,
               stepCap: data.stepCap,
             })
           }
