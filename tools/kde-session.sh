@@ -17,7 +17,7 @@ gnome-shell --version
 export MUTTER_DEBUG_DUMMY_MODE_SPECS=1280x800
 gsettings set org.gnome.desktop.interface enable-animations false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version '99.0' || true
-gnome-shell --nested --wayland --wayland-display=wayland-test --no-x11 --sm-disable >"$log/shell" 2>&1 &
+NO_AT_BRIDGE=1 gnome-shell --nested --wayland --wayland-display=wayland-test --no-x11 --sm-disable >"$log/shell" 2>&1 &
 for n in {1..25}; do test -S "$XDG_RUNTIME_DIR/wayland-test" && break; sleep 1; done
 test -S "$XDG_RUNTIME_DIR/wayland-test"
 export GST_DEBUG=2\,pipewiresrc:4

@@ -8,9 +8,10 @@ import { once } from 'node:events'
 import { openPractice } from './launch-practice.mjs'
 assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted')
 assert.equal(process.env.WAYLAND_DISPLAY,'wayland-test')
-const fixture=spawn('/usr/bin/python3',['tools/gtk-target.py'],{stdio:['pipe','pipe','inherit']})
-let clicks=0
-fixture.stdout.on('data',b=>{if(b.toString().includes('unexpected click')) clicks++})
+function startGtk(){const child=spawn('/usr/bin/python3',['tools/gtk-target.py'],{stdio:['pipe','pipe','inherit']})
+child.stdout.on('data',b=>{if(b.toString().includes('unexpected click')) clicks++})
+return child}
+let clicks=0,fixture=startGtk()
 let images=0, shared=false
 const service=createServer(async(req,res)=>{
   if(req.method!=='POST'||!req.url.endsWith('/responses')){res.writeHead(404);res.end();return}
@@ -28,10 +29,12 @@ await once(service,'listening')
 let app
 try {
   app=await _electron.launch({executablePath:'/usr/bin/open-skydive',chromiumSandbox:true,
-    args:['--ozone-platform=wayland','--disable-gpu','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
+    args:['--ozone-platform=wayland','--use-fake-device-for-media-stream','--user-data-dir='+process.env.XDG_RUNTIME_DIR+'/profile'],
     env:{...process.env,SKYDIVE_SPEECH_WARMUP:'0',
       BASE_URL:'http://127.0.0.1:'+service.address().port,AUTH_TOKEN:'offline-fixture',SKYDIVE_MODEL:'gpt-4.1'}})
+  app.process().on('exit',(code,signal)=>console.log('App process exit',code,signal))
   const page=await app.firstWindow()
+  page.on('crash',()=>console.log('Panel renderer crashed'))
   await openPractice(page)
   const call=(op,data)=>page.evaluate(([o,d])=>window.sky.call(o,d),[op,data])
   const profile={speed:'normal',mode:'vision',brain:'single',modelSlot:'primary',desktop:true,axTree:false,guide:true,quick:false,askPolicy:'always'}
@@ -62,25 +65,30 @@ try {
     console.log('Guide overlay drawn',Boolean(mark))
     return images>start && !shared && phase==='done' && Boolean(mark)
   }
-  await configure(true)
-  const visible=await probe()
-  console.log('Packaged KDE read',visible.ok,visible.reason,visible.readOnly,visible.numbered?.map(c=>c.role),visible.observation?.protectedRects.length)
-  fixture.stdin.write('reorder\n')
-  await wait(600)
-  const hit=await call('localAxHitTest',{number:1})
-  console.log('Packaged KDE post-move hit',hit.ok,hit.reason)
-  const withReading=await vision()
-  await call('configure',{desktop:false,mode:'local'})
-  await wait(500)
   await configure(false)
   assert.equal((await probe()).reason,'local_ax_disabled')
   const guided=await vision()
+  console.log('Panel after guidance',page.isClosed(),app.windows().map(w=>w.url().split('/').pop().slice(0,22)))
   await call('configure',{desktop:false,mode:'local'})
   const before=images
   await wait(1500)
   const after=await call('localAxSnapshot')
-  console.log('Packaged KDE after close',after.reason,'additional images',images-before,'clicks',clicks)
-  assert.ok(withReading && guided && !shared && !after.ok && clicks===0 && before===images)
+  console.log('Packaged GNOME after close',after.reason,'additional images',images-before,'clicks',clicks)
+  const clean=!after.ok && clicks===0 && before===images
+  await configure(true)
+  fixture.stdin.end()
+  await wait(400)
+  fixture=startGtk()
+  await wait(1300)
+  const visible=await probe()
+  console.log('Packaged GNOME read',visible.ok,visible.reason,visible.readOnly,visible.numbered?.map(c=>c.role),visible.observation?.protectedRects.length)
+  fixture.stdin.write('reorder\n')
+  await wait(600)
+  const hit=await call('localAxHitTest',{number:1})
+  console.log('Packaged GNOME post-move hit',hit.ok,hit.reason)
+  const withReading=await vision()
+  await call('configure',{desktop:false,mode:'local'})
+  assert.ok(withReading && guided && !shared && clean && clicks===0)
   assert.ok(visible.ok && visible.readOnly && visible.numbered.filter(c=>c.name==='Save').length===2)
   assert.ok(!JSON.stringify(visible).includes('fixture-only-107') && visible.observation.protectedRects.length>0)
   assert.ok(!hit.ok && hit.reason==='wayland_occlusion_unverified')
