@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 14
     env:
@@ -26,6 +26,11 @@ jobs:
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - name: Install v0.6.3 and upgrade to v0.6.5 with one disposable profile
         run: node tools/upgrade-check.mjs
+      - name: Measure the released Practice Canvas with generated audio
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends sox espeak-ng
+          xvfb-run -a node tools/voice-theme.mjs
   x11:
     if: contains(github.event.head_commit.message, '[x11]')
     runs-on: ubuntu-24.04
@@ -92,6 +97,6 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 openbox xdotool imagemagick tesseract-ocr \
             plasma-workspace plasma-framework qml-module-org-kde-kirigami2 kwin-wayland kwin-x11 xwayland xdg-desktop-portal xdg-desktop-portal-kde qtwayland5 qml-module-qtquick-controls2 \
             pipewire wireplumber gstreamer1.0-plugins-base gstreamer1.0-pipewire gir1.2-gstreamer-1.0 \
-            at-spi2-core gir1.2-gtk-3.0 python3-gi libgl1-mesa-dri fonts-dejavu-core
+            at-spi2-core gir1.2-gtk-3.0 gir1.2-atspi-2.0 python3-gi libgl1-mesa-dri fonts-dejavu-core
       - name: Run native GTK and the screen-only portal under nested KWin
         run: xvfb-run -a -s '-screen 0 1440x960x24' dbus-run-session -- bash tools/kde-session.sh
