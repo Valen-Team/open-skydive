@@ -212,15 +212,22 @@ try {
     await wait('error')
     assert.equal(await $('.poster').getAttribute('data-theme'), 'forest')
     const locales = ['en', 'es-419', 'pt-BR', 'zh-CN']
-    const start = locales.findIndex((locale) => locale.startsWith(lang.slice(0, 2)))
-    const cycle = [...locales.slice(start + 1), ...locales.slice(0, start + 1)]
-    for (const nextLang of cycle) {
-      await $('#language').click()
+    const picker = $('#language')
+    assert.deepEqual(await picker.locator('option').allTextContents(), ['English', 'Español', 'Português', '中文'])
+    const current = lang.slice(0, 2)
+    assert.equal(await picker.inputValue(), current)
+    const first = current === 'pt' ? 'en' : 'pt-BR'
+    const targets = [first, ...locales.filter(l => l !== first && !l.startsWith(current)), locales.find(l => l.startsWith(current))]
+    for (const nextLang of targets) {
+      if (nextLang === first) await picker.press(first[0])
+      else await picker.selectOption(nextLang.slice(0, 2))
       await page.waitForFunction(
         (l) => document.documentElement.lang === l && document.body.dataset.ready === 'yes',
         nextLang,
         { timeout: 5000 },
       )
+      assert.equal(await picker.inputValue(), nextLang.slice(0, 2))
+      assert.equal(await page.evaluate(() => localStorage.getItem('language')), nextLang.slice(0, 2))
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
     }
     console.log(lang, width, url === standalone ? 'standalone' : 'dev server', 'OK')
