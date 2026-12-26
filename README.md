@@ -287,6 +287,11 @@ Thanks to everyone who writes code, improves the docs and tests desktop workflow
     <td align="center"><a href="https://github.com/layneyu"><img src="https://github.com/layneyu.png?size=128" width="64" height="64" alt="layneyu"><br><sub><b>layneyu</b></sub></a></td>
     <td align="center"><a href="https://github.com/Gamedirection"><img src="https://github.com/Gamedirection.png?size=128" width="64" height="64" alt="Gamedirection"><br><sub><b>Gamedirection</b></sub></a></td>
     <td align="center"><a href="https://github.com/SVolsa"><img src="https://github.com/SVolsa.png?size=128" width="64" height="64" alt="SVolsa"><br><sub><b>SVolsa</b></sub></a></td>
+    <td align="center"><a href="https://github.com/nabeelbaghoor"><img src="https://github.com/nabeelbaghoor.png?size=128" width="64" height="64" alt="nabeelbaghoor"><br><sub><b>nabeelbaghoor</b></sub></a></td>
+    <td align="center"><a href="https://github.com/JayChauhan2"><img src="https://github.com/JayChauhan2.png?size=128" width="64" height="64" alt="JayChauhan2"><br><sub><b>JayChauhan2</b></sub></a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="https://github.com/pabbl"><img src="https://github.com/pabbl.png?size=128" width="64" height="64" alt="pabbl"><br><sub><b>pabbl</b></sub></a></td>
   </tr>
 </table>
 
