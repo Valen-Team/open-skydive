@@ -26,3 +26,50 @@ jobs:
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - name: Install v0.6.3 and upgrade to v0.6.5 with one disposable profile
         run: node tools/upgrade-check.mjs
+  x11:
+    if: contains(github.event.head_commit.message, '[x11]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Package and install this revision
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth xdotool openbox at-spi2-core dbus-x11 gir1.2-gtk-3.0 xcompmgr
+          version="$(node -p "require('./package.json').devDependencies.electron")"
+          zip="electron-v${version}-linux-x64.zip"
+          curl -fsSL --retry 3 "https://github.com/electron/electron/releases/download/v${version}/$zip" -o "$RUNNER_TEMP/$zip"
+          node tools/build-installers.mjs linux-x64 "$RUNNER_TEMP/$zip"
+          sudo apt-get install -y ./out/open-skydive_*_amd64.deb
+      - name: Packaged X11 session with real AT-SPI
+        run: |
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash tools/x11-session.sh
+      - name: Packaged review, interruption and takeover on a fresh X server
+        if: always()
+        run: |
+          xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash -ec 'xcompmgr -n & SKYDIVE_TEST_EXECUTABLE=/usr/bin/open-skydive SKYDIVE_PRIVATE_XVFB=$DISPLAY node tools/check-x11.mjs'
+  uia:
+    if: contains(github.event.head_commit.message, '[uia]')
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Native UIA against an Electron fixture
+        run: node tools/windows-target.mjs
+      - name: Check mixed scaling, access denied and password handling
+        if: always()
+        run: node --test tests/ax-windows.test.mjs tests/windows-input-verifier.test.mjs
