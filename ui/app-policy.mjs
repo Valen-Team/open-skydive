@@ -12,8 +12,8 @@ const STYLE_ID = 'skydive-app-policy-style'
 const MODE_LABEL_MAP = new Map(POLICY_MODE_OPTIONS.map((opt) => [opt.value, opt]))
 
 function isEnLocale(locale) {
-  if (typeof locale === 'string') return locale.toLowerCase().startsWith('en')
-  return Boolean(globalThis.document?.documentElement?.lang?.toLowerCase?.().startsWith('en'))
+  const raw = typeof locale === 'string' ? locale : globalThis.document?.documentElement?.lang
+  return Boolean(raw) && !raw.toLowerCase().startsWith('zh')
 }
 
 function tr(zh, en, locale) {
